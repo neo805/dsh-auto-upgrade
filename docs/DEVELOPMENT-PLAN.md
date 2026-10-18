@@ -1,0 +1,438 @@
+# dsh-auto-upgrade 开发计划
+
+> **文档版本** v0.1（待出品人批准后开工）
+> **对应需求** [REQUIREMENTS.html](REQUIREMENTS.html) v0.2（定稿）
+> **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
+>
+> 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
+> 需求文档胜，并回改本文。
+
+---
+
+## 0. 一页结论
+
+1. **形态落地方式要修正一处**：随包 skill 不能用 `bundledSkillDir`——它是一个纯字符串，
+   由 `resolve()` 按 **进程 cwd** 解析，而 bundle patch 是静态文件，安装路径因人而异。
+   改用官方 `dsh-skill-badge` 的做法：**一条 `insert` 行 + 约 60 行注册器 +
+   `import.meta.url`**。仍满足需求里「一条 insert、rank 600、隔离 provider、不注册
+   service、不做 UI」的全部约束。
+2. **可以零 dsh 依赖**：注册器不需要 import 任何 `@deepseek-ai/*`。badge 为了拿
+   `BUNDLED_SKILL_RANK` 钉了 `peerDependencies`，我们改用字面量 `600` + 注释，
+   于是**根本不存在版本闸门可拒的东西**。
+3. **竞品里真正能搬的是「事务 + 门禁」**：`@linxin666/dsh-doctor` 的
+   `transaction.ts` / `gates.ts` / `snapshot.ts` / `journal.ts` / `plan.ts` 五个文件
+   把「候选 → 门禁 → 原子提升 → 回滚 → 审计」写全了，BSD-3 许可，语义可整体移植到
+   PowerShell。**它没做的是基线对照**——那正是我们要加的那一层。
+4. **首个里程碑 M0 只做只读**：扫描 + 快照 + 报告 + 入口文件，不碰生产。
+   预计 3–4 个会话轮次，产出 `0.1.0-rc.1`。
+
+---
+
+## 1. 参考项目调研（读的是代码，不是 README）
+
+调研方法：`npm pack` 取包 → 展开 → 从 `.mjs.map` 的 `sourcesContent` 还原原始
+TypeScript → 逐文件读。下表的行号与结构均来自实际文件，可复核。
+
+### 1.1 `@linxin666/dsh-doctor` 0.3.24（BSD-3-Clause）
+
+| 文件 | 规模 | 它把什么做实了 |
+|---|---|---|
+| `src/core/transaction.ts` | 235 行 | 候选事务五相机：`created → staged → promoted → committed / rolled-back / failed / aborted`。提升 = 先把现役 rename 进 quarantine，再把 staging rename 进现役；**两步之前**先写一条持久化恢复意图（崩溃边界）；提升前断言 staging 与 profiles 同设备；回滚用补偿 rename，失败时再用 `discarded` 路径兜底 |
+| `src/core/gates.ts` | 290 行 | 两道门。**Gate-1 `--dump-default-config`**：只跑 bundle 层、不解析用户 patch 层，所以坏 profile 挡不住它；**Gate-2**：隔离 home 启动 → 从 stdout 解析 `dsh web: http://127.0.0.1:<port>` → HTTP 探针断言 `__DSH_BOOT__` → SIGTERM 后要求优雅退出 0 → 再扫 fatal 模式。外部依赖全部注入，测试可无进程跑 |
+| `src/core/snapshot.ts` | 214 行 | 快照只存清单文件（默认排除 `node_modules`/`.git`/`.pnpm`），逐文件 sha256，超过 1 MiB 只记录不存储，另存脱敏副本；还原时**先校验哈希再写**，不安全相对路径直接跳过 |
+| `src/core/journal.ts` | 87 行 | append-only JSONL，`seq` 从最后一行推导，replay 遇到损坏行**计数而不抛错**——撕裂写不阻断恢复审计 |
+| `src/core/plan.ts` | 147 行 | 诊断 → 确定性动作表（纯函数、稳定排序），`planHash = sha256Short(canonicalJson(actions))` 用来判断「是不是同一个计划」 |
+| `src/core/hash.ts` | 72 行 | `canonicalJson` + 短哈希，计划与报告指纹都靠它 |
+
+**它明确没做的**：基线对照。它的判据是「dump 过没过、启动过没过、修复成没成」，
+全是**绝对断言**；没有「同一条探针矩阵在 A 与 B 上各跑一遍，比较偏离」这层。
+
+**许可处理**：BSD-3。我们按语义重写为 PowerShell，不逐行复制；若将来复制任何片段，
+保留版权声明并在文件头注明来源。
+
+### 1.2 `dsh-plugin-guide` 0.3.35（Apache-2.0）
+
+- `guide/migration-0.2.md`（34 KB）：分节 = 「事实表 → 对插件作者的后果 → 实践建议」，
+  每条带 `path:line` 与提交号，取不到的标 `UNVERIFIED`。
+- `guide/version-matrix.md`（24 KB）：核心框架是「**五个『最新』不是同一个东西**」——
+  npm `latest` / `next` / `alpha` / master tag / 本机实际，并指出子包 `latest` 被冻结的陷阱。
+- `SKILL.md` 开头就是「先认版本」的判据表；bundle 的 patch 只 insert 自己一行，
+  技能正文随包放在 `SKILL.md` + `guide/` + `references/`。
+
+**取用方式**：格式与判据框架照搬进我们的 `references/`（Apache-2.0，注明来源与版本），
+**不搬运它的 34 KB 内容本身**——那是它的产品，我们只保留自己的失败族。
+
+### 1.3 `awesome-dsh-plugin-feed` 0.20261017.3（MIT）
+
+- `data/market.json`：`schema_version / generated_at / source_fetched_at /
+  source_repo_count / pool_count / entries`
+- `data/packages.json`：`entries` 以 `owner/repo` 为键，值是 `packages[]`，每项含
+  `profile / install / source / command`，外加 `status`（`readme-verified` /
+  `repo-fallback`）、`verified_date`、`verified_via`、`note`。
+
+**取用方式**：只在「新装」流程当**校验参考**（用户点名包时确认它确实存在、来源是哪），
+不集成市场、不做推荐。它的价值是把「repo → 可安装目标」的映射现成给你。
+
+### 1.4 `dsh-plugin-check` 0.1.0（MIT，本机已装）
+
+- 注册表接口：`GET {origin}/api/v1/plugins/{packageName}.json`
+- 五类 findings：`patch-shipped`、`rows-resolvable`、`client-half-shipped`、`prebuilt`、
+  `stale`（`compat.findings[].status === 'stale'`）
+
+**取用方式**：不复制代码，直接**调同一个 API** 作为扫描的增强输入（它答「这个包本身健不健康」，
+我们答「该不该升」）。
+
+### 1.5 官方 `@deepseek-ai/dsh-skill-badge`（MIT，随 0.2.1-rc.2 发货）
+
+53 行的完整注册器：
+
+```js
+const PROVIDER_NAME = "dsh-badge";
+const SKILL_BODY_URL = new URL("../assets/dsh-badge.md", import.meta.url);
+const RESOURCE_BASE = { kind: "directory", path: fileURLToPath(new URL("../assets/", import.meta.url)) };
+const CANDIDATE = {
+  name, description,
+  invocation: { modelInvocable: true, userInvocable: true },
+  provider: PROVIDER_NAME, source: "bundled",
+  resourceBase: RESOURCE_BASE, rank: BUNDLED_SKILL_RANK, locator: SKILL_BODY_URL,
+};
+const provider = { name: PROVIDER_NAME, list: () => [CANDIDATE],
+  async get() { return { ...CANDIDATE, content: await readFile(SKILL_BODY_URL, "utf8") } } };
+const inject = ["skills"];
+function apply(ctx) { ctx.skills.registerProvider(() => provider); }
+```
+
+**这是我们要复用的形态**（同构实现，不引入 import）。
+
+### 1.6 自家 `dsh-effort-router` 0.2.14
+
+- `cordis.patch.yml`：一条 `insert`（`id` + `name`）。
+- `package.json`：`engines.dsh = ">=0.2.0-rc.1 <0.3.0-0"`，`files` 白名单。
+- `test/*.test.mjs` 12 个文件，`node --test` 直跑，无测试框架依赖。
+
+**取用方式**：脚手架、测试布局、版本与 CHANGELOG 纪律直接沿用。
+
+---
+
+## 2. 形态修正：随包 skill 怎么装（有证据的结论）
+
+### 2.1 问题
+
+需求 §4.2 写的是「`cordis.patch.yml` 只插一条：隔离的 skill provider 行（rank 600）」。
+直觉做法是插一条 `@deepseek-ai/dsh-skill-filesystem` 行，配 `bundledSkillDir` 指向包内
+`skills/`。**这个做法不可移植。**
+
+证据链：
+
+1. `dsh-skill-filesystem` 的 Config 里 `bundledSkillDir: z.string()`——**纯字符串**。
+2. 实现是 `resolve(bundledSkillDir)`，`resolve` 的基准是 **`process.cwd()`**（宿主进程工作目录），
+   不是包目录。
+3. bundle patch 是随包发布的静态 YAML，安装路径（`$DSH_HOME/profiles/<p>/node_modules/...`）
+   因人、因 profile、因版本而异。
+4. 全仓搜索 `bundledSkillDir`：只有该包自身与它的 README 出现，**没有任何随包 bundle 用过它**。
+
+替代方案 `!!js` 也不行：`!!js` 表达式在**插件 ctx** 上求值，能拿到 `ctx.<service>` 与
+`dshHomePath(...)` 一类入口，但拿不到「本包安装位置」；它不是通用模块解析器。
+
+### 2.2 结论
+
+采用 badge 模式（§1.5）：bundle patch insert **我们自己的一行**，由 `lib/index.js`
+在 `apply(ctx)` 里 `ctx.skills.registerProvider(...)`，用 `import.meta.url` 定位包内
+`skills/`。这样：
+
+| 需求约束 | 是否满足 | 说明 |
+|---|---|---|
+| 一条 insert 行 | ✅ | `- id: auto-upgrade-skill / name: dsh-auto-upgrade` |
+| rank 600 隔离 provider | ✅ | `rank: 600`（字面量），`providerName: auto-upgrade` 唯一 |
+| 不注册 service、不挂 hook | ✅ | 只调 `ctx.skills.registerProvider`，返回 disposer 由 Cordis 管 |
+| 不做 UI | ✅ | 无 client 半、无插槽 |
+| 版本闸门免疫 | ✅ **强于原设想** | 注册器**不 import 任何 `@deepseek-ai/*`**，无 peer 可拒 |
+
+### 2.3 与 badge 的两处刻意差异
+
+1. **不 import `BUNDLED_SKILL_RANK`**：badge 为了它钉了 `peerDependencies:
+   {"@deepseek-ai/dsh-skill": "0.2.1-rc.2"}`——这正是「升级当天被闸门拒载」的构造。
+   我们写字面量 `600` 并注释出处（`dsh-skill-filesystem` README 的 rank 表）。若上游改
+   语义，降级表现是「skill 仍在但排序变化」，不是加载失败。
+2. **两个 skill，不是一个**：`dsh-auto-upgrade`（`modelInvocable: true, userInvocable: true`）
+   承载判定；`dsh-auto-upgrade-apply`（`modelInvocable: false, userInvocable: true`）
+   承载破坏性执行——**模型在技能目录里看不见它**，只有人打 `/dsh-auto-upgrade-apply`
+   能触发。这是「人工闸门」的机制级实现，写进注册器的 candidate 里，不靠文档求自觉。
+
+> 此项属实现细化，不改需求条款；需求 §4.2 的「一条 insert、隔离 provider、rank 600」
+> 表述继续成立。若出品人认为需要显式记录，可在需求 v0.3 加一条 D10。
+
+---
+
+## 3. 架构
+
+### 3.1 一次升级的时序
+
+```
+scan（纯只读）
+  └→ plan（判定 + 预算 + 批次）      ← skill / 模型在这里
+      └→ stage（复制到 shadow）      ← 脚本，生产零改动
+          └→ verify（Gate-1/2 + A/B）← 脚本，失败即清理
+              └→ approve（可选）      ← 模式=approve 时等人
+                  └→ promote（rename×2 + 恢复意图）← 脚本，毫秒级
+                      └→ postcheck（极简探针）→ commit / rollback
+```
+
+与需求 §6.2 的 G0–G6 对齐：scan+plan = G0–G4（判定），stage+verify = G5，
+approve = 模式分支，promote+postcheck = G6。
+
+### 3.2 仓库结构
+
+```
+dsh-auto-upgrade/
+├─ package.json                 engines.dsh ">=0.2.0-rc.1 <0.3.0-0"；无 dsh 依赖
+├─ cordis.patch.yml             一条 insert：auto-upgrade-skill
+├─ lib/
+│  ├─ index.js                  约 60 行：注册 provider、两个 candidate
+│  └─ skills/
+│     ├─ auto-upgrade/SKILL.md           判定 runbook
+│     ├─ auto-upgrade/references/        失败族·红线·决策表·报告模板
+│     └─ apply/SKILL.md                  人工闸门：破坏性动作的显式入口
+├─ scripts/
+│  ├─ Invoke-AutoUpgradeScan.ps1        只读扫描 + 闸门三分类 → JSON
+│  ├─ Invoke-AutoUpgradePlan.ps1        基线 + 候选计划 + 预算 → JSON
+│  ├─ Invoke-AutoUpgradeVerify.ps1      stage + Gate-1/2 + A/B → JSON
+│  ├─ Invoke-AutoUpgradeSwitch.ps1      promote + postcheck + commit
+│  ├─ Restore-AutoUpgrade.ps1           rollback / 终止事务
+│  ├─ Update-AutoUpgradeEntryFile.ps1   原子重写根目录入口文件
+│  ├─ lib/AutoUpgrade.Core.psm1         纯函数：canonicalJson/hash/journal/lock/plan/spec
+│  └─ lib/AutoUpgrade.Os.psm1           进程、rename、同卷断言、文件锁
+├─ test/
+│  ├─ *.test.mjs                node --test：纯函数契约、schema、注册器形态
+│  └─ ps/*.ps1                  无依赖断言 harness：事务、快照、故障注入
+├─ forks/<plugin>.md            本地修改声明（入 git）
+├─ docs/                        需求、开发计划、验收记录
+├─ README.md / README.zh.md     中英双语
+└─ CHANGELOG.md
+```
+
+### 3.3 脚本契约（统一输入输出）
+
+所有脚本遵循同一条约定，方便 skill 只认 JSON、不认实现：
+
+| 约定 | 规则 |
+|---|---|
+| 输入 | `-Home <path>`、`-Profile <name>`、`-Target <kind>:<name>@<version>`、`-Policy <path>` |
+| 输出 | stdout 一行 JSON：`{ ok, phase, target, evidence[], next, error? }` |
+| 退出码 | `0` 成功 · `2` 门禁未过（预期失败） · `3` 需要人工（审批/待决） · `1` 意外错误 |
+| 日志 | 追加 `journal.jsonl`；脚本自身不打印人类话术 |
+| 副作用声明 | 每个脚本文件头写明「读哪些路径 / 写哪些路径」 |
+
+`Invoke-AutoUpgradeScan.ps1` 的 `-DryRun` 是默认值；只有 `Switch` 会动生产。
+
+**两级时间预算，实现时必须分开命名**：`budget.candidateMinutes`（默认 15）与
+`budget.webRealMachineMinutes`（默认 60）是**产品运行期**给被测目标留的预算，读
+`policy.yml`；**开发验收**（测 auto-upgrade 自己）的 Web 实机预算是 **30 分钟/版本**，
+由协作规范约束，**不读 `policy.yml`**、也不随产品参数放宽。代码里不要共用一个变量名。
+
+### 3.4 事务模型（移植 doctor 的语义，PS 重写）
+
+```text
+created ──stage──▶ staged ──verify──▶ verified ──promote──▶ promoted ──postcheck──▶ committed
+   │                  │                    │                    │
+   │                  └──abort─────────────┴────rollback────────┘
+   └────────────── abort（无副作用）
+phase 记录在 record.phase；每次迁移先写 journal，再动文件。
+```
+
+硬性顺序（照搬 doctor 的崩溃边界设计）：
+
+1. `beforePromote`：先把 `{txnId, profile, livePath, stagingPath, quarantinePath, phase: 'promoting'}`
+   **原子写**到 `<txn>.json`——这是恢复意图。
+2. `rename live → quarantine/<ts>/original`
+3. `rename staging → live`
+4. `postcheck` 通过 → `phase: committed`；失败 → 反向 rename，`phase: rolled-back`。
+
+配套约束：
+
+- 提升前断言 staging 与 `profiles/` **同卷**（不同卷直接拒绝，不做跨卷「rename」）。
+- 实现里所有 rename 用 `[System.IO.Directory]::Move`（同卷原子）；跨卷场景回退为
+  「复制 → 校验哈希 → 删除源」，并把这个回退写进 journal。
+- 回滚只做反向 rename，不依赖网络、不依赖旧版本可获取。
+
+### 3.5 门禁实现（G1/G5）
+
+| 门 | 命令 | 判据 | 超时 |
+|---|---|---|---|
+| G1-a 静态（bundle 层） | `dsh --profile <p> --dump-default-config` | 退出 0 且 stdout 可解析为 YAML 数组 | 30 s |
+| G1-b 静态（用户层） | `dsh --profile <p> --dump-config` | 退出 0；记录 `patch: entry <id> not found` 警告数 | 30 s |
+| G5-a 候选启动 | 隔离 `DSH_HOME` + `dsh web --port 0 --no-open` | stdout 出现 `dsh web: http://127.0.0.1:<port>`；HTTP 200 且正文含 `__DSH_BOOT__`；SIGTERM 后退出 0；stderr 无 `fatal load failure` / `did not activate` | 45 s（可配） |
+| G5-b A/B 探针 | 同一矩阵对 A/B | 差异分四类（回归/官方吸收/警告/既有失败），只有「回归」否决 | 每探针 60 s |
+
+候选环境变量固定加 `DSH_TELEMETRY_DISABLED=1`（照搬 doctor，避免候选制造遥测噪音）。
+
+**已实测确认**（2026-10-18，本机 0.2.1-rc.2）：三个 dump 开关都存在；
+`--dump-default-config` 能打印 bundle 层；`__DSH_BOOT__` 确实在已安装的
+`dsh-client-modules/lib/client.js` 里。
+
+### 3.6 快照与回滚
+
+- 快照范围：`profiles/<p>/` 下的**清单文件**（`package.json`、`cordis.patch.yml`、
+  `pnpm-workspace.yaml`、`pnpm-lock.yaml`、`settings*.yaml` 等），排除
+  `node_modules`/`.git`/`.pnpm`；单文件 >1 MiB 只记哈希不存内容。
+- 快照 ID：`<profile>.<yyyyMMddHHmmss>-<hash8>`（hash 由清单内容算）。
+- 还原：先逐文件校验哈希，再写；哈希不符即中止并报告，不写半套。
+- 保留：最近 5 份快照、30 份报告；清理动作入 journal。
+
+### 3.7 审计与报告
+
+- `journal.jsonl`：`{seq, at, phase, target, op, ok, detail, evidence}`；
+  `seq` 从末行推导；replay 容忍撕裂行（计数上报，不抛错）。
+- 报告三段式（需求 FR-7.5）：插件状态 / 功能变化 / 待决事项。
+- 脱敏：报告写入前过一遍规则（绝对路径 → `$DSH_HOME/...`；`token|key|secret|password`
+  值 → `[REDACTED]`；用户名段 → `<user>`）；规则可加，不允许关。
+
+### 3.8 与 `@linxin666/dsh-doctor` 的接口对齐
+
+- **不抢它的启动缝**：我们的 `Switch` 只做 profile 目录的 rename，不改启动器；
+  若检测到它的受监管启动器在管这条缝（`~/.dsh` 下存在其状态文件），把切换结果写成
+  它可读的 journal 记录，交由它的健康监控继续观察。
+- **共享词汇**：`candidate / quarantine / promote / rollback / commit` 直接沿用，
+  报告里不另造词。
+- **不重复它的能力**：profile 修坏、patch 语法错误、bundle 行缺失 → 交给它，
+  我们只报「这属于救援范畴」。
+
+---
+
+## 4. 复用矩阵（代码级）
+
+| 来源 | 具体件 | 我们落在哪 | 方式 | 许可 |
+|---|---|---|---|---|
+| doctor `core/transaction.ts` | 五相机、quarantine、恢复意图、同卷断言、补偿回滚 | `Switch-AutoUpgrade.ps1` + `Restore-AutoUpgrade.ps1` | 语义移植（PS 重写） | BSD-3，注明 |
+| doctor `core/gates.ts` | `runDumpDefaultGate` / `runStartGate` / `parseServerUrl` / `gateEnvironment` / `runToExit` | `Verify-AutoUpgrade.ps1` | 语义移植；正则与 `__DSH_BOOT__` 判据原样采用 | 同上 |
+| doctor `core/snapshot.ts` | 排除规则、`maxFileBytes`、哈希清单、还原前校验、不安全路径跳过 | `Snapshot-AutoUpgrade.ps1`（含在 Verify 内） | 语义移植 | 同上 |
+| doctor `core/journal.ts` | `seq` 推导、replay 容错 | `AutoUpgrade.Core.psm1` 的 `Add-JournalEntry` / `Read-Journal` | 语义移植 | 同上 |
+| doctor `core/plan.ts` | 确定性排序、`planHash`、`samePlan` | `Plan-AutoUpgrade.ps1` | 语义移植 | 同上 |
+| doctor `core/hash.ts` | `canonicalJson` + 短哈希 | `ConvertTo-CanonicalJson` / `Get-ShortHash` | 语义移植（须自研稳定序列化） | 同上 |
+| doctor `core/fs.ts` | `movePath`（rename + EXDEV 回退）、`copyTree` | `AutoUpgrade.Os.psm1` | **待读该文件后**再定移植范围 | 同上 |
+| `dsh-plugin-check` | 注册表 `GET /api/v1/plugins/{pkg}.json`、五类 findings | `Scan` 的可选增强 | 调同一 API，不复制代码 | MIT |
+| `awesome-dsh-plugin-feed` | `packages.json` 的 `owner/repo → install` 映射 | 「新装」流程的来源校验 | 读取数据，不集成市场 | MIT |
+| `dsh-plugin-guide` | 「五个最新」框架、迁移缝的「事实→后果→实践」格式 | `skills/.../references/` | 引用 + 改编 | Apache-2.0，注明 |
+| 官方 `dsh-skill-badge` | 53 行注册器形态、candidate 字段、`resourceBase` | `lib/index.js` | 同构实现（去掉 peer import） | MIT |
+| 自家 `dsh-effort-router` | 脚手架、`engines` 宽区间、`node --test` 布局 | 全仓 | 直接沿用 | 自有 |
+
+**不取的东西**（避免造第二个 doctor）：
+
+- 它的修复规则集（`D-020/D-030/D-040/D-050/D-080`）与恢复控制台 UI；
+- 它的 supervisor / 受监管启动器（共存，不替代）；
+- `dsh-plugin-guide` 的知识库正文（不搬运 34 KB）。
+
+---
+
+## 5. 测试计划（测试先行，按协作规范 §3）
+
+### 5.1 分层
+
+| 层 | 载体 | 覆盖什么 | 命令 |
+|---|---|---|---|
+| 契约 | `test/*.test.mjs` | 注册器形态与零 dsh import、bundle patch 单行、skill frontmatter、包不变量（无依赖、engines 宽区间） | `node --test "test/*.test.mjs"` |
+| 核心与工件 | `test/ps/*.ps1` | canonical JSON、semver/区间、spec 分类、journal 容错、锁、原子写、快照与完整性、报告与入口文件 | `pwsh -File test/ps/Run-All.ps1` |
+| 故障注入 | `test/ps`（M1 起） | 在 SCANNING / CANDIDATE / SWITCHING 三处 kill；跨卷；只读目录；重复投递 | 同上 |
+| 实机 | DSH Web 会话 | 装配、skill 可见、真实 profile 扫描 | 协作规范 §4 阶梯 |
+
+> 说明：Pester 3.4 在本机可用但版本偏旧，脚本测试用**零依赖断言 harness**
+> （自写 `Assert-*` 函数 + 退出码），避免测试框架本身成为版本风险；将来需要时再引 Pester 5。
+> M0 实测：node 9 条断言、PowerShell 73 条断言全绿。
+
+### 5.2 验收标准 → 测试映射
+
+| AC | 测试 |
+|---|---|
+| AC-1 扫描 5 分钟内、零 token | 集成：计时 + 报告字段校验；无模型调用 |
+| AC-2 候选存在、生产哈希不变 | 集成：失败路径前后 `Get-FileHash` 比对 |
+| AC-3 切换只有 rename | 集成：journal 事件序列断言（无 install 事件） |
+| AC-4 回滚 10 秒内 | 集成：计时 + 哈希校验 |
+| AC-5 三处 kill 后入口文件正确 | 故障注入 ×3 |
+| AC-6 本体升级前 100% disabled | 集成：升级前后插件清单快照 |
+| AC-7 契约握手失败不切换 | 单元 + 集成：假 N+1 脚本返回不匹配版本 |
+| AC-8 报告三段式且无凭据 | 单元：结构校验 + 脱敏正则 |
+| AC-9 Web 实机 ≤30 分钟（开发验收预算，非产品参数） | 实机：计时汇总 |
+| AC-10 任务自举 | 集成：升级前后 `policy.yml` 与任务清单对比 |
+
+### 5.3 测试夹具
+
+- `test/fixtures/home/`：一个最小 `$DSH_HOME`（空 profile + 一份 patch 层），
+  集成测试全部在临时目录里跑，绝不碰真实 `~/.dsh`。
+- 假 DSH 可执行：一个 `.cmd` 打印 `dsh web: http://127.0.0.1:<port>` 并监听端口，
+  用于门禁与超时的确定性测试。
+
+---
+
+## 6. 里程碑
+
+版本号按协作规范：小功能演进进第 3 位并重置 rc；动第 2 位需出品人批准。
+
+| 里程碑 | 版本 | 内容 | 退出条件 |
+|---|---|---|---|
+| **M0 只读骨架** | `0.1.0-rc.1` | bundle + 注册器 + 两个 skill + scan + 快照 + 报告 + 入口文件 | AC-1、AC-2（只读部分）；`skill` 工具能看到两个技能；Web 实机装一次 |
+| **M1 单插件闭环** | `0.1.1-rc.1` | stage / Gate-1·2 / A/B / promote / rollback / 审计 | AC-2/3/4/8；对一个真实插件完成一次影子升级与回滚演练 |
+| **M2 本体单端** | `0.1.2-rc.1` | 全停插件 → 本体切换 → 渐进启用 → 中断恢复 | AC-5/6/9；在本体上走通一次完整单端升级 |
+| **M3 双端编排** | `0.2.0-rc.1`（需批准） | Web 先行 → Desktop 预置 → 重启续测 | 双端实机走通一次 |
+| **M4 自更新** | `0.2.1-rc.1` | N 驱动 N+1、契约握手、自动化任务自举 | AC-7/10 |
+| **M5 新装与配置** | `0.2.2-rc.1` | 明文点名安装、自然语言改配置 | 需求 S6 走通 |
+
+排期以**会话轮次**计（不虚构人日）：M0 约 3–4 轮，M1 约 4–5 轮，M2 约 4–6 轮；
+每轮含测试、Web 实机与报告。
+
+---
+
+## 7. M0 任务清单（可直接开工）
+
+| # | 任务 | 产出 | 验收 |
+|---|---|---|---|
+| T0.1 | 仓库初始化 | `git init`、`.gitignore`（排除 `node_modules`/`*.tgz`/临时目录）、`LICENSE`（**待定**） | 目录干净、无敏感文件 |
+| T0.2 | 包骨架 | `package.json`（`engines.dsh` 宽区间、`files` 白名单、无 dsh 依赖） | `npm pack` 内容符合 `files` |
+| T0.3 | 注册器 | `cordis.patch.yml` + `lib/index.js`（两个 candidate、rank 600、无 import） | 单测：注册器对象形状断言；实机：`skill` 工具可见 |
+| T0.4 | skill 正文 | 两个 `SKILL.md` + `references/`（决策表、失败族、报告模板） | 内容与需求 §6 一一对应 |
+| T0.5 | 纯函数库 | `AutoUpgrade.Core.psm1`：canonical JSON、短哈希、journal、锁、spec 解析 | 单测全绿（含撕裂行、重复 seq） |
+| T0.6 | 扫描脚本 | `Invoke-AutoUpgradeScan.ps1`（两 profile、四类来源、闸门三分类） | 真实 profile 出完整 JSON；零 token |
+| T0.7 | 快照 + 报告 + 入口文件 | 快照清单、`reports/<ts>-scan.md`、`AUTO-UPGRADE-START-HERE.md` | 哈希可复算；入口文件四问答齐全 |
+| T0.8 | 测试与夹具 | `test/*.test.mjs`、`test/ps/*.ps1`、`fixtures/home` | 全绿；不碰真实 `~/.dsh` |
+| T0.9 | 文档 | `README.md` + `README.zh.md`、`CHANGELOG.md`（`0.1.0-rc.1`） | 双语首屏含版本号 |
+| T0.10 | 装配与实机 | 备份 → 装 Web → 哈希比对 → 实机验证（≤30 分钟，开发验收预算）→ 报告 | 协作规范 §4 四级走完 |
+
+M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任务注册。
+
+---
+
+## 8. 风险登记
+
+| # | 风险 | 影响 | 缓解 |
+|---|---|---|---|
+| R1 | 注册器写法与上游 provider 契约不符 | skill 不出现，整个 L2 失效 | M0 第一件事就实机验证 `skill` 可见；契约形状以官方 badge 为准 |
+| R2 | PowerShell JSON 序列化不稳定（键序、数字格式） | planHash 不稳定，误判「计划变了」 | 自研 `ConvertTo-CanonicalJson`（有序字典 + 固定数字格式），单测覆盖 |
+| R3 | rename 被 Windows 文件锁阻塞（EPERM 族） | 切换失败或半途 | 先停进程、重试用尽即回滚；失败路径已由 txn 补偿覆盖 |
+| R4 | 跨卷 profile（用户把 `$DSH_HOME` 放别的盘） | rename 不原子 | 同卷断言 + 复制回退（写 journal），不假装原子 |
+| R5 | 与 doctor 抢启动缝 | 两端互相踩 | 只改目录不改启动器；检测到它接管即走对齐分支 |
+| R6 | 上游 0.3 改 skill provider 契约 | 注册器失效 | 零 import + 契约最小化；失败降级为「skill 不可见但脚本仍可跑」 |
+| R7 | 快照体积失控 | 磁盘与耗时 | 清单白名单 + 1 MiB 上限 + 保留 5 份 |
+| R8 | 实机测试超预算 | 拖慢交付 | 开发验收 30 分钟闸门 + 中断即收束结论；产品运行预算（默认 60）另算 |
+
+---
+
+## 9. 待出品人确认
+
+1. **仓库许可证**：建议 MIT（与生态主流一致，且与 badge 形态兼容）。未定则先不写 `LICENSE`。
+2. **是否现在 `git init` 并做首次本地提交**（不 push）：建议做，便于后续 diff 与回滚。
+3. **M0 范围确认**：只读扫描 + 快照 + 报告，不碰生产——建议是。
+
+---
+
+## 10. 事实清单（本计划依据，可复核）
+
+| 事实 | 值 / 出处 |
+|---|---|
+| DSH 版本 | 0.2.1-rc.2（npm 全局） |
+| dump 开关 | `--dump-config`、`--dump-config-schema`、`--dump-default-config` 均存在（`dsh --help`） |
+| boot 标记 | `__DSH_BOOT__` 在 `dsh-client-modules/lib/client.js` |
+| skill rank | `bundledSkillDir` 按 rank 600（`dsh-skill-filesystem` README） |
+| provider 契约 | `{ name, list(), get(candidate) }`（官方 badge 实现） |
+| PowerShell | 7.6.6 Core；Pester 3.4.0 可用（版本旧） |
+| Node | v24.18.1 |
+| doctor 许可 | BSD-3-Clause |
+| guide / feed / plugin-check 许可 | Apache-2.0 / MIT / MIT |

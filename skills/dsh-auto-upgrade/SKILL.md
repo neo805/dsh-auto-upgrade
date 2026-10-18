@@ -1,0 +1,80 @@
+---
+name: dsh-auto-upgrade
+description: Read-only update scan and upgrade judgment for DeepSeek Harness and its plugins.
+---
+
+# DSH 自动升级 · 判定 runbook
+
+你正在处理「DSH 本体或某个插件要不要升级、能不能升级」。**这一步只读**：不装包、
+不改 profile、不动 `cordis.patch.yml`。任何生产变更都要转到
+`dsh-auto-upgrade-apply`，且由人触发。
+
+## 0. 先认版本（不要跳过）
+
+四个「最新」不是同一个东西，混用会得出相反结论：
+
+| 说法 | 怎么取 | 它代表什么 |
+|---|---|---|
+| 本机实际的 DSH | `dsh --version`，或读全局包 `package.json` | **唯一要紧的那个数** |
+| npm `latest` | `npm view @deepseek-ai/dsh dist-tags.latest` | 默认安装会拿到的版本；**子包的 latest 是冻结的** |
+| npm `alpha` / `next` | 同上 | 两条发布线，互不覆盖 |
+| master tag | GitHub tags | 源码线；不等于 npm 的任何一个 |
+
+DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**把 `@latest` 当判据，
+也不要写 `@latest` 作为目标版本。
+
+## 1. 跑扫描
+
+```powershell
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile web
+```
+
+脚本输出一行 JSON（`ok / phase / targets / evidence / next`），并在
+`$DSH_HOME/auto-upgrade/reports/` 落一份 Markdown。它**零模型调用**：只读文件、
+只跑 `dsh --dump-default-config` 这类静态闸门。
+
+## 2. 逐目标过六道门
+
+判定顺序固定，前一道不过就不要进入下一道（详见 references/decision-table.md）：
+
+1. **G0 环境与预算** —— 有没有并发事务、磁盘够不够、回滚点是否可用。
+2. **G1 兼容性** —— `engines.dsh` 与 `@deepseek-ai/*` peer 是否覆盖本机版本；
+   静态 import 的导出是否还在；平面归属（realm / scope）是否仍成立。
+3. **G2 安全** —— 来源、安装期脚本、能力扩张、危险默认值。
+4. **G3 功能** —— 判断 / 重叠 / 消失 / 冲突四件事，各有独立证据。
+5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
+6. **G5 候选 A/B** —— 同一探针矩阵对现役与候选各跑一遍，比**偏离**，不比绝对对错。
+
+三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
+
+## 3. 硬约束
+
+- **没有探针证据，不许自动停用任何插件。** 自动禁用是这套系统最危险的权力。
+- **任何生产变更之前，必须存在一个通过 A/B 的候选目录；切换只允许由 rename 构成。**
+- 任何一项不确定 → 按最保守处置（不动），把「缺什么信息、谁能补」写进报告。
+- 覆盖与淘汰只产出建议，不执行卸载、不删插件数据。
+
+## 4. 报告怎么说话
+
+三段式，缺一不可：
+
+1. **插件状态**：前/后、启用/停用、版本；
+2. **功能变化**：新增/消失的工具、插槽、配置项，以及默认行为变化；
+3. **待决事项**：现象、影响、已做的保守处置、可选动作（含推荐）、不处理的后果。
+
+结论必须带证据：文件路径、版本号、哈希、闸门输出。**不确定就说不确定**。
+
+## 5. 无 git 环境
+
+git 是**可选**的。没有安装 git 时：
+
+- 扫描照常进行；`git+` / `github:` 来源的插件标为 `git-unavailable`（降级，不失败），
+  只报当前钉住的 spec，不做上游对比。
+- 本地修改声明（`forks/*.md`）仍然是普通文本文件；它**能被** git 跟踪，但**不依赖**
+  git 才能存在、读取或写回。
+
+## 参考
+
+- `references/decision-table.md` —— 六道门的分支表与默认动作
+- `references/failure-families.md` —— 失败族：症状 → 检查 → 判据
+- `references/report-format.md` —— 报告与入口文件的字段规范

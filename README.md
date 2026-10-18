@@ -1,0 +1,100 @@
+# dsh-auto-upgrade
+
+English | [中文](README.zh.md)
+
+**Version:** `0.1.0-rc.1` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
+
+Scan, judge and — later — transactionally upgrade **DeepSeek Harness** and its plugins.
+A bundle loads it, a skill judges, scripts execute.
+
+> **Milestone M0 (this release): read-only.** It scans installed profiles, classifies
+> every dependency, checks declared engine/peer ranges against the running host, writes
+> a snapshot, a report and a root entry file. It does **not** install, switch or edit
+> any profile. Apply/rollback arrive in M1.
+
+## Why
+
+Upgrading DSH is not a button, it is a judgment call. A single 0.2.0 → 0.2.1 hop once
+rejected 10 of 23 bundles at the version gate, and the four hardest cases had nothing in
+common: a vanished export, a removed service, a false gate alarm inside an isolate
+realm, and a dangerous default that only showed up at runtime. None of that is
+expressible as if/else, and the decision table goes stale every release.
+
+So the split is deliberate:
+
+| Layer | What it does | Why there |
+|---|---|---|
+| **Bundle** | one `insert` row | it ships, enables and disables like any plugin, and can be removed completely |
+| **Skill** | judging: compatibility, safety, overlap, local forks, A/B | knowledge that must be rewritten every release |
+| **Scripts** | scan, snapshot, gate, promote, roll back | deterministic, offline, zero tokens |
+
+## Invariants
+
+- **Zero `@deepseek-ai/*` imports.** The registrar uses `ctx.skills.registerProvider`
+  and a literal rank of 600. There is no peer range for the version gate to reject.
+- **No UI, ever.** Everything is configured by asking the agent in a session.
+- **No git dependency.** Git is optional: without it, `git`-sourced plugins degrade to
+  `git-unavailable` and the scan still succeeds. Fork declarations are plain Markdown.
+- **No production change in a scan.** The only writes are under
+  `$DSH_HOME/auto-upgrade/` plus one entry file.
+
+## Install
+
+```powershell
+dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.0-rc.1.tgz
+```
+
+Then restart the host once so the bundle mounts. The two skills appear in the skill
+catalog as `dsh-auto-upgrade` (model + user) and `dsh-auto-upgrade-apply` (user only,
+`modelInvocable: false` — a model must never reach a production switch on its own).
+
+## Run a scan
+
+```powershell
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile web
+```
+
+Outputs one JSON line, plus:
+
+- `$DSH_HOME/auto-upgrade/reports/<ts>-scan.{md,json}`
+- `$DSH_HOME/auto-upgrade/baseline/<profile>-<ts>.json`
+- `$DSH_HOME/auto-upgrade/snapshots/<profile>.<ts>-<hash>/`
+- `$DSH_HOME/AUTO-UPGRADE-START-HERE.md` — the four answers you need when a workflow
+  is interrupted: what phase, whether production was touched, one recovery command,
+  where the evidence is.
+
+Flags: `-Online` (opt-in npm dist-tag lookups; default off, the scan stays offline),
+`-NoSnapshot`, `-DshHome <path>`, `-OutputPath <file>`.
+
+## What the gates actually check
+
+- `dsh --profile <p> --dump-default-config` — bundle layer only, so a broken user
+  layer cannot block it. Exit code plus `patch: entry … not found` warnings.
+- Every `engines.dsh` and every `@deepseek-ai/dsh-*` peer, resolved against the version
+  the host actually ships. A peer that is not on disk is reported as *not resolvable*
+  (client-side packages are bundled into the web client, so absence is not proof of
+  removal) — it does not become a false failure.
+- A missing declaration is `unknown`, not a defect: it is recorded, not queued.
+
+## Tests
+
+```powershell
+node --test "test/*.test.mjs"     # registrar contract, bundle/package invariants
+pwsh -File test/ps/Run-All.ps1    # canonical JSON, semver/ranges, journal, lock, snapshots
+```
+
+No test framework dependency; both harnesses are self-contained.
+
+## Layout
+
+```
+lib/index.js            ~60-line skill registrar (no imports beyond node:)
+skills/                 judging runbook + human-only apply gate + references
+scripts/                scan (M0); verify/switch/restore land in M1
+forks/                  local-modification declarations (git-tracked, no tooling required)
+docs/                   requirements, development plan, collaboration norms
+```
+
+## License
+
+MIT.

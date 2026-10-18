@@ -1,0 +1,62 @@
+# 报告与入口文件规范
+
+## 扫描报告（`reports/<ts>-scan.md` / `.json`）
+
+三段式，缺一不可。
+
+```text
+# 扫描报告 · <profile> · <ISO 时间>
+DSH 版本：<version>      git：<available|unavailable>
+闸门：dump-default exit=<n>，警告 <m> 条
+
+## 1. 插件状态
+| 插件 | 来源 | 现值 | 声明 | 闸门 | 结论 |
+
+## 2. 功能变化
+（本次为只读扫描：仅列出声明变化；实际功能 diff 在 apply 报告中）
+
+## 3. 待决事项
+- <条目的现象 / 影响 / 已做处置 / 可选动作 / 不处理后果>
+```
+
+JSON 侧同一份数据，字段：
+
+```json
+{
+  "schemaVersion": 1,
+  "generatedAt": "<ISO>",
+  "mode": "scan",
+  "home": "$DSH_HOME",
+  "dsh": { "version": "...", "source": "global-npm|unknown" },
+  "tooling": { "git": true, "online": false },
+  "profiles": {
+    "<name>": {
+      "gate": { "dumpDefaultExit": 0, "warnings": 0 },
+      "snapshot": { "id": "...", "path": "..." },
+      "dependencies": [
+        { "name": "...", "spec": "...", "kind": "npm|file|git|link",
+          "installed": "...", "engines": "...", "gate": "ok|version-mismatch|broken|unknown",
+          "decision": "upgrade|hold|pending", "evidence": ["..."] }
+      ]
+    }
+  },
+  "pending": [ { "item": "...", "why": "...", "options": ["..."] } ]
+}
+```
+
+## 根目录入口文件（`$DSH_HOME/AUTO-UPGRADE-START-HERE.md`）
+
+不依赖 DSH 能否启动，必须回答四问：
+
+1. **现在到哪一步了**（phase + 时间 + 目标）
+2. **生产面动没动**（未动 / 已切换 / 卡在 rename 的哪一步）
+3. **一条恢复命令**（`Restore-AutoUpgrade.ps1` 的完整调用）
+4. **证据在哪**（journal 末 N 行、候选目录、快照目录）
+
+再给一段「交给第三方 Agent 时把哪几个文件一起给它」。
+
+## 令牌与隐私
+
+- 路径一律写成 `$DSH_HOME/...`，不写真实用户名。
+- `token|key|secret|password` 的值替换为 `[REDACTED]`。
+- 报告里不出现凭据、cookie、账号、机器名。

@@ -1,0 +1,18 @@
+# dependencies
+node_modules/
+pnpm-lock.yaml
+
+# build output / packages
+*.tgz
+lib/**/*.map
+
+# runtime state that must never be committed
+.dsh/
+*.tmp
+*.log
+
+# editor / OS
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

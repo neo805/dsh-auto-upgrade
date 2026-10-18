@@ -1,0 +1,1293 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>dsh-auto-upgrade 需求规格说明书 v0.2（定稿）</title>
+<style>
+  :root{
+    --ink:#1b1f24; --muted:#5b6673; --faint:#8b95a1;
+    --line:#dfe4ea; --bg:#fbfbfa; --card:#ffffff;
+    --accent:#1f4e79; --accent-soft:#eaf1f8;
+    --ok:#15703d; --ok-soft:#e8f5ec;
+    --warn:#a35a06; --warn-soft:#fdf3e3;
+    --bad:#a11b1b; --bad-soft:#fdecec;
+    --info:#0b5c7a; --info-soft:#e8f4f8;
+    --mono:"Cascadia Mono","JetBrains Mono",Consolas,"Courier New",monospace;
+    --sans:"Segoe UI","PingFang SC","Microsoft YaHei","Hiragino Sans GB",system-ui,-apple-system,sans-serif;
+  }
+  *{box-sizing:border-box}
+  html{scroll-behavior:smooth}
+  body{margin:0;background:var(--bg);color:var(--ink);font-family:var(--sans);font-size:15px;line-height:1.78;-webkit-font-smoothing:antialiased}
+  a{color:var(--accent);text-decoration:none;border-bottom:1px solid rgba(31,78,121,.25)}
+  a:hover{border-bottom-color:var(--accent)}
+  code{font-family:var(--mono);font-size:.88em;background:#f2f4f7;border:1px solid #e4e8ee;border-radius:4px;padding:.08em .35em;white-space:nowrap}
+  pre{background:#101418;color:#e6edf3;border-radius:10px;padding:14px 16px;overflow:auto;font-family:var(--mono);font-size:12.5px;line-height:1.6}
+  pre code{background:none;border:0;padding:0;color:inherit;white-space:pre}
+
+  /* ---------- cover ---------- */
+  .cover{
+    background:
+      radial-gradient(1200px 380px at 12% -30%, rgba(31,78,121,.28), transparent 60%),
+      linear-gradient(135deg,#12283c 0%,#1f4e79 58%,#2b6a96 100%);
+    color:#eef4fa;padding:54px 24px 44px;
+  }
+  .cover-inner{max-width:1280px;margin:0 auto}
+  .kicker{font-size:12.5px;letter-spacing:.22em;text-transform:uppercase;color:#a9c6dd;margin-bottom:14px}
+  .cover h1{margin:0 0 10px;font-size:40px;line-height:1.18;font-weight:700;letter-spacing:-.01em}
+  .cover .sub{font-size:16.5px;color:#cfe0ee;max-width:860px;margin:0 0 26px}
+  .meta{display:grid;grid-template-columns:repeat(auto-fit,minmax(190px,1fr));gap:12px;margin-top:26px}
+  .meta div{background:rgba(255,255,255,.08);border:1px solid rgba(255,255,255,.16);border-radius:9px;padding:10px 13px}
+  .meta dt{font-size:11.5px;letter-spacing:.1em;color:#a9c6dd;margin-bottom:3px}
+  .meta dd{margin:0;font-size:14px;color:#f3f8fc}
+  .statusbar{display:flex;flex-wrap:wrap;gap:8px;margin-top:22px}
+  .statusbar span{font-size:12.5px;border-radius:999px;padding:4px 12px;border:1px solid rgba(255,255,255,.28);color:#e8f1f8}
+
+  /* ---------- layout ---------- */
+  .layout{max-width:1280px;margin:0 auto;padding:0 24px 90px;display:grid;grid-template-columns:262px minmax(0,1fr);gap:38px}
+  nav.toc{position:sticky;top:22px;align-self:start;max-height:calc(100vh - 44px);overflow:auto;padding:18px 4px 18px 0;font-size:13px}
+  nav.toc .toch{font-size:11px;letter-spacing:.16em;color:var(--faint);margin:0 0 10px 10px;text-transform:uppercase}
+  nav.toc a{display:block;color:var(--muted);border:0;padding:5px 10px;border-left:2px solid transparent;border-radius:0 4px 4px 0}
+  nav.toc a:hover{background:var(--accent-soft);color:var(--accent);border-left-color:var(--accent)}
+  nav.toc a.sub{padding-left:22px;font-size:12.3px;color:#78838f}
+  main{min-width:0;padding-top:34px}
+
+  h2{font-size:25px;line-height:1.3;margin:64px 0 6px;padding-left:14px;border-left:5px solid var(--accent);letter-spacing:-.01em}
+  h2:first-child{margin-top:0}
+  h2 .n{display:inline-block;font-family:var(--mono);font-size:13px;color:var(--accent);background:var(--accent-soft);border-radius:5px;padding:1px 8px;margin-right:10px;vertical-align:2px}
+  h3{font-size:18.5px;margin:34px 0 8px;color:#16324a}
+  h4{font-size:15.5px;margin:22px 0 6px;color:#243746}
+  p{margin:10px 0}
+  ul,ol{margin:10px 0;padding-left:24px}
+  li{margin:5px 0}
+  .lead{font-size:16.5px;color:#33414f}
+  .small{font-size:13px;color:var(--muted)}
+  .muted{color:var(--muted)}
+
+  /* ---------- tables ---------- */
+  .tw{overflow-x:auto;margin:16px 0;border:1px solid var(--line);border-radius:10px;background:var(--card)}
+  table{width:100%;border-collapse:collapse;font-size:13.6px;line-height:1.65}
+  th,td{padding:9px 11px;text-align:left;vertical-align:top;border-bottom:1px solid var(--line)}
+  th{background:#f4f7fa;color:#2b3d4e;font-weight:600;font-size:12.8px;letter-spacing:.02em;white-space:nowrap}
+  tbody tr:last-child td{border-bottom:0}
+  tbody tr:nth-child(even){background:#fcfcfd}
+  td.num,th.num{white-space:nowrap;font-family:var(--mono);font-size:12.5px}
+
+  /* ---------- chips ---------- */
+  .chip{display:inline-block;font-size:11.8px;border-radius:999px;padding:1px 9px;border:1px solid transparent;white-space:nowrap;font-weight:600}
+  .p0{background:var(--bad-soft);color:var(--bad);border-color:#f3c9c9}
+  .p1{background:var(--warn-soft);color:var(--warn);border-color:#f0dcb8}
+  .p2{background:var(--info-soft);color:var(--info);border-color:#c6e4ee}
+  .okc{background:var(--ok-soft);color:var(--ok);border-color:#c6e6d1}
+  .noc{background:var(--bad-soft);color:var(--bad);border-color:#f3c9c9}
+  .hold{background:var(--warn-soft);color:var(--warn);border-color:#f0dcb8}
+
+  /* ---------- callouts ---------- */
+  .callout{border:1px solid var(--line);border-left:4px solid var(--accent);background:var(--card);border-radius:8px;padding:13px 16px;margin:18px 0}
+  .callout .ct{font-weight:700;font-size:13.4px;letter-spacing:.02em;margin-bottom:4px;color:var(--accent)}
+  .callout p:last-child{margin-bottom:0}
+  .callout.warn{border-left-color:#d98b21;background:#fffdf7}
+  .callout.warn .ct{color:var(--warn)}
+  .callout.bad{border-left-color:#c0392b;background:#fffafa}
+  .callout.bad .ct{color:var(--bad)}
+  .callout.ok{border-left-color:#1f8a4c;background:#fafdfb}
+  .callout.ok .ct{color:var(--ok)}
+
+  /* ---------- pipe flow ---------- */
+  .pipe{display:flex;flex-wrap:wrap;align-items:stretch;gap:6px;margin:16px 0}
+  .pipe .pstep{flex:1 1 128px;min-width:118px;background:var(--card);border:1px solid #ccd6e0;border-radius:9px;padding:9px 10px;text-align:center;font-size:12.8px;line-height:1.5}
+  .pipe .pstep b{display:block;font-family:var(--mono);font-size:11px;color:var(--faint);letter-spacing:.06em}
+  .pipe .pstep.gate{background:#fff9ec;border-color:#e8c98a}
+  .pipe .pstep.exit{background:#f2f8f4;border-color:#b9dcc6}
+  .pipe .parrow{align-self:center;color:#a8b4c0;font-size:15px;padding:0 1px}
+  .pipe-note{font-size:12.5px;color:var(--muted);margin-top:-6px}
+
+  /* ---------- gate card ---------- */
+  .gate{border:1px solid var(--line);border-radius:11px;background:var(--card);margin:18px 0;overflow:hidden}
+  .ghead{display:flex;gap:12px;align-items:center;padding:11px 15px;background:#f6f9fc;border-bottom:1px solid #e6ebf1}
+  .gnum{flex:0 0 auto;width:30px;height:30px;border-radius:8px;background:var(--accent);color:#fff;display:flex;align-items:center;justify-content:center;font-family:var(--mono);font-size:13px;font-weight:700}
+  .ghead .gt{font-size:15.5px;font-weight:700;color:#17344b}
+  .ghead .gq{font-size:12.5px;color:var(--muted);margin-left:auto;text-align:right}
+  .gbody{padding:13px 15px}
+  .gbody > :first-child{margin-top:0}
+  .gbody > :last-child{margin-bottom:0}
+
+  /* ---------- branch ---------- */
+  .branch{display:grid;grid-template-columns:1fr 1fr;gap:14px;margin:14px 0}
+  .bcol{border:1px solid var(--line);border-radius:9px;background:var(--card);padding:11px 13px;font-size:13.4px}
+  .bcol .bh{font-weight:700;font-size:13px;margin-bottom:5px;display:flex;align-items:center;gap:7px}
+  .bcol .bh .dot{width:8px;height:8px;border-radius:50%;background:#94a3b8}
+  .bcol.yes{border-top:3px solid #1f8a4c}.bcol.yes .dot{background:#1f8a4c}
+  .bcol.no{border-top:3px solid #c0392b}.bcol.no .dot{background:#c0392b}
+  .bcol.hold{border-top:3px solid #d98b21}.bcol.hold .dot{background:#d98b21}
+
+  /* ---------- lanes ---------- */
+  .lanes{display:grid;grid-template-columns:1fr 1fr;gap:16px;margin:16px 0}
+  .lane{border:1px solid var(--line);border-radius:11px;background:var(--card);padding:14px 16px}
+  .lane h4{margin:0 0 9px;font-size:15px;color:#17344b;display:flex;align-items:center;gap:8px}
+  .lane h4 .tag{font-size:11px;font-family:var(--mono);background:var(--accent-soft);color:var(--accent);border-radius:4px;padding:1px 7px}
+  .lane ol{margin:0;padding-left:20px}
+  .lane li{margin:7px 0;font-size:13.6px}
+  .lane .fin{margin-top:10px;padding-top:9px;border-top:1px dashed var(--line);font-size:13px;color:var(--muted)}
+
+  /* ---------- misc ---------- */
+  .grid2{display:grid;grid-template-columns:1fr 1fr;gap:16px}
+  .kv{display:grid;grid-template-columns:max-content 1fr;gap:6px 16px;font-size:13.8px}
+  .kv dt{color:var(--muted)}
+  .kv dd{margin:0}
+  .tag{display:inline-block;font-family:var(--mono);font-size:11.5px;background:#eef2f7;color:#41556a;border-radius:4px;padding:1px 6px}
+  hr{border:0;border-top:1px solid var(--line);margin:40px 0}
+  .foot{max-width:1280px;margin:0 auto;padding:24px 24px 60px;color:var(--faint);font-size:12.5px;border-top:1px solid var(--line)}
+
+  @media (max-width:980px){
+    .layout{display:block;padding:0 16px 60px}
+    nav.toc{position:static;max-height:none;display:none}
+    .cover h1{font-size:30px}
+    .branch,.lanes,.grid2{grid-template-columns:1fr}
+  }
+  @media print{
+    body{background:#fff;font-size:11pt}
+    .cover{background:#12283c !important;-webkit-print-color-adjust:exact;print-color-adjust:exact}
+    nav.toc{display:none}
+    .layout{display:block;max-width:none;padding:0 10mm}
+    h2{page-break-after:avoid}
+    .gate,.lane,.tw,.callout{page-break-inside:avoid}
+  }
+</style>
+</head>
+<body>
+
+<header class="cover">
+  <div class="cover-inner">
+    <div class="kicker">DeepSeek Harness · Requirements Specification</div>
+    <h1>dsh-auto-upgrade 需求规格说明书</h1>
+    <p class="sub">让 DSH 本体与插件的升级，从「手工排期一下午」变成「有候选、有对照、可回滚、可中断恢复」的自动化流程。<br>
+    形态定调：<strong>bundle 装载 · skill 承载 · 脚本执行</strong>；验证定调：<strong>先验后切</strong>。</p>
+
+    <dl class="meta">
+      <div><dt>文档版本</dt><dd>v0.2（定稿）</dd></div>
+      <div><dt>状态</dt><dd>已定稿 · 2026-10-18 裁决</dd></div>
+      <div><dt>第一作者</dt><dd>deepseek-v4.1-flash-1017</dd></div>
+      <div><dt>出品人</dt><dd>KEI</dd></div>
+      <div><dt>基线会话</dt><dd style="font-family:var(--mono);font-size:12px">session-f88662fa…2d29</dd></div>
+      <div><dt>日期</dt><dd>2026-10-18</dd></div>
+    </dl>
+
+    <div class="statusbar">
+      <span>下一交付：开发计划（md）</span>
+      <span>产品版本从 0.1.0-rc.1 起</span>
+      <span>决策流程见 §6</span>
+      <span>待裁决事项见 §11</span>
+    </div>
+  </div>
+</header>
+
+<div class="layout">
+<nav class="toc">
+  <p class="toch">目录</p>
+  <a href="#s0">0 · 阅读指引</a>
+  <a href="#s1">1 · 背景与问题</a>
+  <a href="#s2">2 · 目标与非目标</a>
+  <a href="#s3">3 · 用户与场景</a>
+  <a href="#s4">4 · 形态与架构</a>
+  <a href="#s5">5 · 功能需求</a>
+  <a href="#s6">6 · 决策逻辑流程</a>
+  <a class="sub" href="#s6-2">6.2 主干六道门</a>
+  <a class="sub" href="#s6-4">6.4 兼容性审查</a>
+  <a class="sub" href="#s6-5">6.5 安全审查</a>
+  <a class="sub" href="#s6-6">6.6 功能审查</a>
+  <a class="sub" href="#s6-7">6.7 本地修改对齐</a>
+  <a class="sub" href="#s6-8">6.8 候选 A/B 验证</a>
+  <a class="sub" href="#s6-9">6.9 切换与复验</a>
+  <a class="sub" href="#s6-10">6.10 决策矩阵</a>
+  <a class="sub" href="#s6-11">6.11 本体 vs 插件</a>
+  <a class="sub" href="#s6-12">6.12 双端 vs 单端</a>
+  <a class="sub" href="#s6-13">6.13 自升级链</a>
+  <a class="sub" href="#s6-15">6.15 中断与恢复</a>
+  <a href="#s7">7 · 数据与状态</a>
+  <a href="#s8">8 · 非功能需求</a>
+  <a href="#s9">9 · 验收标准</a>
+  <a href="#s10">10 · 里程碑与版本</a>
+  <a href="#s11">11 · 裁决记录</a>
+  <a href="#s12">12 · 附录</a>
+</nav>
+
+<main>
+
+<!-- ============ 0 ============ -->
+<section id="s0">
+<h2><span class="n">0</span>阅读指引</h2>
+
+<p class="lead">本文回答三个问题：这东西要解决什么、它在什么边界内工作、以及每一次升级到底按什么逻辑做决定。§6 是全文重心，§11 是留给出品人的裁决清单。</p>
+
+<h3>0.1 三条已定调的前提</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:15%">前提</th><th style="width:43%">结论</th><th>来自</th></tr></thead>
+<tbody>
+<tr><td><strong>形态</strong></td><td>bundle 装载、skill 承载、脚本执行。不作为单一插件承担全部职责，也不做一个脱离 DSH 组合体系的外部工具。</td><td>准备会议第 2–3 轮，出品人确认「✅ 非常同意」</td></tr>
+<tr><td><strong>验证</strong></td><td>先验后切（verify-before-switch）：候选侧做完全部重活，切换只留可逆的目录 rename。</td><td>准备会议第 3 轮</td></tr>
+<tr><td><strong>触发</strong></td><td>由官方自动化任务（<code>dsh-schedule</code>）定时向值守会话投递 prompt；周期与「自动升级 / 审批后升级」均为可配置参数。</td><td>准备会议第 1 轮 + 本次立项要求</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>0.2 定稿与变更</h3>
+<ul>
+<li>v0.1 已于 2026-10-18 经出品人审批；§11 的 9 项裁决已并入正文，本文为 <strong>v0.2 定稿</strong>，据此撰写开发计划。</li>
+<li>定稿后不再改动条款；后续变更走「需求变更」流程，改本文并递增文档版本（v0.3、v0.4…），文档版本与产品版本无关。</li>
+<li>本轮裁决中属参数类的部分（预算默认值、巡检时点、双端顺序约束、UI 取舍、README 语言）已分别写入 §5.10、§6.3、§7.1、§8、§9，并在 §11 留一份裁决记录备查。</li>
+</ul>
+
+<h3>0.3 术语</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:18%">术语</th><th>含义</th></tr></thead>
+<tbody>
+<tr><td><strong>生产面</strong></td><td>用户实际在用的 DSH 实例：Web profile 与 Desktop profile，以及它们当前加载的插件集合。</td></tr>
+<tr><td><strong>候选（candidate）</strong></td><td>隔离出来的待验证副本：独立 <code>$DSH_HOME</code>、独立端口、独立 profile 目录。它不触碰生产面。</td></tr>
+<tr><td><strong>影子（shadow）</strong></td><td>候选的一种实现：复制生产 profile 到 <code>shadow-&lt;ts&gt;/</code>，在其中改变更并启动候选宿主。</td></tr>
+<tr><td><strong>基线（baseline）</strong></td><td>生产面在变更前采集的可比对事实：工具名集合、skill 目录、各插件 fiberPhase、探针返回结构。</td></tr>
+<tr><td><strong>A/B 差异</strong></td><td>同一探针矩阵分别在现役（A）与候选（B）上跑，比较「B 相对 A 偏离了什么」。判据是相对偏离，不是绝对对错。</td></tr>
+<tr><td><strong>原子提升</strong></td><td>把候选目录换入生产位置的动作，只由 rename 构成，失败可反向 rename 恢复。</td></tr>
+<tr><td><strong>版本闸门</strong></td><td>DSH 启动时按 <code>engines.dsh</code> / 版本要求判定插件能否装载的机制；不满足则拒载而非崩溃。</td></tr>
+<tr><td><strong>值守会话</strong></td><td>接收定时 prompt、执行巡检与升级编排的常驻会话。</td></tr>
+<tr><td><strong>待决事项</strong></td><td>升级过程中按最保守原则「不动」、但需要用户知情或拍板的条目；汇总进报告，不阻塞其余可升级内容。</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 1 ============ -->
+<section id="s1">
+<h2><span class="n">1</span>背景与问题</h2>
+
+<p>2026-10-17 至 10-18 的一次本体升级（0.2.0 → 0.2.1-rc.2）真实消耗了约两天，其中技术操作占少数，<strong>判断与善后占绝大多数</strong>。本机现状（2026-10-18 审计）：</p>
+
+<div class="tw">
+<table>
+<thead><tr><th style="width:32%">事实</th><th>数值 / 现象</th><th style="width:28%">说明什么</th></tr></thead>
+<tbody>
+<tr><td>两端第三方依赖</td><td>Web 与 Desktop 各 <strong>20 项</strong>（其中 1 项仅 Web）</td><td>一次本体升级要处理约 40 个安装位</td></tr>
+<tr><td>bundle 被版本闸门拒载</td><td>23 个中 <strong>10 个</strong> 被拒</td><td>失败模式集中在版本声明，不在功能</td></tr>
+<tr><td>插件真实性差异</td><td><strong>2 个真 fork</strong>（toolkit、shadow-auditor）+ 4 个钉 commit / 换分发方式 + 2 个自研</td><td>「社区最新版」不等于「我能直接装的最新版」</td></tr>
+<tr><td>手工快照堆积</td><td><code>package.json.bak-*</code> <strong>39 份</strong>、<code>cordis.patch.yml.bak-*</code> <strong>14 份</strong></td><td>手工快照在替这套流程做版本控制</td></tr>
+<tr><td>profile 层 SDK link</td><td>Web 6 条 / Desktop 1 条指向全局 npm 安装</td><td>本体升级后必须复核这些 override 是否仍有效</td></tr>
+<tr><td>上游节奏</td><td>每 <strong>1.7–2.8 天</strong>一个 prerelease，无稳定线</td><td><code>@latest</code> 不能当判据，策略要按 prerelease 线声明</td></tr>
+<tr><td>官方自动化任务能力</td><td><code>dsh-schedule</code>：向<strong>原会话</strong>投递提醒，无执行状态、无运行日志、不发起模型请求</td><td>定时器触发的是 prompt，干活的必然是模型</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>1.1 四个真实痛点</h3>
+<ol>
+<li><strong>判断成本远高于操作成本。</strong> <code>dsh-tool-ocr</code> 的 ESM 链接期报错、<code>dsh-notification</code> 的「静态通过、运行存疑」、<code>billion-context</code> 的「闸门假警报、真障碍在 isolate realm」、<code>dsh-secret-scrub</code> 的「假依赖 + 危险 inputLevel」——没有一条能写成 if-else，且 0.2.0→0.2.1 一次就换掉了三类根因。</li>
+<li><strong>先切后验，回滚昂贵。</strong> 现有做法是「装全局包 → 重启 → 健康检查 → 不过就降级」，验证发生在已经动了生产之后，回滚要靠 npm 重装旧版：分钟级、依赖网络、本身可能失败。</li>
+<li><strong>双端不一致。</strong> Web 与 Desktop 的依赖 spec 已经出现分叉（如 <code>dsh-codex-guard</code> 的 spec 写法不同），靠人工对齐。</li>
+<li><strong>中断后无处可查。</strong> 升级跑到一半被打断时，没有一份「现在处于哪个阶段、生产动没动、怎么退回去」的权威记录。</li>
+</ol>
+
+<h3>1.2 结论</h3>
+<div class="callout">
+<div class="ct">要自动化的不是「点按钮」，而是「判断 + 验证 + 可回滚切换 + 留痕」</div>
+<p>按钮本身早就有了（<code>plugin_manager</code>、<code>dsh plugin add</code>、<code>npm i -g</code>）。缺的是：把判断沉淀成可复用知识、把验证做成可对照的实验、把切换做成可逆的目录操作、把中断做成可恢复的事务。</p>
+</div>
+</section>
+
+<!-- ============ 2 ============ -->
+<section id="s2">
+<h2><span class="n">2</span>目标与非目标</h2>
+
+<h3>2.1 目标（可度量）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:26%">目标</th><th>可度量的达成标准</th></tr></thead>
+<tbody>
+<tr><td class="num">G1</td><td>巡检零人工</td><td>存量 2 个 profile、约 40 个安装位的版本扫描在 5 分钟内产出结构化报告；扫描阶段零模型调用、零 token。</td></tr>
+<tr><td class="num">G2</td><td>先验后切成为硬约束</td><td>任何生产变更前，磁盘上存在一个通过 A/B 比对的候选目录；切换阶段只出现 rename 事件，不出现安装命令。</td></tr>
+<tr><td class="num">G3</td><td>切换可逆</td><td>回滚 = 反向 rename，10 秒内完成，不依赖网络与旧版本可获取性。</td></tr>
+<tr><td class="num">G4</td><td>中断可恢复</td><td>任意阶段 kill 进程后，<code>$DSH_HOME</code> 根目录入口文件仍正确描述阶段与恢复命令；恢复脚本可终止事务且不损坏 profile。</td></tr>
+<tr><td class="num">G5</td><td>自举</td><td>自身升级后，值守会话与自动化任务被重建，参数与升级前一致；重建失败时入口文件写明人工补救步骤。</td></tr>
+<tr><td class="num">G6</td><td>不确定性收敛</td><td>每一次「不确定」都被归入三类之一：可验证（自动前进）、不可验证（保守不动 + 待决）、完全未知（先影子探测再加白名单）；不允许出现「凭感觉升级」。</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>2.2 非目标（明确不做）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:26%">非目标</th><th>理由 / 边界</th></tr></thead>
+<tbody>
+<tr><td class="num">NG1</td><td>不做插件市场</td><td>不集成搜索、排行、推荐、一键浏览。新装插件只接受用户<strong>明文指定包名</strong>的自然语言指令。</td></tr>
+<tr><td class="num">NG2</td><td>不做通用救援 / 修复工具</td><td>「profile 坏了怎么救」交给 <code>@linxin666/dsh-doctor</code> 一类既有实现；本项目只做「新版本要不要装、装得对不对」。</td></tr>
+<tr><td class="num">NG3</td><td>不自动做不可逆的删除</td><td>不自动卸载、不自动删除插件数据、不自动退休。重叠与淘汰只产出<strong>建议</strong>。</td></tr>
+<tr><td class="num">NG4</td><td>不做无人值守的本体升级</td><td>Desktop 的 Electron 更新只能在应用内确认；Web 的本体重启也会中断当前会话。本体升级的「最后一步」永远有人。</td></tr>
+<tr><td class="num">NG5</td><td>不承诺跨平台</td><td>一期只支持 Windows（PowerShell 7 / Win32 文件锁语义）。其他平台不保证。</td></tr>
+<tr><td class="num">NG6</td><td>不做 UI 面板（永久）</td><td>出品人的插件哲学：不设计 UI 面板，所有交互与配置都走模型会话代办。本项目对外形态固定为：会话消息 + 报告文件 + 根目录入口文件。</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 3 ============ -->
+<section id="s3">
+<h2><span class="n">3</span>用户与场景</h2>
+
+<h3>3.1 两类用户</h3>
+<div class="grid2">
+<div class="callout">
+<div class="ct">Persona A · 双端用户（本机即此型）</div>
+<p>同时安装 DSH Web 与 DSH Desktop，两端共用 <code>$DSH_HOME</code>，插件清单高度重叠但有分叉。可接受「点一次 Desktop 更新按钮」，不接受「盯着终端一整天」。</p>
+</div>
+<div class="callout">
+<div class="ct">Persona B · 单端用户</div>
+<p>只装 Web 或只装 Desktop。没有第二个实例可以当验证场，因此必须能在同一台机器上造出隔离候选。</p>
+</div>
+</div>
+
+<h3>3.2 场景清单</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:7%">编号</th><th style="width:23%">场景</th><th style="width:27%">触发</th><th>期望结果</th></tr></thead>
+<tbody>
+<tr><td class="num">S1</td><td>定时巡检，无更新</td><td>自动化任务到点</td><td>一条简报：扫描范围、无更新、下次检查时间。零副作用。</td></tr>
+<tr><td class="num">S2</td><td>第三方插件小版本更新（自动模式）</td><td>巡检发现可更新</td><td>影子验证 → A/B 通过 → rename 切换 → 复验 → 报告「已升级 + 功能变化」。</td></tr>
+<tr><td class="num">S3</td><td>第三方插件更新（审批模式）</td><td>巡检发现可更新</td><td>产出待审批清单（影响面、风险、回滚点）；用户一句话确认后执行。</td></tr>
+<tr><td class="num">S4</td><td>DSH 本体升级（Web 发起）</td><td>用户/巡检发现新版本</td><td>走单端路线：影子候选 → A/B → 插件全停 → 本体切换 → 渐进启用 → 报告。</td></tr>
+<tr><td class="num">S5</td><td>DSH 本体升级（Desktop 发起，双端）</td><td>Desktop 侧发现新版本</td><td>先升 Web 并验证 → 准备 Desktop（插件装好但全停）→ 提醒用户升级 Desktop → 重启后自动化续测 → 渐进启用 → 报告。</td></tr>
+<tr><td class="num">S6</td><td>新装一个尚未安装的插件</td><td>用户明文指令：「帮我装 dsh-xxx」</td><td>确认包名与来源 → 候选验证 → 启用 → 报告新增工具/插槽。</td></tr>
+<tr><td class="num">S7</td><td>auto-upgrade 自身升级</td><td>巡检发现自身有新版本</td><td>先升影子副本 → 契约握手 → 外部脚本替换自身 → 自检 → 重建自动化任务。</td></tr>
+<tr><td class="num">S8</td><td>中断恢复</td><td>进程被杀 / 机器重启 / 会话丢失</td><td>入口文件给出阶段、生产是否被动过、一条恢复命令；恢复脚本可安全终止或续跑。</td></tr>
+<tr><td class="num">S9</td><td>回滚</td><td>复验失败 / 用户要求</td><td>反向 rename，10 秒内回到上一态，并输出校验哈希与「已回滚」记录。</td></tr>
+</tbody>
+</table>
+</div>
+
+<div class="callout warn">
+<div class="ct">场景 S5 的硬约束</div>
+<p>CLI 拒绝操作 desktop profile（<code>managed exclusively by the Electron application</code>），但宿主内的 <code>plugin_manager</code> 能管。因此 <strong>Desktop 的插件动作必须在 Desktop 宿主内跑一个会话来执行</strong>；Desktop 的 Electron 本体更新只能在应用内由用户确认。这是 S5 分两段的根本原因，不是流程偷懒。</p>
+</div>
+</section>
+
+<!-- ============ 4 ============ -->
+<section id="s4">
+<h2><span class="n">4</span>形态与架构</h2>
+
+<h3>4.1 四层分工</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:8%">层</th><th style="width:17%">承担者</th><th style="width:35%">职责</th><th>为什么在这一层</th></tr></thead>
+<tbody>
+<tr><td class="num">L0</td><td>官方 <code>dsh-schedule</code></td><td>定时向值守会话投递一条 prompt（cron 五字段 + IANA 时区）</td><td>官方已有，不自己造定时器。它只是提醒投递器，不执行、不调度模型。</td></tr>
+<tr><td class="num">L1</td><td>PowerShell 脚本</td><td>版本扫描、profile 快照、候选启动、基线采集、A/B 比对、rename 切换、回滚、报告落盘。全部输出 JSON。</td><td>确定性、可复用、可离线、零 token；也保证「判断失误不会直接变成生产事故」。</td></tr>
+<tr><td class="num">L2</td><td>Skill（+ references）</td><td>读 L1 的 JSON，按失败族、红线、FORK 账本与决策策略，给出「升 / 不升 / 开豁免 / 得改包 / 建议退休」。</td><td>判断是每版都要重算的知识，天生属于「模型 + 参考档案」，不属于代码。</td></tr>
+<tr><td class="num">L3</td><td>出进程执行器</td><td><code>dsh headless</code> / detached PowerShell / Windows 计划任务；<code>--port 0</code> 候选宿主。</td><td>替换自己所在的宿主必须离开本进程；Windows 文件锁语义也要求如此。</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>4.2 仓库形态</h3>
+<pre><code>dsh-auto-upgrade/                     <span>← 本仓库（GitHub: neo805/dsh-auto-upgrade）</span>
+├─ package.json                        <span>engines.dsh 写宽；无精确 dsh peer</span>
+├─ cordis.patch.yml                    <span>只插一条：隔离的 skill provider 行（rank 600）</span>
+├─ skills/dsh-auto-upgrade/
+│  ├─ SKILL.md                         <span>只写「怎么判断」</span>
+│  └─ references/                      <span>失败族 · 红线 · 决策表 · FORK 指针 · 报告模板</span>
+├─ scripts/
+│  ├─ Invoke-AutoUpgradeScan.ps1       <span>只读：版本扫描 + 闸门三分类 + 平面检查</span>
+│  ├─ Invoke-AutoUpgradePlan.ps1       <span>只读：生成候选计划与预算</span>
+│  ├─ Invoke-AutoUpgradeVerify.ps1     <span>候选启动 + 基线/A-B 比对</span>
+│  ├─ Invoke-AutoUpgradeSwitch.ps1     <span>原子提升（rename only）</span>
+│  ├─ Restore-AutoUpgrade.ps1          <span>回滚 / 终止事务</span>
+│  └─ Test-AutoUpgrade.ps1             <span>脚本自测</span>
+├─ test/*.test.mjs                     <span>单元/集成测试（node --test）</span>
+├─ forks/&lt;plugin&gt;.md                   <span>本地修改声明：改了什么、怎么重放（入 git）</span>
+└─ docs/REQUIREMENTS.html              <span>本文；docs/ 为可追踪交付文档</span></code></pre>
+
+<h3>4.3 运行期数据形态（不随包发布、不入库）</h3>
+<pre><code>$DSH_HOME/
+├─ AUTO-UPGRADE-START-HERE.md          <span>← 根目录入口文件：用户一眼可见，中断时的第一入口</span>
+└─ auto-upgrade/
+   ├─ policy.yml                       <span>意图账本：周期、模式、pin/豁免、退休建议</span>
+   ├─ state.json                       <span>幂等锚点、单实例锁、上次运行结果</span>
+   ├─ baseline/&lt;target&gt;-&lt;ts&gt;.json      <span>变更前基线</span>
+   ├─ shadow/&lt;target&gt;-&lt;ts&gt;/            <span>候选目录（可随时删除）</span>
+   ├─ snapshots/&lt;profile&gt;-&lt;ts&gt;/        <span>profile 快照（保留 N 份）</span>
+   ├─ journal.jsonl                    <span>append-only 事务日志</span>
+   ├─ ledger/&lt;plugin&gt;.yml              <span>每插件：来源、版本史、本地修改、对齐方法</span>
+   ├─ reports/&lt;ts&gt;-{scan,plan,apply}.md/json
+   ├─ locks/upgrade.lock               <span>单实例锁</span>
+   └─ logs/</code></pre>
+
+<h3>4.4 设计红线</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:30%">红线</th><th style="width:34%">原因</th><th>违反后的样子</th></tr></thead>
+<tbody>
+<tr><td><strong>不碰 service 层</strong></td><td>service/API 是版本变更最集中的受力面（<code>invariants</code> 整包从 0.2.1 消失即例）</td><td>升级工具偏偏在升级当天拒绝加载</td></tr>
+<tr><td><strong>判定规则从数据读</strong></td><td>0.2.1 起改按 <code>engines.dsh</code> 判，报错字段也从 peer 改成 requirements</td><td>规则写死后，判定器自己先误判</td></tr>
+<tr><td><strong>检查项包含平面归属</strong></td><td>静态通过不等于运行可用（isolate realm 内 <code>ctx.get()</code> 可能为 undefined）</td><td>静态全绿、运行空转</td></tr>
+<tr><td><strong>没有探针证据不许自动关插件</strong></td><td>自动禁用是这套系统最危险的权力</td><td>用户某个功能静默消失，且没人知道为什么</td></tr>
+<tr><td><strong>可删除性</strong></td><td>官方能力在持续吸收生态需求（schedule / skill / badge / plugin manager 都是这个曲线）</td><td>工具成为需要专门维护的负债</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 5 ============ -->
+<section id="s5">
+<h2><span class="n">5</span>功能需求</h2>
+<p>优先级：<span class="chip p0">P0</span> 首个可用版本必须有 · <span class="chip p1">P1</span> 完整产品线必须有 · <span class="chip p2">P2</span> 可延后。所有 FR 的验收方式见 §9。</p>
+
+<h3>5.1 F1 · 触发与调度</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-1.1</td><td>定时巡检</td><td>由官方 <code>dsh-schedule</code> 向专用值守会话投递巡检 prompt。默认 <strong>每日 18:05 轻扫描</strong>（避开模型计价高峰）+ <strong>每周一次深度判定</strong>（含安全审查）；两个时点均为 cron + 时区可配。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-1.2</td><td>零 token 预扫</td><td>纯版本扫描交给 Windows 计划任务或脚本自检，不发模型请求；有可更新内容时才唤起模型判定。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-1.3</td><td>触发幂等</td><td>同一时间窗内重复投递（schedule 不保证恰好一次）只产生一次有效升级；靠 <code>state.json</code> 的窗口锚点与单实例锁。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-1.4</td><td>值守会话自愈检测</td><td>每次触发先检查值守会话是否仍存活、是否仍绑定正确 profile；失效则引导重建并写入口文件。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-1.5</td><td>手动触发</td><td>用户可用一句自然语言「检查更新」立即触发，与定时触发走同一管线。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.2 F2 · 发现与扫描</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-2.1</td><td>本体版本发现</td><td>查 npm 全局安装版本、Desktop 应用版本、官方更新 feed；判断是否有新 prerelease。不信任 <code>@latest</code> 标签（无稳定线）。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-2.2</td><td>插件版本发现</td><td>覆盖四种来源：npm 版本号、<code>git+</code> 钉 commit、<code>file:</code> 本地 tgz、<code>vendor/</code> 本地 fork。逐项给出「社区最新 / 我的现状 / 是否可对齐」。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-2.3</td><td>双端清单对齐</td><td>输出 Web 与 Desktop 的依赖差异（版本、spec 写法、仅单端存在项），作为对齐待办。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-2.4</td><td>自身版本发现</td><td>查本项目 bundle 是否有新版本；受限时降级为「本地版本 + 上游检查失败」并如实报告。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-2.5</td><td>扫描报告</td><td>输出 JSON + Markdown；字段含：目标、现版本、候选版本、来源、变更类型（major/feature/fix）、风险初判、建议动作。零模型调用也能产出。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.3 F3 · 判定与审查（模型 + skill）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-3.1</td><td>兼容性审查</td><td>目标版本静态闸门（<code>--dump-config</code>）+ <code>engines.dsh</code>/peer 解析 + 静态 import 面检查 + 平面归属检查（isolate realm 等）。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.2</td><td>安全审查</td><td>来源可信度、安装脚本与生命周期脚本、代码 diff 的权限扩张（网络外呼 / 凭据读写 / 命令执行面）、已知危险开关。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.3</td><td>功能判断</td><td>该版本是否仍提供用户实际在用的能力；是否改变了默认行为、默认开关、默认参数；是否引入新前置条件（git 工作树、浏览器授权等）。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.4</td><td>功能重叠识别</td><td>与官方能力、与其他已装插件的能力重叠 → 输出「退休建议 / 合并建议 / 保留理由」，<strong>只建议不执行</strong>。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-3.5</td><td>功能消失检测</td><td>对比工具名、skill 名、UI 插槽、配置项、导出符号；发现消失项即判为高风险，默认不升。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.6</td><td>冲突审查</td><td>工具名/服务名/插槽占用冲突、配置 schema 冲突、加载顺序冲突；候选启动时实测，不只看声明。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.7</td><td>判定输出结构化</td><td>每个目标输出一条判定：<span class="chip okc">升级</span> <span class="chip noc">不升</span> <span class="chip hold">豁免 / 待改包 / 待决</span>，附证据指针与理由。判定不写进 skill，写进报告与 <code>policy.yml</code>。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-3.8</td><td>失败族前置化</td><td>每次升级中观察到的失效模式，沉淀为下一次升级的<strong>前置检查项</strong>（症状 → 检查 → 判据），让同类问题在动手之前被拦截。目标：持续压缩事后救援的空间，而不是依赖救援工具。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.4 F4 · 候选验证（A/B）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-4.1</td><td>基线采集</td><td>变更前采集生产面事实：工具名集合、skill 目录、各插件 fiberPhase、探针返回结构、UI 插槽 occupant 列表。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-4.2</td><td>影子候选</td><td>复制 profile 至 <code>shadow/&lt;ts&gt;</code>，独立 <code>$DSH_HOME</code>、<code>--port 0</code>、<code>--no-open</code>、静音 overlay（<code>--patch</code> 禁用通知/外部回调类）。生产文件零字节改动。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-4.3</td><td>候选就绪判据</td><td>以 <code>dsh web: &lt;url&gt;</code> 行为「全树 settle」信号，端口应答后再等 15 秒（loader crash 会晚到）；401 也算存活。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-4.4</td><td>A/B 差异判定</td><td>同矩阵对 A/B 各跑一遍；差异分四类：回归（工具变少/探针坏）、官方吸收（工具变多但官方有同名能力）、警告（返回结构变化）、既有失败（A 也失败）。只有「回归」一票否决。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-4.5</td><td>验证预算</td><td>候选启动与探针总时长有上限（默认 15 分钟、可配）；超时判定为失败并清理候选，不放任等待。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.5 F5 · 执行与切换</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-5.1</td><td>本体升级前全停插件</td><td>升级 DSH 本体前 disable 全部插件（<strong>含本项目自身</strong>），确认本体可启动后再放开；启用分批次，每批跑探针。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.2</td><td>原子提升</td><td>切换只由 rename 构成：停生产 → 现役改名 <code>.prev-&lt;ts&gt;</code> → 候选换入 → 启动。同卷 rename，毫秒级。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.3</td><td>生产复验</td><td>切换后跑极简探针子集；<code>.prev</code> 保留到下一次升级成功。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.4</td><td>单插件升级不重装本体</td><td>只改 profile 依赖与 patch 层，走同一候选管线；不动全局 npm 安装。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.5</td><td>桌面端动作在桌面宿主内执行</td><td>Desktop profile 的插件变更由 Desktop 宿主内的会话来执行（CLI 拒绝该 profile）。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.6 F6 · 回滚与恢复</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-6.1</td><td>一键回滚</td><td><code>Restore-AutoUpgrade.ps1</code>：反向 rename + 重启 + 校验哈希 + 记录「已回滚」。10 秒内完成，不依赖网络。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-6.2</td><td>事务终止</td><td>处于候选构建/验证阶段时，恢复脚本只清理候选，不动生产；处于切换阶段时，按 journal 最后一步决定继续或回退。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-6.3</td><td>快照保留策略</td><td>保留最近 N 份（默认 5）profile 快照与最近 30 份报告；超出按时间清理，清理动作入 journal。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-6.4</td><td>回滚点可见</td><td>报告与入口文件都写明当前可回滚到哪个时间点、目录在哪、命令是什么。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.7 F7 · 留痕与报告</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-7.1</td><td>事务日志</td><td><code>journal.jsonl</code> append-only：每次状态迁移一行（时间、阶段、目标、动作、结果、证据路径）。崩溃后可据此恢复。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.2</td><td>本地证据文件</td><td>本体或插件升级必须留下：快照、基线、候选 diff、报告、日志。供后续人工或第三方 Agent 修复取用。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.3</td><td>根目录入口文件</td><td><code>$DSH_HOME/AUTO-UPGRADE-START-HERE.md</code>：当前阶段、生产是否被动过、一条恢复命令、证据位置、如何交给第三方 Agent。每次状态迁移原子重写。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.4</td><td>插件升级账本</td><td><code>ledger/&lt;plugin&gt;.yml</code>：来源、版本史、本地修改、fork 基线 commit、社区对齐方法、最近验证结论。社区发新版时据此判断「能否直接升」。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.5</td><td>升级完成报告</td><td>三段式：<strong>插件状态</strong>（前/后、启用/停用、版本）+ <strong>功能变化</strong>（新增/消失的工具、槽位、配置项）+ <strong>待决事项</strong>（需用户拍板的条目、原因、可选动作）。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.6</td><td>报告不含凭据</td><td>报告生成时做凭据/密钥/绝对路径脱敏；路径用 <code>$DSH_HOME</code> 等占位。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.8 F8 · 配置</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-8.1</td><td>周期可配</td><td>检查周期（cron + 时区）由用户确定；未配置时用默认值并在首次报告中声明。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-8.2</td><td>模式可配</td><td>按范围分别配置「自动升级 / 审批后升级」：本体、第三方插件、自身、新装。默认：插件=自动，本体=审批，自身=自动，新装=必须明文指令。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-8.3</td><td>范围可配</td><td>可开关是否检查本体 / 插件 / 自身；可 pin 某插件到当前版本；可排除清单。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-8.4</td><td>配置来源单一</td><td>所有配置在 <code>policy.yml</code>；插件设置随 profile 走，升级插件包本身不覆盖用户配置。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-8.5</td><td>自然语言改配置</td><td>用户可说「改成每周一早上检查」「插件升级前先问我」，由模型改 <code>policy.yml</code> 并回显生效值。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.9 F9 · 自更新</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-9.1</td><td>执行器住在包外</td><td>脚本位于 <code>$DSH_HOME/auto-upgrade/scripts/</code>；bundle 只含 skill provider 行。自更新 = 升 profile 依赖一版 + 跑同一候选管线。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-9.2</td><td>先升影子再升自己</td><td>自更新先在影子副本中验证；N 以子进程调 N+1 的脚本，靠 CLI 参数 / JSON schema / 退出码 / <code>--contract-version</code> 握手，<strong>不导入模块</strong>。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-9.3</td><td>自动化任务自举</td><td>自身每次被更新后，重建值守会话与自动化任务（<code>dsh-schedule</code>），参数与升级前一致；重建失败写入口文件并降级为 Windows 计划任务或人工提示。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-9.4</td><td>自更新失败可退</td><td>握手失败 / 自检失败时不切换，保留旧版本运行；报告写明失败点。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.10 F10 · 双端编排</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-10.1</td><td>先 Web 后 Desktop</td><td>双端用户的本体升级：先升 Web → 模型调度会话验证 → 再准备 Desktop。<strong>顺序唯一，不可反转</strong>——Web 侧无法向 Desktop 投递验证会话，也无法触发其 Electron 更新或重启，Desktop 充当不了 Web 的验证场。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-10.2</td><td>Desktop 预置态</td><td>Desktop 侧插件<strong>装好但全部 disabled</strong>；产出「Desktop 已就绪，请点更新」的提醒（会话消息 + 入口文件 + 可选系统通知）。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-10.3</td><td>重启后续测</td><td>DSH Desktop 重启后由自动化任务唤起：续跑探针 → 分批次启用插件 → 每批验证 → 完成报告。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-10.4</td><td>单端降级路线</td><td>单端用户、Web 发起的本体升级，或用户<strong>明文要求「先 Desktop」</strong>的情形，一律走影子候选（独立 <code>$DSH_HOME</code> + <code>--port 0</code>）→ A/B → 切换。不要求第二台机器或第二个实例。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-10.5</td><td>跨端状态共享</td><td>两端共享 <code>$DSH_HOME/auto-upgrade/</code> 状态与 journal；Desktop 侧能读到「Web 已验到哪一步」。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-10.6</td><td>跨端结论外推边界</td><td>只外推插件层结论；Electron / 原生二进制 / 单实例行为不外推，必须在 Desktop 上复验。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.11 F11 · 新装插件（从无到有）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-11.1</td><td>明文指令触发</td><td>只接受用户自然语言中<strong>明确点名的包名</strong>（如「装 dsh-lit-search」）；不猜包、不推荐、不搜索。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-11.2</td><td>歧义即停</td><td>包名歧义、来源不明、同名多源、非公开注册表来源 → 不安装，回报待决。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-11.3</td><td>走同一候选管线</td><td>新装也先入候选（影子 profile）→ 验证 → 启用；不在生产 profile 上直接 <code>add</code>。</td><td><span class="chip p1">P1</span></td></tr>
+<tr><td class="num">FR-11.4</td><td>无市场能力</td><td>不集成市场、榜单、推荐、依赖自动补全；包名与来源由用户给定。</td><td><span class="chip p0">P0</span></td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>5.12 F12 · 保守默认与待决事项</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
+<tbody>
+<tr><td class="num">FR-12.1</td><td>最保守默认</td><td>任何一项不确定即「不动」；可升级项照常推进，不因一项待决而阻塞其余。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-12.2</td><td>不把决断推给用户</td><td>升级过程中的判断由模型按 skill 与证据自主完成；用户只在「报告待决事项」与「审批模式确认」两个位置出现。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-12.3</td><td>待决清单入报告</td><td>每条待决含：现象、影响、已做的保守处置、可选动作（含推荐动作）、不处理的后果。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-12.4</td><td>不确定性分级</td><td>已知（有先例）→ 可验证（能写探针）→ 不可验证（只能靠回滚）→ 完全未知（先影子探测）。每级对应固定动作，不越级。</td><td><span class="chip p1">P1</span></td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 6 ============ -->
+<section id="s6">
+<h2><span class="n">6</span>决策逻辑流程</h2>
+<p class="lead">本章是全文重心：一次升级从「发现候选」到「完成或回滚」，中间要过哪几道门、每道门不通过时走哪条分支、以及不同升级目标在各道门上的差异。</p>
+
+<h3 id="s6-1">6.1 目标分类与三条出口</h3>
+<p>所有决策都归入四类目标之一，每类走同一套门禁但阈值与默认策略不同：</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:20%">目标类型</th><th style="width:26%">典型输入</th><th>默认策略</th></tr></thead>
+<tbody>
+<tr><td><strong>T1 本体</strong></td><td>DSH Web / Desktop 新版本</td><td>审批后升级；必须先全停插件；双端用户先 Web 后 Desktop</td></tr>
+<tr><td><strong>T2 第三方插件</strong></td><td>npm / git / file: / vendor 的新版本</td><td>自动或审批（可配）；先影子后切换</td></tr>
+<tr><td><strong>T3 自身</strong></td><td>dsh-auto-upgrade 新版本</td><td>自动；先影子再自己；契约握手；重建自动化任务</td></tr>
+<tr><td><strong>T4 新装</strong></td><td>用户明文指定的未安装插件</td><td>必须明文指令；走同一候选管线</td></tr>
+</tbody>
+</table>
+</div>
+
+<p>每条路径只有三种出口：<span class="chip okc">升级</span> <span class="chip noc">不升</span> <span class="chip hold">待决</span>。「不升」不是失败，是保守决策的正常结果；「待决」必须落进报告，不允许静默丢弃。</p>
+
+<h3 id="s6-2">6.2 主干：六道门</h3>
+<div class="pipe">
+  <div class="pstep"><b>G0</b>环境与预算</div><div class="parrow">→</div>
+  <div class="pstep gate"><b>G1</b>兼容性审查</div><div class="parrow">→</div>
+  <div class="pstep gate"><b>G2</b>安全审查</div><div class="parrow">→</div>
+  <div class="pstep gate"><b>G3</b>功能审查</div><div class="parrow">→</div>
+  <div class="pstep gate"><b>G4</b>本地修改对齐</div><div class="parrow">→</div>
+  <div class="pstep gate"><b>G5</b>候选 A/B</div><div class="parrow">→</div>
+  <div class="pstep exit"><b>G6</b>切换与复验</div>
+</div>
+<p class="pipe-note">门是顺序的：前一道门不通过，不进入下一道。任一门前置条件不满足 → 走「不升 / 待决」，生产面零改动。</p>
+
+<div class="callout">
+<div class="ct">唯一硬约束（可被脚本检查）</div>
+<p><strong>任何一次生产变更之前，必须存在一个已经通过 A/B diff 的候选目录；切换只允许由 rename 构成。</strong></p>
+<p class="small">它把「确保没异常再升级」从一句意愿变成三条可检查的约束：候选必须存在、必须有基线对照、切换方法必须是可逆的目录操作。</p>
+</div>
+
+<h3 id="s6-3">6.3 G0 · 环境与预算（前置门）</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G0</div><div class="gt">现在适合做这件事吗</div><div class="gq">通过条件：全部满足</div></div>
+  <div class="gbody">
+  <div class="tw"><table>
+  <thead><tr><th style="width:26%">检查项</th><th>不满足时的动作</th></tr></thead>
+  <tbody>
+  <tr><td>无并发的升级事务（<code>upgrade.lock</code>）</td><td>本次跳过，journal 记 <code>skipped:locked</code>，不排入队列</td></tr>
+  <tr><td>磁盘空间 ≥ 快照与候选所需（默认 2×profile 体积）</td><td>只产出报告，不建候选；入口文件标注空间不足</td></tr>
+  <tr><td>回滚点可用（上一态快照存在）</td><td>先补快照；补不上则不做本体变更</td></tr>
+  <tr><td>时间预算够（<strong>产品运行期参数，可配</strong>：候选验证默认 15 分钟、被测目标的 Web 验证默认 60 分钟）</td><td>排期到下一窗口，报告写明预算不足；预算可调，上调需说明理由</td></tr>
+  <tr><td>目标类型与用户模式匹配（自动/审批）</td><td>转审批队列，产出待确认清单</td></tr>
+  </tbody></table></div>
+  </div>
+</div>
+
+<h3 id="s6-4">6.4 G1 · 兼容性审查</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G1</div><div class="gt">目标版本能不能在我的 DSH 上装载 / 运行</div><div class="gq">判定：静态 + 平面归属</div></div>
+  <div class="gbody">
+  <p><strong>三类检查，缺一不可：</strong></p>
+  <ol>
+    <li><strong>静态闸门</strong>：用目标版本的 <code>dsh --dump-config</code> 跑真实判定，而不是查文档推断。检查 <code>engines.dsh</code>、peer 解析、bundle 行可解析性。</li>
+    <li><strong>链接期面</strong>：静态 import 了哪些官方导出？目标版本是否仍导出？（<code>dsh-tool-ocr</code> 的 ESM 链接期失败是这类问题的原型。）</li>
+    <li><strong>平面归属</strong>：插件在哪个 realm / scope 里工作？<code>ctx.get('x')</code> 在目标版本是否仍能拿到？（<code>billion-context</code> 的假警报就是这么来的。）</li>
+  </ol>
+  <div class="branch">
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>通过</div>进入 G2。</div>
+    <div class="bcol hold"><div class="bh"><span class="dot"></span>仅版本声明失败</div>允许开「版本豁免」作为<strong>待验证假设</strong>：豁免后必须进 G5 实测；实测不过 → 撤销豁免并记为不升。豁免记录入 <code>policy.yml</code>，下次升级复核。</div>
+  </div>
+  <div class="branch">
+    <div class="bcol no"><div class="bh"><span class="dot"></span>导出/API 确实消失</div>判 <span class="chip noc">不升</span>，报告写「需等上游适配」+ 证据（导出符号 diff）。<strong>不做本地魔改来绕过</strong>，除非进入 §6.7 的本地修改流程。</div>
+    <div class="bcol no"><div class="bh"><span class="dot"></span>无法判定（缺信息）</div>判 <span class="chip hold">待决</span>，生产不动；把「缺什么信息、谁能补」写进报告。</div>
+  </div>
+  </div>
+</div>
+
+<h3 id="s6-5">6.5 G2 · 安全审查</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G2</div><div class="gt">这个东西值不值得我信任、权限有没有扩张</div><div class="gq">判定：来源 + 代码 + 能力面</div></div>
+  <div class="gbody">
+  <div class="tw"><table>
+  <thead><tr><th style="width:22%">审查面</th><th style="width:40%">看什么</th><th>高风险信号</th></tr></thead>
+  <tbody>
+  <tr><td>来源可信度</td><td>注册表发布者、仓库归属、版本连续性、是否更换过发布者</td><td>同名不同源、突然换了 repo、无版本历史的新包</td></tr>
+  <tr><td>安装期执行</td><td><code>preinstall</code>/<code>postinstall</code>/<code>prepare</code> 等生命周期脚本</td><td>安装期下载二进制、写全局路径、改系统配置</td></tr>
+  <tr><td>能力扩张</td><td>新增网络外呼、凭据读写、文件系统越界、命令执行面</td><td>新增任意命令执行、读取 <code>.credentials.yaml</code>、外发数据</td></tr>
+  <tr><td>危险开关</td><td>默认值变化、<code>inputLevel</code> 一类敏感等级</td><td>默认从保守变激进（<code>dsh-secret-scrub</code> 的 <code>aggressive</code> 即此型）</td></tr>
+  <tr><td>代码可见性</td><td>发行包是否含可审源码 / sourcemap；是否为压缩混淆</td><td>行为与声明不符、无法定位实现</td></tr>
+  </tbody></table></div>
+  <div class="branch">
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>通过</div>进入 G3。</div>
+    <div class="bcol hold"><div class="bh"><span class="dot"></span>风险可控但需声明</div>升级 + 报告标注「新增能力」。例如新增一个可关闭的网络调用 → 升级后默认关闭，并写进待决清单。</div>
+  </div>
+  <div class="branch">
+    <div class="bcol no"><div class="bh"><span class="dot"></span>不可接受</div>判 <span class="chip noc">不升</span>，无论版本多新。<strong>安全是一票否决项</strong>，且不由模型单方面放宽：需要用户明确知情。</div>
+    <div class="bcol no"><div class="bh"><span class="dot"></span>无法审查（闭源/混淆）</div>判 <span class="chip hold">待决</span>；已在用的旧版可继续用，但不升级。</div>
+  </div>
+  </div>
+</div>
+
+<h3 id="s6-6">6.6 G3 · 功能审查</h3>
+<p>这一道门里包含出品人点名的四类判断。它们共享同一份证据（新版本的能力清单 diff），但结论不同。</p>
+
+<div class="gate">
+  <div class="ghead"><div class="gnum">G3.1</div><div class="gt">功能判断 · 我要的功能还在不在、行为变没变</div><div class="gq">证据：能力清单 + 默认值 diff</div></div>
+  <div class="gbody">
+  <ul>
+    <li><strong>存在性</strong>：用户实际在用的工具 / 插槽 / 配置项是否仍存在。</li>
+    <li><strong>必要性</strong>：这个插件是否还在承担不可替代的职责（与 G3.2 联动）。</li>
+    <li><strong>行为变化</strong>：默认开关、默认参数、触发条件、前置条件（如必须有 git 工作树、必须浏览器授权）是否改变。</li>
+  </ul>
+  <p>行为变化但功能仍在 → 可升级，但必须在报告中单列「行为变化」条目，并给出用户需要知道的后果。</p>
+  </div>
+</div>
+
+<div class="gate">
+  <div class="ghead"><div class="gnum">G3.2</div><div class="gt">功能重叠 · 是不是官方已经有了、或者和其他插件重复了</div><div class="gq">产出：建议，不产出动作</div></div>
+  <div class="gbody">
+  <div class="tw"><table>
+  <thead><tr><th style="width:24%">重叠类型</th><th style="width:38%">例子（本机已知）</th><th>处置</th></tr></thead>
+  <tbody>
+  <tr><td>官方已吸收</td><td>schedule / skill / badge / plugin manager 都从生态需求变成了官方能力</td><td>报告中给「退休建议」并说明官方替代品；<strong>不自动卸载</strong></td></tr>
+  <tr><td>插件间重复</td><td>两个选择器、两套通知、两个安全守卫</td><td>给「合并建议」，由用户决定保留哪个</td></tr>
+  <tr><td>职责被替换</td><td>a 插件的新版把 b 的能力并进去了</td><td>升级 a，同时把 b 标为待决（不自动停用 b）</td></tr>
+  </tbody></table></div>
+  <p class="small">红线：重叠只产生建议。自动退休需要「能力已被替代 + 连续 N 次探针证明 + 用户确认」三个条件同时成立，一期不实现自动退休。</p>
+  </div>
+</div>
+
+<div class="gate">
+  <div class="ghead"><div class="gnum">G3.3</div><div class="gt">功能消失 · 新版删掉了什么</div><div class="gq">判定：工具名/插槽/配置项/导出符号 diff</div></div>
+  <div class="gbody">
+  <div class="branch">
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>无消失</div>进入 G3.4。</div>
+    <div class="bcol hold"><div class="bh"><span class="dot"></span>消失了但无人使用</div>可升级，报告中单列「已移除能力」；基线里记录该能力上次被使用的时间作为判据。</div>
+  </div>
+  <div class="branch">
+    <div class="bcol no"><div class="bh"><span class="dot"></span>消失了且在用</div>判 <span class="chip noc">不升</span>，除非用户明确接受；默认保守不动。</div>
+    <div class="bcol hold"><div class="bh"><span class="dot"></span>消失原因不明</div>判 <span class="chip hold">待决</span>：可能是上游搬迁了实现（如从工具搬到插槽），需要人看一眼再决定。</div>
+  </div>
+  </div>
+</div>
+
+<div class="gate">
+  <div class="ghead"><div class="gnum">G3.4</div><div class="gt">冲突审查 · 会不会和现有的打架</div><div class="gq">判定：静态声明 + 候选实测</div></div>
+  <div class="gbody">
+  <ul>
+    <li><strong>命名冲突</strong>：工具名、服务名、skill 名、provider 名重复。</li>
+    <li><strong>插槽冲突</strong>：同一 UI 插槽被多个 occupant 抢占，顺序（order）导致遮挡。</li>
+    <li><strong>配置冲突</strong>：同一配置键被两个插件写、schema 互不兼容。</li>
+    <li><strong>补丁层冲突</strong>：<code>cordis.patch.yml</code> 两个 insert 行指向同一 id，覆盖顺序不同结果不同。</li>
+    <li><strong>加载顺序冲突</strong>：依赖另一个插件的初始化结果（fiberPhase 竞态）。</li>
+  </ul>
+  <p>静态声明能查到的在 G3 判；静态查不出的（插槽实际占用、顺序）在 G5 候选启动后实测。两者都不过 → 不升。</p>
+  </div>
+</div>
+
+<h3 id="s6-7">6.7 G4 · 本地修改与社区对齐</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G4</div><div class="gt">我改过这个包——社区新版里我的改动还在吗</div><div class="gq">判定：三方 diff</div></div>
+  <div class="gbody">
+  <p>本机现有 <strong>2 个真 fork</strong>（<code>dsh-toolkit</code> 改 peer/版本/重建；<code>shadow-auditor</code> 改一行 kill 规则）、<strong>4 个钉 commit / 换分发方式</strong>。<strong>三方 diff</strong> 是唯一安全的处理方式：</p>
+  <pre><code>A = 本地 fork 的基线（上游旧版 commit）
+B = 本地 fork 的当前状态（含我的改动）
+C = 上游新版本
+
+需要判断：B−A 的每一处改动，能否干净地重放到 C 上？
+  ├─ 能：生成 C' = C + (B−A)，进 G5 验证
+  ├─ 不能（上游改了同一片代码）：判 待决，报告里给出冲突位置
+  └─ 我的改动已进入上游：无需重放，直接用 C</code></pre>
+  <div class="tw"><table>
+  <thead><tr><th style="width:22%">来源类型</th><th style="width:34%">升级方式</th><th>账本要求</th></tr></thead>
+  <tbody>
+  <tr><td>npm 版本号</td><td>直接升</td><td>版本史即可</td></tr>
+  <tr><td><code>git+</code> 钉 commit</td><td>换 commit → 重装</td><td>记录旧/新 commit 与 diff 摘要</td></tr>
+  <tr><td><code>file:</code> 本地 tgz</td><td>重打包 → 换 tag</td><td>记录打包命令与基线</td></tr>
+  <tr><td><code>vendor/</code> fork</td><td><code>git fetch</code> → 重放改动 → 重建 → 打包</td><td><code>FORK.md</code> + 三方 diff + 验证方法</td></tr>
+  </tbody></table></div>
+  <div class="branch">
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>可干净重放</div>生成 C'，进入 G5。</div>
+    <div class="bcol no"><div class="bh"><span class="dot"></span>冲突 / 上游结构变了</div>判 <span class="chip hold">待决</span>：给出冲突片段与两种可选动作（放弃本地改动 / 等上游合并），不擅自替用户放弃个性化。</div>
+  </div>
+  <p class="small">账本（<code>ledger/&lt;plugin&gt;.yml</code>）是这条分支的前提：没有账本，三方 diff 无从做起，只能全部判待决。</p>
+  </div>
+</div>
+
+<h3 id="s6-8">6.8 G5 · 候选 A/B 验证</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G5</div><div class="gt">新版在真实运行里，相对旧版偏离了什么</div><div class="gq">判据：相对偏离，不是绝对对错</div></div>
+  <div class="gbody">
+  <p><strong>为什么是 A/B 而不是绝对断言：</strong>没有哪份测试套件能对 20 个插件断言「功能全对」。但升级天然有参照物——升级前的生产面。同一探针矩阵对 A（现役）与 B（候选）各跑一遍，<strong>差异才是信号</strong>。</p>
+  <div class="tw"><table>
+  <thead><tr><th style="width:20%">差异类型</th><th style="width:36%">判定</th><th>动作</th></tr></thead>
+  <tbody>
+  <tr><td>回归</td><td>B 少了 A 有的工具/插槽；B 的探针报错而 A 正常</td><td><strong>一票否决</strong>，不切换，清理候选</td></tr>
+  <tr><td>官方吸收</td><td>B 少了某能力，但官方版本已有同名能力</td><td>可切换，报告建议退休该插件</td></tr>
+  <tr><td>警告</td><td>返回结构变化、耗时显著变化、日志新增错误但不影响结果</td><td>可切换，报告单列</td></tr>
+  <tr><td>既有失败</td><td>A 也失败</td><td>不计入本次差异，标注「既有问题」</td></tr>
+  </tbody></table></div>
+  <p><strong>候选场的静音要求：</strong>候选必须用独立 <code>$DSH_HOME</code>（否则 <code>schedule.json</code> 会让定时任务双投）、<code>--port 0</code>（绝不碰生产端口）、静音 overlay 关掉通知与外部回调类插件；<code>dsh-headless</code>（无 Host/HTTP/浏览器层）作为不需要验 Web 层时的默认探针形态。</p>
+  </div>
+</div>
+
+<h3 id="s6-9">6.9 G6 · 切换、复验与回滚</h3>
+<div class="gate">
+  <div class="ghead"><div class="gnum">G6</div><div class="gt">把候选换上去，然后证明它真的活着</div><div class="gq">原则：切换只有 rename</div></div>
+  <div class="gbody">
+  <div class="pipe">
+    <div class="pstep"><b>1</b>停生产</div><div class="parrow">→</div>
+    <div class="pstep"><b>2</b>现役改名 .prev</div><div class="parrow">→</div>
+    <div class="pstep"><b>3</b>候选换入</div><div class="parrow">→</div>
+    <div class="pstep"><b>4</b>启动</div><div class="parrow">→</div>
+    <div class="pstep"><b>5</b>极简探针复验</div><div class="parrow">→</div>
+    <div class="pstep exit"><b>6</b>保留 .prev / 报告</div>
+  </div>
+  <div class="branch">
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>复验通过</div>保留 <code>.prev-&lt;ts&gt;</code> 到下一次升级成功；写完成报告；更新入口文件为「空闲」。</div>
+    <div class="bcol no"><div class="bh"><span class="dot"></span>复验失败</div>反向 rename 回到 <code>.prev</code>，重启，校验哈希，输出「已回滚」；报告写失败证据。<strong>回滚不依赖网络与版本可获取性。</strong></div>
+  </div>
+  <p class="small">本体切换的额外要求：切换前 100% 插件 disabled（含自身）；切换后先确认本体可启动，再按批次启用插件，每批跑探针，任一批失败即停在该批并报告。</p>
+  </div>
+</div>
+
+<h3 id="s6-10">6.10 决策矩阵：四类目标 × 六道门</h3>
+<div class="tw">
+<table>
+<thead><tr>
+<th style="width:11%">门</th><th style="width:23%">T1 本体</th><th style="width:22%">T2 第三方插件</th><th style="width:22%">T3 自身</th><th>T4 新装</th>
+</tr></thead>
+<tbody>
+<tr><td><strong>G0 环境</strong></td><td>双端窗口 + 全停插件预算</td><td>影子目录 + 15 分钟验证预算（可配）</td><td>执行器可用 + 契约版本</td><td>明文指令 + 目标包名</td></tr>
+<tr><td><strong>G1 兼容</strong></td><td>目标版本 <code>--dump-config</code> + Electron/Node ABI</td><td><code>engines.dsh</code> / peer + 静态 import</td><td><code>--contract-version</code> 握手</td><td>同插件 + 与已装包冲突检查</td></tr>
+<tr><td><strong>G2 安全</strong></td><td>官方签名与 feed（信任链由 electron-updater 负责）</td><td>来源 / 生命周期脚本 / 能力扩张</td><td>自身代码 diff</td><td>同插件，且来源未审过 → 更严</td></tr>
+<tr><td><strong>G3 功能</strong></td><td>官方 release notes 对比 + 官方能力吸收</td><td>工具/插槽/配置 diff + 重叠/消失</td><td>skill 与脚本契约 diff</td><td>能力清单评审 + 冗余提示</td></tr>
+<tr><td><strong>G4 本地改</strong></td><td>profile patch 层三方合并 + SDK link 复核</td><td><code>FORK.md</code> 重放</td><td>无（自身即源头）</td><td>入 vendor 归档</td></tr>
+<tr><td><strong>G5 候选</strong></td><td>影子 home 候选宿主</td><td>候选宿主或 headless</td><td>影子副本 + N/N+1 三方</td><td>候选宿主</td></tr>
+<tr><td><strong>G6 切换</strong></td><td>全停 → 本体 → 渐进启用</td><td>rename 切换 + 复验</td><td>外部脚本替换 + 自检</td><td>候选 → 启用</td></tr>
+<tr><td><strong>默认</strong></td><td>审批（不可无人值守）</td><td>自动 / 审批可配</td><td>自动（通过后）</td><td>必须明文指令</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3 id="s6-11">6.11 泳道：本体升级 vs 单插件升级</h3>
+<div class="lanes">
+<div class="lane">
+<h4><span class="tag">T1</span>DSH 本体升级</h4>
+<ol>
+<li>发现新版；确认双端/单端与发起侧。</li>
+<li>采集基线；建立候选（本体包 + 当前插件集合）。</li>
+<li>目标版本静态闸门；插件逐项过 G1–G4（有些会被新版判死）。</li>
+<li>候选宿主启动 + A/B（含 Web 层与工具层）。</li>
+<li><strong>全停插件</strong>（含 auto-upgrade 自身）→ 记录停用清单。</li>
+<li>切换本体 → 确认宿主可启动（<code>dsh web: &lt;url&gt;</code> 行 + 15 秒后仍在）。</li>
+<li>分批次启用插件：每批 ≤5 个，每批跑探针；失败即停在该批。</li>
+<li>完成报告（插件状态 / 功能变化 / 待决）+ 保留回滚点。</li>
+</ol>
+<div class="fin">天花板：Electron 本体与原生二进制无法预验证，只能「装后立即健康检查 + 可回滚」。</div>
+</div>
+
+<div class="lane">
+<h4><span class="tag">T2</span>单个插件升级</h4>
+<ol>
+<li>解析来源（npm / git / file: / vendor）与当前 spec。</li>
+<li>过 G1 兼容、G2 安全、G3 功能、G4 本地修改。</li>
+<li>影子 profile 中安装该版本 → 候选宿主启动。</li>
+<li>A/B：工具集合、插槽、该插件探针返回结构。</li>
+<li>通过 → rename 切换（不动本体、不动全局 npm）。</li>
+<li>复验 → 报告 → 保留 <code>.prev</code>。</li>
+</ol>
+<div class="fin">关键差异：不重启本体进程；只换 profile 依赖与 patch 层，因此回滚粒度更细。</div>
+</div>
+</div>
+
+<h3 id="s6-12">6.12 泳道：双端编排 vs 单端路线</h3>
+<div class="lanes">
+<div class="lane">
+<h4><span class="tag">A</span>双端 · 本体升级由 Desktop 发起</h4>
+<ol>
+<li>Desktop 侧发现新版 → 写共享状态（<code>$DSH_HOME</code> 为两端共用）。</li>
+<li><strong>先升 Web</strong>：走 T1 的候选 → A/B → 切换 → 复验。</li>
+<li>模型调度 Web 会话完成实机验证（受<strong>产品运行预算</strong>约束，默认 60 分钟、可配）。</li>
+<li><strong>准备 Desktop</strong>：插件装到目标版本但<strong>全部 disabled</strong>；写好 Desktop 侧待执行清单。</li>
+<li><strong>提醒用户</strong>升级 Desktop（会话消息 + 入口文件；可选系统通知）。</li>
+<li>用户点更新 → Desktop 重启 → 自动化任务唤起 → 续测。</li>
+<li>逐批启用 Desktop 插件 → 每批验证 → 完成报告。</li>
+</ol>
+<div class="fin">不可外推的只有 Electron / 原生二进制 / 单实例行为；插件层结论可从 Web 外推。顺序不可反转。</div>
+</div>
+
+<div class="lane">
+<h4><span class="tag">B</span>单端 或 Web 发起 · 单体路线</h4>
+<ol>
+<li>不依赖第二实例：<code>DSH_HOME=shadow</code> + <code>--port 0</code> 造候选。</li>
+<li>候选启动 → 同一探针矩阵对生产与候选各跑一遍。</li>
+<li>全停插件 → 切换本体 → 启动 → 复验。</li>
+<li>逐批启用插件 → 报告。</li>
+</ol>
+<div class="fin">验证力与双端同阶；双端买到的是「多一轮独立验证」，不是「验证的可能性」。用户明文坚持「先 Desktop 后 Web」时也走这条——Desktop 当不了 Web 的验证场，该顺序与「仅有 Desktop 单端」等价。</div>
+</div>
+</div>
+
+<h3 id="s6-13">6.13 自升级链：N 驱动 N+1</h3>
+<div class="pipe">
+  <div class="pstep"><b>N</b>现役版本</div><div class="parrow">→</div>
+  <div class="pstep">以子进程调 <b>N+1</b> 脚本</div><div class="parrow">→</div>
+  <div class="pstep gate">契约握手<br><code>--contract-version</code></div><div class="parrow">→</div>
+  <div class="pstep">影子副本自检</div><div class="parrow">→</div>
+  <div class="pstep exit">外部脚本替换</div><div class="parrow">→</div>
+  <div class="pstep">重建自动化任务</div>
+</div>
+<ul>
+<li><strong>不导入模块，只用契约</strong>：CLI 参数、JSON schema、退出码。导入会把「模块/API 兼容问题」——也就是问题本身——引进来。</li>
+<li><strong>三方 diff</strong>：A=现役旧 bundle、B=候选新 bundle、C=再升一版的 bundle，同一矩阵跑三遍；新 bundle 的 skill 目录若偏离，G5 会直接抓到。</li>
+<li><strong>失败不切换</strong>：握手失败、自检失败、重建任务失败 → 保留旧版本运行，报告写明失败点。重建任务失败时入口文件给出人工命令。</li>
+</ul>
+
+<h3 id="s6-14">6.14 不确定性分级与收敛规则</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:14%">等级</th><th style="width:30%">特征</th><th style="width:26%">固定动作</th><th>为什么这样定</th></tr></thead>
+<tbody>
+<tr><td><strong>U1 已知</strong></td><td>有先例、有失败族记录</td><td>按参考档案直接处置</td><td>知识已沉淀，不必重新推理</td></tr>
+<tr><td><strong>U2 可验证</strong></td><td>能写成探针或静态检查</td><td>自动前进，结果入 A/B</td><td>这是唯一可以「自动升级」的区间</td></tr>
+<tr><td><strong>U3 不可验证</strong></td><td>只能靠回滚（Electron、原生二进制）</td><td>保守不动 + 留待决；必须有人确认</td><td>把不可逆的事交给可逆的流程做，是假的自动化</td></tr>
+<tr><td><strong>U4 完全未知</strong></td><td>没见过、没文档、没先例</td><td>先在影子探测，通过后进白名单</td><td>未知不等于危险，但必须先交学费在影子侧</td></tr>
+</tbody>
+</table>
+</div>
+<p class="small">规则：<strong>不允许越级</strong>。U4 不得直接当 U2 处理（没探过就说能升），U3 不得当 U2 处理（验不了就说验过了）。</p>
+
+<h3 id="s6-15">6.15 中断与恢复：事务状态机</h3>
+<div class="pipe">
+  <div class="pstep">IDLE</div><div class="parrow">→</div>
+  <div class="pstep">SCANNING</div><div class="parrow">→</div>
+  <div class="pstep">PLANNING</div><div class="parrow">→</div>
+  <div class="pstep">CANDIDATE</div><div class="parrow">→</div>
+  <div class="pstep">VERIFYING</div><div class="parrow">→</div>
+  <div class="pstep">AWAITING</div><div class="parrow">→</div>
+  <div class="pstep gate">SWITCHING</div><div class="parrow">→</div>
+  <div class="pstep">POSTCHECK</div><div class="parrow">→</div>
+  <div class="pstep exit">DONE</div>
+</div>
+<div class="tw">
+<table>
+<thead><tr><th style="width:16%">中断发生在</th><th style="width:26%">生产面状态</th><th style="width:26%">恢复动作</th><th>入口文件应写明</th></tr></thead>
+<tbody>
+<tr><td>SCANNING / PLANNING</td><td>未动</td><td>直接重跑；清理半成品报告</td><td>「只读阶段，生产未动，可安全重跑」</td></tr>
+<tr><td>CANDIDATE / VERIFYING</td><td>未动</td><td>删除影子目录；可选重试一次</td><td>「候选阶段，生产未动；候选在 shadow/&lt;ts&gt;，可直接删除」</td></tr>
+<tr><td>AWAITING（等审批）</td><td>未动</td><td>保留候选与审批清单；超时按保守处置（不升）</td><td>「等待确认；不确认则不会变更生产」</td></tr>
+<tr><td>SWITCHING</td><td><strong>已动，可能停在中间</strong></td><td>按 journal 最后一步：rename 未完 → 反向补完；已完成 → 走 POSTCHECK</td><td>「生产已动；一条恢复命令 + 当前 rename 到哪一步」</td></tr>
+<tr><td>POSTCHECK</td><td>已切换</td><td>复验失败 → 回滚；成功 → 补写报告</td><td>「已切换，正在复验；回滚命令在此」</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout bad">
+<div class="ct">入口文件是最后一道保险</div>
+<p>自动化工作流中断、需要用户介入或第三方 Agent 修复时，<code>$DSH_HOME/AUTO-UPGRADE-START-HERE.md</code> 必须能在<strong>不看任何会话记录</strong>的情况下回答四件事：现在到哪一步了、生产面动没动、一条恢复命令是什么、证据在哪。它每次状态迁移都原子重写，不依赖 DSH 能否启动。</p>
+</div>
+</section>
+
+<!-- ============ 7 ============ -->
+<section id="s7">
+<h2><span class="n">7</span>数据与状态</h2>
+
+<h3>7.1 <code>policy.yml</code> · 意图账本</h3>
+<pre><code><span># 周期与触发</span>
+schedule:
+  lightCron: "5 18 * * *"    <span># 每日 18:05 轻扫描（用户可配）</span>
+  deepCron:  "5 3 * * 1"     <span># 每周一 03:05 深度判定，含安全审查</span>
+  timezone: "Asia/Shanghai"
+  dutySession: dedicated     <span># 专用值守会话；失效时入口文件引导重建</span>
+
+<span># 按范围配置模式：auto | approve</span>
+mode:
+  core: approve              <span># 本体升级默认需审批</span>
+  plugins: auto
+  self: auto
+  newInstall: explicit       <span># 必须用户明文点名</span>
+
+scope:
+  core: true
+  plugins: true
+  self: true
+
+budget:
+  candidateMinutes: 15       <span># 候选验证预算（可配）</span>
+  webRealMachineMinutes: 60  <span># 产品运行期：验证被测目标时的预算（可配）</span>
+  probeTimeoutSeconds: 60
+
+retention:
+  snapshots: 5
+  reports: 30
+
+pins: []                     <span># 钉住不升的插件</span>
+excludes: []                 <span># 完全不检查的插件</span>
+exemptions: []               <span># 版本豁免：包名 / 版本 / 依据 / 复核时间</span>
+knownUnknowns: []            <span># U4 白名单：探过之后才加入</span></code></pre>
+
+<h3>7.2 <code>state.json</code> · 幂等与锁</h3>
+<pre><code>{
+  "schemaVersion": 1,
+  "lock": { "pid": 12345, "since": "2026-10-18T21:00:00+08:00", "target": "dsh-core@0.2.2-rc.1" },
+  "lastScan": "2026-10-18T09:00:12+08:00",
+  "lastApply": "2026-10-18T09:14:40+08:00",
+  "windowAnchors": { "2026-10-18": ["plugins", "self"] },
+  "phase": "IDLE",
+  "activeTransaction": null
+}</code></pre>
+
+<h3>7.3 <code>journal.jsonl</code> · 事务日志</h3>
+<pre><code>{"ts":"...","phase":"CANDIDATE","target":"dsh-lit-search@0.1.4","action":"shadow.create","result":"ok","evidence":"shadow/lit-20261018-0902"}
+{"ts":"...","phase":"VERIFYING","target":"dsh-lit-search@0.1.4","action":"ab.diff","result":"regression:0 warn:1","evidence":"reports/...-ab.json"}
+{"ts":"...","phase":"SWITCHING","target":"dsh-lit-search@0.1.4","action":"rename","result":"ok","evidence":"profiles/web.prev-20261018-0914"}</code></pre>
+
+<h3>7.4 <code>ledger/&lt;plugin&gt;.yml</code> · 插件账本</h3>
+<pre><code>name: "@goodandready/dsh-shadow-auditor"
+source: vendor/dsh-shadow-auditor-local
+installed: 0.2.35-local.1
+upstream: 0.2.35
+localChanges:
+  - file: lib/guards/command.js
+    summary: "kill 规则从『任何 kill 都拦』收窄为『只拦按名称/全量』"
+    replayable: true
+    conflictWith: []          <span># 上游改到同一片代码时填这里</span>
+forkBaseCommit: "<40-hex>"
+alignProcedure: "git fetch → 重放 regex → npm pack --ignore-scripts → 两端重装"
+lastVerified: { at: "2026-10-18", probes: 6, result: "pass" }
+retireSuggested: false</code></pre>
+<p class="small">账本分两层：仓库内 <code>forks/&lt;plugin&gt;.md</code> 是<strong>声明</strong>（可公开、入 git、供他人 fork 后继承），运行时 <code>ledger/&lt;plugin&gt;.yml</code> 是<strong>证据</strong>（机器态、哈希、最近验证，留在 <code>$DSH_HOME</code>）。两者按包名关联。</p>
+
+<h3>7.5 报告结构</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:14%">报告</th><th style="width:24%">时机</th><th>必备内容</th></tr></thead>
+<tbody>
+<tr><td><code>scan</code></td><td>每次巡检</td><td>目标清单、现版本/候选版本、来源、变更类型、风险初判、建议动作、下次检查时间</td></tr>
+<tr><td><code>plan</code></td><td>判定完成</td><td>每个目标的判定与证据指针、批次划分、预算、回滚点、待审批清单</td></tr>
+<tr><td><code>apply</code></td><td>切换完成</td><td>三段式：插件状态（前/后）+ 功能变化（新增/消失/行为变化）+ 待决事项</td></tr>
+<tr><td><code>rollback</code></td><td>回滚后</td><td>失败门与原始错误、已回滚到的快照、校验哈希、建议动作</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>7.6 根目录入口文件内容规范</h3>
+<pre><code><span># DSH 自动升级 · 当前状态</span>
+更新时间：2026-10-18 21:07 (+08:00)
+阶段：SWITCHING（生产已动，正卡在第 2 步 rename）
+目标：dsh-core 0.2.1-rc.2 → 0.2.2-rc.1（Web）
+
+## 生产面状态
+profiles/web 正在被改名中：profiles/web.prev-20261018-2107 已存在，候选尚未换入。
+
+## 一条恢复命令
+pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
+
+## 证据在哪
+- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl（末 20 行即可）
+- 候选：$DSH_HOME/auto-upgrade/shadow/core-20261018-2101
+- 回滚点：$DSH_HOME/auto-upgrade/snapshots/web-20261018-2100
+
+## 交给第三方 Agent 时
+把本文件 + journal 末 50 行 + reports 最新一份一起给它，不要先重启 DSH。</code></pre>
+</section>
+
+<!-- ============ 8 ============ -->
+<section id="s8">
+<h2><span class="n">8</span>非功能需求</h2>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:20%">类别</th><th>要求</th></tr></thead>
+<tbody>
+<tr><td class="num">NF-1</td><td>安全（硬约束）</td><td>任何生产变更前必须存在通过 A/B 的候选；没有探针证据不得自动停用任何插件；不得把凭据写入报告或日志。</td></tr>
+<tr><td class="num">NF-2</td><td>可逆性</td><td>切换只由 rename 构成；回滚 10 秒内完成且不依赖网络；<code>.prev</code> 保留到下一次成功升级。</td></tr>
+<tr><td class="num">NF-3</td><td>幂等与并发</td><td>单实例锁防并发升级；同一时间窗重复触发不产生二次升级；重复投递按「已处理」丢弃并记录。</td></tr>
+<tr><td class="num">NF-4</td><td>预算</td><td>扫描零 token；单次判定模型调用有上限。候选验证与 Web 验证预算（默认 15 / 60 分钟）是<strong>产品运行期</strong>给被测目标留的余量，可配置；本项目<strong>开发验收</strong>的 Web 实机预算固定为 30 分钟/版本（见协作规范 §4），两者不互相放宽。</td></tr>
+<tr><td class="num">NF-5</td><td>可审计</td><td>每次动作在 journal 有一行；报告带证据路径；结论可被第三方复核。</td></tr>
+<tr><td class="num">NF-6</td><td>可删除性</td><td>删 bundle 行 + 删 <code>auto-upgrade/</code> 目录即完全消失，无残留注册、无残留定时任务。删前须撤销自动化任务与计划任务。</td></tr>
+<tr><td class="num">NF-7</td><td>兼容性</td><td><code>engines.dsh</code> 写宽区间；不引入精确 dsh peer；不依赖已移除 API；被闸门拒载时主流程仍可用。</td></tr>
+<tr><td class="num">NF-8</td><td>降级</td><td>skill provider 行被闸门跳过时，报告与脚本仍可独立运行；入口文件用纯文件兜底。</td></tr>
+<tr><td class="num">NF-9</td><td>隐私</td><td>报告中路径用 <code>$DSH_HOME</code> 占位；不记录 token、cookie、账号；快照保留期后自动清理。</td></tr>
+<tr><td class="num">NF-10</td><td>平台</td><td>Windows 10/11 + PowerShell 7；不承诺 macOS / Linux。</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 9 ============ -->
+<section id="s9">
+<h2><span class="n">9</span>验收标准</h2>
+<div class="callout warn">
+<div class="ct">基准机说明（重要）</div>
+<p>下列时间窗口是<strong>基准机</strong>（本机：高性能工作站 + DSH 0.2.1-rc.2 + deepseek-flash）上的经验阈值，<strong>不是普适常量</strong>。阈值一律从 <code>policy.yml</code> 的 <code>budget</code> 读取；他人 fork 后按自己的机器与模型预算重设基准，验收只要求「超预算即中止并如实记录」这一行为成立，不以本机数值为准。</p>
+<p>注意这里有<strong>两级预算，不可混用</strong>：<strong>产品运行期</strong>（auto-upgrade 去验证被测目标）默认 15 / 60 分钟、可配，为低成本用户留余量；<strong>本项目开发验收</strong>（测 auto-upgrade 自己）的 Web 实机预算固定 <strong>30 分钟/版本</strong>（协作规范 §4）。AC-9 用的是后者。</p>
+</div>
+<p>以下每条都应能被脚本或一次可复核的人工操作检查。达不到即视为未完成，不进入下一级验证。</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:9%">编号</th><th style="width:36%">标准</th><th>检查方式</th></tr></thead>
+<tbody>
+<tr><td class="num">AC-1</td><td>扫描在基准机 5 分钟内完成（阈值可配），产出结构完整的 JSON 与 Markdown 报告，扫描阶段零模型调用</td><td>跑脚本计时 + 报告字段校验 + token 计数为 0</td></tr>
+<tr><td class="num">AC-2</td><td>任一候选升级，磁盘上存在 <code>shadow/&lt;ts&gt;/</code> 与 <code>baseline/&lt;ts&gt;.json</code>；未通过时生产 profile 前后哈希一致</td><td>前后 <code>Get-FileHash</code> 比对 + 目录存在性</td></tr>
+<tr><td class="num">AC-3</td><td>切换阶段 journal 只有 rename 类事件，没有安装命令；<code>.prev-&lt;ts&gt;</code> 存在且可启动</td><td>journal 关键词扫描 + 目录检查</td></tr>
+<tr><td class="num">AC-4</td><td>回滚 10 秒内完成，输出校验哈希；回滚后生产可用</td><td>计时 + 哈希比对 + 健康检查</td></tr>
+<tr><td class="num">AC-5</td><td>在 SCANNING / CANDIDATE / SWITCHING 三个时点各 kill 一次，入口文件仍正确描述阶段，恢复脚本可安全终止或续跑</td><td>三次故障注入测试</td></tr>
+<tr><td class="num">AC-6</td><td>本体升级前插件 100% disabled（含自身）；升级后按批次启用，每批有探针记录</td><td>升级前后插件清单快照对比</td></tr>
+<tr><td class="num">AC-7</td><td>自更新：N 通过 CLI 契约驱动 N+1，握手失败时不切换、旧版仍可用</td><td>契约版本不匹配注入测试</td></tr>
+<tr><td class="num">AC-8</td><td>完成报告包含「插件状态 / 功能变化 / 待决事项」三段，且不含凭据与真实用户名</td><td>报告结构校验 + 脱敏正则扫描</td></tr>
+<tr><td class="num">AC-9</td><td>本版本 Web 实机测试总时长 ≤30 分钟（<strong>开发验收预算</strong>，见协作规范 §4）；超时被中断并如实记录</td><td>测试日志计时汇总</td></tr>
+<tr><td class="num">AC-10</td><td>自动化任务在自身升级后被重建，参数与升级前一致；重建失败时入口文件含人工命令</td><td>升级前后 <code>policy.yml</code> 与任务清单对比</td></tr>
+</tbody>
+</table>
+</div>
+</section>
+
+<!-- ============ 10 ============ -->
+<section id="s10">
+<h2><span class="n">10</span>里程碑与版本路线</h2>
+<p class="small">版本号遵循协作规范：小功能演进 → 第 3 位 +1、rc 重置为 1；需要动第 2 位的大功能演进须出品人审批。以下为<strong>建议</strong>，最终以开发计划为准。</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:8%">阶段</th><th style="width:14%">建议版本</th><th style="width:30%">交付内容</th><th>通过条件</th></tr></thead>
+<tbody>
+<tr><td><strong>M0</strong></td><td><code>0.1.0-rc.1</code></td><td>仓库骨架 + bundle/skill 行 + 只读扫描脚本 + 报告 + profile 快照 + 入口文件雏形</td><td>AC-1 / AC-2（只读部分）；两份 profile 能出完整报告</td></tr>
+<tr><td><strong>M1</strong></td><td><code>0.1.1-rc.1</code></td><td>单插件影子升级 + A/B + rename 切换 + 回滚</td><td>AC-2 / AC-3 / AC-4 / AC-8</td></tr>
+<tr><td><strong>M2</strong></td><td><code>0.1.2-rc.1</code></td><td>本体单端路线 + 全停插件 + 渐进启用 + 中断恢复</td><td>AC-5 / AC-6 / AC-9</td></tr>
+<tr><td><strong>M3</strong></td><td><code>0.2.0-rc.1</code><br><span class="chip p1">需审批</span></td><td>双端编排：Web 先行 → Desktop 预置 → 重启续测</td><td>双端实机走通一次完整升级</td></tr>
+<tr><td><strong>M4</strong></td><td><code>0.2.1-rc.1</code></td><td>自更新链 + 契约握手 + 自动化任务自举</td><td>AC-7 / AC-10</td></tr>
+<tr><td><strong>M5</strong></td><td><code>0.2.2-rc.1</code></td><td>新装插件流程 + 配置的自然语言修改</td><td>S6 场景实机走通</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout">
+<div class="ct">交付节奏</div>
+<p>每个 <code>rc</code> 都走完 §4 的四级验证阶梯；M0 与 M1 之间允许用 <code>rc</code> 序号迭代修 bug，不轻易动第 3 位。首个可交给出品人日常使用的版本预期是 <strong>M1</strong>（单插件自动升级闭环）。</p>
+</div>
+</section>
+
+<!-- ============ 11 ============ -->
+<section id="s11">
+<h2><span class="n">11</span>裁决记录</h2>
+<p>以下 9 项于 2026-10-18 由出品人裁定，已并入正文；此处保留裁决与理由，供后续变更时对照。</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:6%">#</th><th style="width:20%">议题</th><th style="width:46%">裁决</th><th>落点</th></tr></thead>
+<tbody>
+<tr><td class="num">D1</td><td>值守会话</td><td><strong>专用会话</strong>；失效时由根目录入口文件引导重建。</td><td>FR-1.4、§7.1 <code>dutySession: dedicated</code></td></tr>
+<tr><td class="num">D2</td><td>运行期数据是否入 git</td><td><strong>分两层</strong>：状态与证据留在 <code>$DSH_HOME/auto-upgrade/</code>，<strong>不入 git</strong>；「本地修改声明」单列为仓库内 <code>forks/&lt;plugin&gt;.md</code>，<strong>入 git</strong>。见下方说明。</td><td>§4.2、§7.4</td></tr>
+<tr><td class="num">D3</td><td>与 <code>@linxin666/dsh-doctor</code></td><td><strong>共存</strong>，不重写救援层；S4 起与它的受监管启动器对齐接口。并追加产品方向：用失败族前置化让救援工具逐步失去用武之地。</td><td>FR-3.8、§6.7</td></tr>
+<tr><td class="num">D4</td><td>本体升级是否允许自动</td><td><strong>不允许</strong>。本体恒为 <code>approve</code>；Desktop 的 Electron 更新最终一步永远由用户点。</td><td>FR-8.2、§6.10、NG4</td></tr>
+<tr><td class="num">D5</td><td>Desktop「准备好」形态</td><td><strong>支持半自动</strong>：插件装到目标版本但全部 disabled + 桌面侧待执行清单 + 一次提醒；用户点更新、重启后续测。</td><td>FR-10.2、FR-10.3、§6.12 泳道 A</td></tr>
+<tr><td class="num">D6</td><td>双端顺序能否反转</td><td><strong>不能，也不需要</strong>。Web 侧无法向 Desktop 投递验证会话、也无法触发其更新或重启，Desktop 当不了 Web 的验证场；「先 Desktop 后 Web」与「仅有 Desktop 单端」等价。用户明文坚持时，直接走单端路线，不进入双端编排。</td><td>FR-10.1、FR-10.4</td></tr>
+<tr><td class="num">D7</td><td>默认巡检时点</td><td><strong>每日 18:05 轻扫描 + 每周一次深度判定</strong>（含安全审查），择时参考 DeepSeek API 峰谷计价时段；两个时点均可配。</td><td>FR-1.1、§7.1 <code>lightCron</code> / <code>deepCron</code></td></tr>
+<tr><td class="num">D8</td><td>UI 面板</td><td><strong>永不纳入设计需求。</strong>出品人的插件哲学：不设计 UI 面板，所有交互配置走模型会话代办。</td><td>NG6（永久非目标）</td></tr>
+<tr><td class="num">D9</td><td>文档语言</td><td><strong>README 中英双语</strong>；其余文档中文即可。</td><td>COLLABORATION §11、仓库约定</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>D2 说明：运行期数据的特征与追溯需求</h3>
+<p>裁决时的问题是「运行期数据有什么特征、历史追溯需求有多大」。按特征分四类，只有一类值得版本化：</p>
+<div class="tw">
+<table>
+<thead><tr><th style="width:17%">类别</th><th style="width:25%">内容</th><th style="width:20%">特征</th><th style="width:16%">追溯需求</th><th>去向</th></tr></thead>
+<tbody>
+<tr><td><strong>① 状态与锁</strong></td><td><code>state.json</code>、<code>locks/</code></td><td>高频覆盖、含 PID 与时间戳</td><td>无（只看当前值）</td><td>运行时目录</td></tr>
+<tr><td><strong>② 证据</strong></td><td><code>journal.jsonl</code>、<code>reports/</code>、<code>baseline/</code>、<code>snapshots/</code>、<code>shadow/</code></td><td>体积大、含绝对路径与机器细节</td><td>有，但仅限本机排障；靠保留策略与 journal 满足</td><td>运行时目录，<strong>不入 git</strong></td></tr>
+<tr><td><strong>③ 本地修改声明</strong></td><td>「我对上游改了什么、怎么重放」</td><td>低变动、可公开、跨机器可复用、需要 diff 与评审</td><td><strong>高</strong>：升级对齐时正是靠它判断能不能直接升</td><td><strong>入 git</strong>（<code>forks/&lt;plugin&gt;.md</code>）</td></tr>
+<tr><td><strong>④ 用户意图</strong></td><td><code>policy.yml</code>、pin / 豁免</td><td>机器相关（路径、豁免依据）</td><td>中：变更应可解释，但不必逐次留档</td><td>运行时目录；仓库只放 schema 与示例</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout">
+<div class="ct">为什么单把「本地修改」拆出来入 git</div>
+<p>它是唯一同时满足「可公开、低变动、需要 diff、跨机器复用」的数据：fork 项目的人真正想继承的不是我的快照，而是<strong>我在上游之上做了哪几处改动、怎么重放</strong>。放进 git，社区版本升级时可以直接 review 一条声明；留在运行时目录，下次只能靠记忆或翻 39 份 <code>.bak</code>。这是「判断沉淀成声明」在仓库侧的实现。</p>
+<p class="small">配套约束：<code>forks/*.md</code> 只写包名、上游版本、改动摘要、重放方法与验证方式，<strong>不含</strong>绝对路径、token、机器名；运行时 <code>ledger/&lt;plugin&gt;.yml</code> 保留机器态（已安装版本、哈希、最近验证），两者按包名关联。</p>
+</div>
+</section>
+
+<!-- ============ 12 ============ -->
+<section id="s12">
+<h2><span class="n">12</span>附录</h2>
+
+<h3>A · 本机事实基线（2026-10-18）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:26%">项</th><th>值</th></tr></thead>
+<tbody>
+<tr><td>DSH 全局安装</td><td><code>@deepseek-ai/dsh</code> 0.2.1-rc.2（npm 全局）</td></tr>
+<tr><td>profile</td><td><code>web</code> / <code>desktop</code>（另有 conc02 / headless / r9probe 等非主用 profile）</td></tr>
+<tr><td>第三方依赖</td><td>Web 20 项、Desktop 20 项；差异项：<code>dsh-agent-teams-concourse</code> 仅 Web；<code>dsh-codex-guard</code> spec 不同</td></tr>
+<tr><td>本地 fork</td><td><code>dsh-toolkit</code> 0.0.1-local.1、<code>shadow-auditor</code> 0.2.35-local.1（均有 FORK.md）</td></tr>
+<tr><td>钉 commit</td><td><code>dsh-codex-guard</code>、<code>dsh-plugin-random</code>、<code>dsh-lit-search</code></td></tr>
+<tr><td>自研</td><td><code>dsh-effort-router</code>（0.2.14 本地 tgz）、<code>dsh-agent-teams-concourse</code>（tgz 在 <code>%TEMP%</code>，有悬空风险）</td></tr>
+<tr><td>手工快照</td><td><code>package.json.bak-*</code> 39 份、<code>cordis.patch.yml.bak-*</code> 14 份</td></tr>
+<tr><td>桌面更新通道</td><td><code>provider: generic</code>、<code>channel: nightly</code>、publisher 为 DeepSeek 官方证书</td></tr>
+</tbody>
+</table>
+</div>
+<p class="small">以上数字用于界定问题规模，进入实现前会用当次实际值复核；不作为验收判据。</p>
+
+<h3>B · 失败族清单（判断的原料）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:24%">失败族</th><th style="width:32%">症状</th><th>处置要点</th></tr></thead>
+<tbody>
+<tr><td>版本闸门拒载</td><td>插件不加载，报 requirements 不满足</td><td>读 <code>engines.dsh</code> 与目标版本要求；豁免要实测</td></tr>
+<tr><td>ESM 链接期失败</td><td>静态 import 的官方导出消失，工具整体消失</td><td>导出符号 diff；不做本地魔改绕过</td></tr>
+<tr><td>服务已移除</td><td><code>ctx.invariants.register</code> 一类对着已删除服务</td><td>静态通过也要跑探针</td></tr>
+<tr><td>平面归属错误</td><td>闸门假警报，真正问题在 isolate realm 里 <code>ctx.get()</code> 为 undefined</td><td>检查项必须包含 realm/scope</td></tr>
+<tr><td>Windows 文件锁</td><td>EPERM 族：文件被占用导致替换失败</td><td>出进程 + 重试 + rename 切换</td></tr>
+<tr><td>授权型前置条件</td><td>依赖 git 工作树、浏览器通知授权、鼠标选区</td><td>标为「需人工验证」，不算失败</td></tr>
+<tr><td>schedule 语义限制</td><td>只投原会话、无执行状态、可能重复投递</td><td>专用值守会话 + 幂等 + 入口文件兜底</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>C · 竞品调研结论（准备会议第 4 轮）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:24%">项目</th><th style="width:24%">它做了什么</th><th>与本项目的关系</th></tr></thead>
+<tbody>
+<tr><td><code>@linxin666/dsh-doctor</code></td><td>事务化修复：快照 → 候选环境 → 隔离门禁 → 原子提升 → 字节回滚</td><td>最接近的先例，机械件可复用；但服务的是「坏了怎么救」，不是「新版本要不要装」</td></tr>
+<tr><td><code>dsh-manager</code></td><td>概念最全（升级前契约预检、回滚点、有证据才自动禁用）</td><td>只剩名字占坑，未交付 → 需求被普遍看见</td></tr>
+<tr><td><code>dsh-plugin-guide</code></td><td>以 skill 发货的开发知识库：版本矩阵 + 迁移缝（症状 + 修法 + 出处）</td><td>L2 形态的参考实现</td></tr>
+<tr><td><code>awesome-dsh-plugin-feed</code></td><td>v1/v2 市场 feed + packages mapping</td><td>L1 的现成输入源，不必自己爬 npm</td></tr>
+<tr><td><code>dsh-plugin-observatory</code> / <code>dsh-self-upgrade</code></td><td>兼容审计 / 设置页自升级</td><td>反例：一个被自己的版本声明钉死，一个是进程内自升级</td></tr>
+</tbody>
+</table>
+</div>
+<div class="callout">
+<div class="ct">唯一真正的空白：基线对照</div>
+<p>所有先例的判据都是绝对断言（能不能装上、能不能起来、修好没修好）；没有一个是相对偏离（和升级前比少了什么、变了什么）。因为这批工具解决的是「修复」，而修复时没有升级前这个参照物。<strong>升级天然有参照物</strong>——这就是 S0 基线与 A/B diff 的位置。</p>
+</div>
+
+<h3>D · 需求溯源表（出品人指示 → 本文条款）</h3>
+<div class="tw">
+<table>
+<thead><tr><th style="width:47%">出品人指示</th><th>本文落点</th></tr></thead>
+<tbody>
+<tr><td>双端、本体升级由 Desktop 发起 → 先升 Web 验证 → 准备 Desktop（插件停用）→ 提醒升级 → 重启续测 → 渐进启用 → 报告</td><td>FR-10.1～10.6、§6.12 泳道 A</td></tr>
+<tr><td>单端或 Web 发起 → 走前置讨论的单体策略路线</td><td>FR-10.4、§6.12 泳道 B</td></tr>
+<tr><td>更新本体时先 disable 全部插件（含自身），确保本体能启动后再放开</td><td>FR-5.1、§6.11</td></tr>
+<tr><td>随时做好可回滚的准备</td><td>FR-6.1～6.4、§6.9、NF-2</td></tr>
+<tr><td>升级都要留下本地文件作为修复线索</td><td>FR-7.1、FR-7.2、§7.3</td></tr>
+<tr><td>根目录明显可见的入口文件，防中断无援</td><td>FR-7.3、§6.15、§7.6</td></tr>
+<tr><td>仅升插件或自身：先升级影子再升级自己</td><td>FR-9.1、FR-9.2、§6.13</td></tr>
+<tr><td>插件升级记录 / 本地 fork 做好本地管理，便于社区对齐</td><td>FR-7.4、§6.7、§7.4</td></tr>
+<tr><td>社区未对齐 / 需求错位 → 模型审码自主判断，避免用户参与决断，按最保守情形上线，报告留待决</td><td>FR-3.7、FR-12.1～12.3、§6.7、§6.14</td></tr>
+<tr><td>需求文档画清楚决策逻辑流程（功能判断/重叠/消失/安全/兼容/冲突/本地修改）</td><td>§6 全章（G1 兼容、G2 安全、G3 功能四类、G4 本地修改、G5 A/B、G6 切换）</td></tr>
+<tr><td>定时检查 + 周期可配 + 自动/审批可配</td><td>FR-1.1、FR-8.1、FR-8.2、§7.1</td></tr>
+<tr><td>通过每次自身被更新时创建的自动化任务</td><td>FR-9.3、AC-10</td></tr>
+<tr><td>兼容新装插件：自然语言明文触发，不集成市场</td><td>FR-11.1～11.4、NG1</td></tr>
+<tr><td>bundle 装载、skill 承载、脚本执行</td><td>§0、§4 全章</td></tr>
+<tr><td>兼容不确定性，同时降低不确定性、提升自动化水平</td><td>FR-12.4、§6.14、G6</td></tr>
+<tr><td>预算参数可配，默认放宽到 15 / 60 分钟（产品运行期），兼容低性能平台与模型预算；开发验收仍为 30 分钟</td><td>§6.3 G0、NF-4、§7.1 <code>budget</code>、§9 基准机说明、D7</td></tr>
+<tr><td>时间窗阈值非普适常量，fork 后由使用者自定基准</td><td>§9 基准机说明、AC-1、AC-9</td></tr>
+<tr><td>双端顺序不可反转；明文坚持先 Desktop 则走单端</td><td>FR-10.1、FR-10.4、D6</td></tr>
+<tr><td>UI 面板永不纳入；交互配置全部经模型会话</td><td>NG6、D8</td></tr>
+<tr><td>README 中英双语，其余文档中文</td><td>D9、COLLABORATION §11</td></tr>
+</tbody>
+</table>
+</div>
+
+<h3>E · 参考索引</h3>
+<ul>
+<li>准备会议全文：<code>session-f88662fa-3abe-4bbf-8eb4-4a45e0142d29</code>（4 轮讨论：形态 / 组合哲学 / 候选验证 / 市场调研）</li>
+<li>本机审计（机器专属，不入库）：<code>$DSH_HOME/DSH-*-20261018.md</code> 系列，含 fork 清单、可用性报告、能力重叠调研、两端对齐记录</li>
+<li>官方能力面：<code>dsh-schedule</code>（提醒投递）、<code>dsh-headless</code>（无 Host 执行器）、<code>dsh-skill</code> / <code>dsh-skill-filesystem</code>（skill provider 机制）、<code>plugin_manager</code>（装卸与豁免）</li>
+<li>协作规范：<code>COLLABORATION.md</code>（同仓根目录）</li>
+</ul>
+</section>
+
+</main>
+</div>
+
+<footer class="foot">
+  <p>dsh-auto-upgrade · 需求规格说明书 v0.2（定稿，2026-10-18 出品人裁决）· 第一作者 deepseek-v4.1-flash-1017</p>
+  <p class="small">本文为单文件自包含 HTML，无外部依赖，可直接离线打开与打印。下一步交付：开发计划（<code>docs/DEVELOPMENT-PLAN.md</code>）。</p>
+</footer>
+
+</body>
+</html>

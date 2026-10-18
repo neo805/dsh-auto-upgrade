@@ -1,0 +1,13 @@
+# dsh-auto-upgrade bundle layer.
+#
+# One row only: our own skill registrar (lib/index.js). It registers two skills on
+# `ctx.skills` through a provider of its own name, so it neither overrides the
+# filesystem provider nor depends on any @deepseek-ai/* package. No service, no
+# engine hook, no client half, no UI.
+#
+# Why not a second @deepseek-ai/dsh-skill-filesystem row with `bundledSkillDir`:
+# that option is a plain string resolved against the host process cwd, so a static
+# patch cannot point at its own installed directory. See docs/DEVELOPMENT-PLAN.md §2.
+- insert:
+    - id: auto-upgrade-skill
+      name: dsh-auto-upgrade
