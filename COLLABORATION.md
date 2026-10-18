@@ -107,8 +107,35 @@ committed documents.
    自查通过（必要非充分）。
 2. **安装到 DSH Web**：先备份 profile 的 `package.json` 与 `cordis.patch.yml`
    （戳 `yyyyMMdd-HHmmss`），再安装，再逐文件哈希比对。
-3. **Web 实机验证**：由 AI **直接与 DSH Web 通信**（创建会话、发指令、真实调用、
-   读回结果）完成，而不是只看日志。
+3. **Web 实机验证**：由 AI **直接与 DSH Web 通信**（建会话、发指令、读回结果）完成，
+   不能只看日志。`/` 与 `/api` 对没有 cookie 的请求一律 `401`，但链路是通的
+   （2026-10-18 在本机跑通；姊妹项目 `dsh-effort-router` 的 `COLLABORATION.md` §4
+   已同步同一套做法，**改这里要同步那边**）：
+   - **取 token 换 cookie**：`dsh web` 的启动行是
+     `dsh web: http://127.0.0.1:<port>/?token=…`。本机由
+     `$DSH_HOME\DSH-Hidden-Launcher.vbs` 拉到 `$DSH_HOME/web-portable.stdout.log`。
+     用 `WebRequestSession` GET 这条 URL 拿到 cookie，后续请求复用；没有 cookie 就是
+     `401`。需要重启时：停掉 `dsh web` 进程 → `wscript $DSH_HOME\DSH-Hidden-Launcher.vbs`
+     → 等日志出现新 URL。**token 不写进报告、不贴进对话。**
+   - **调 RPC**：`POST /api/<endpoint>`，body **手写 JSON**：
+     `{"type":"client-request","rpcId":"<uuid>","method":"<endpoint>","payload":{"args":{…}}}`
+     ——`args` 里恰好一个 plain object（通常是 `request`）；响应看
+     `result.ok` / `result.value`。
+   - **三个端点够用**：`session/create`（`{"request":{"cwd":"…"}}` → `sessionId`）、
+     `session/selectModel`（`{sessionId,provider,model,reasoningEffort}`：钉具体档 =
+     手动挡，钉 `auto` = 交给调度）、`session/prompt`
+     （`{request:{requestId,sessionId,mode:"queue",content:[{"type":"text","text":"…"}]}}`）。
+   - **本项目特有的低成本取证**：先 `skills/list`
+     （`{"request":{"sessionId":"…"}}`）——两个技能必须在列，且
+     `dsh-auto-upgrade-apply` 的 `modelInvocable` 必须为 `false`；再投一条 prompt，
+     让 agent 按 runbook 跑一次只读扫描，最后以 `reports/*-scan.md` 与
+     `journal.jsonl` 的**新增条目**为证据，不以 RPC 返回 `ok` 为准。
+   - **两个坑**：PowerShell 的 `ConvertTo-Json` 会把空嵌套对象序列化成网关不认的形状
+     （报 `Remote payload must contain exactly one plain-object args field`），所以
+     body 手写；**换 `node_modules` 不会让运行中的宿主换代码** —— Web 要重启
+     `dsh web`，Desktop 用 `plugin_manager` disable→enable 重挂载。
+   - **通道确实不通时**：如实报告阻塞（原始错误 + 已试路径），把可复制的验收步骤交回
+     出品人；不把"没测"说成"测过"。
 4. **安装到 Desktop + 出品人验收**：AI 负责安装与自查，出品人负责产品出口验收。
 
 **Web 实机测试闸门（防止测试成本爆炸）**：
@@ -126,7 +153,8 @@ committed documents.
 
 - 不允许跳过第 2、3 级直接做 Desktop 验收；不允许把"自动化测试通过"表述为
   "已实机验证"。
-- 实机验证的证据形态：会话 id、工具调用与返回摘要、耗时、UI 类附截图或结构描述。
+- 实机验证的证据形态：会话 id、`skills/list` 的返回摘要、工具调用与返回摘要、耗时、
+  落盘产物（报告 / journal 新增条目）、UI 类附截图或结构描述。
 
 ## 5. 环境纪律与回滚优先
 
