@@ -77,7 +77,7 @@ function Get-ShortHash {
     #>
     param(
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
-        [ValidateRange(8, 64)][int]$Length = 12
+        [ValidateRange(6, 64)][int]$Length = 12
     )
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try {

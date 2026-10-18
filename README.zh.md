@@ -2,14 +2,16 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.0-rc.1` · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
+**版本：** `0.1.1-rc.1` · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
 
-扫描、判定，并在后续版本中**事务化地**升级 DeepSeek Harness 本体与插件。
+扫描、判定、验证候选，然后用两次 rename 切换、用不依赖网络的反向 rename 回滚。
 **bundle 装载，skill 承载，脚本执行。**
 
-> **当前里程碑 M0（本版本）：只读。** 扫描已装 profile、给每个依赖分类、把声明的
-> engine/peer 区间与本机实际版本对照，产出快照、报告和根目录入口文件。
-> **不安装、不切换、不改任何 profile。** apply / rollback 在 M1。
+> **M0（只读扫描）已验收发版。** M1 加上了候选验证与可逆切换。扫描永远不安装、不切换；
+> 切换只在人明确要求时发生。
+>
+> **Web 实机测试按出品人安排延后**，等真实插件升级需求出现再做。M1 的端到端路径由
+> 离线彩排证明：同一份代码，跑在一次性 home 与桩 `dsh` 上，不碰生产宿主。
 
 ## 为什么需要它
 
@@ -37,7 +39,7 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.0-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.1.tgz
 ```
 
 装完重启一次宿主，bundle 才会挂载。技能目录里会出现两个：
@@ -61,6 +63,25 @@ pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles w
 参数：`-Online`（可选地查 npm dist-tag，默认关闭，扫描保持离线）、`-NoSnapshot`、
 `-DshHome <path>`、`-OutputPath <file>`。
 
+## 建候选、切换、回滚
+
+```powershell
+# 1) 在隔离 home 里装候选并过闸门（生产不动）
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 -Profile web `
+  -Plugin dsh-lit-search -Spec 0.1.4
+
+# 2) 先预演，再在宿主停止后提升
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+
+# 3) 确认可用后提交，或回滚
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
+```
+
+切换 = `rename(现役 → quarantine)` + `rename(候选 → 现役)`，两步之前先落一条恢复意图。
+失败会自动补偿；**全程不删除**，所以中断的提升一定在 `quarantine/<txnId>/` 下留证据。
+
 ## 闸门到底看什么
 
 - `dsh --profile <p> --dump-default-config`：只跑 bundle 层，用户层坏了也挡不住它。
@@ -74,17 +95,18 @@ pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles w
 
 ```powershell
 node --test "test/*.test.mjs"     # 注册器契约、bundle/包不变量
-pwsh -File test/ps/Run-All.ps1    # canonical JSON、semver/区间、journal、锁、快照
+pwsh -File test/ps/Run-All.ps1    # 核心、工件、闸门、事务、端到端彩排
 ```
 
-两套 harness 都零框架依赖。
+共 9 个 node 测试与 136 条 PowerShell 断言；两套 harness 都零框架依赖。彩排用桩 `dsh`
+在一次性 home 上跑 verify → switch → restore。
 
 ## 目录
 
 ```
 lib/index.js            约 60 行技能注册器（除 node: 内置外无 import）
 skills/                 判定 runbook + 人工执行闸门 + references
-scripts/                扫描（M0）；verify/switch/restore 在 M1
+scripts/                扫描、verify/switch/restore + core/gates/transaction 模块
 forks/                  本地修改声明（入 git，但不依赖任何工具）
 docs/                   需求、开发计划、协作规范
 ```

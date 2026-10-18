@@ -2,15 +2,19 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.0-rc.1` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
+**Version:** `0.1.1-rc.1` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
 
-Scan, judge and — later — transactionally upgrade **DeepSeek Harness** and its plugins.
-A bundle loads it, a skill judges, scripts execute.
+Scan, judge and stage upgrades for **DeepSeek Harness** and its plugins, then switch
+with two renames and a rollback that does not need the network. A bundle loads it, a
+skill judges, scripts execute.
 
-> **Milestone M0 (this release): read-only.** It scans installed profiles, classifies
-> every dependency, checks declared engine/peer ranges against the running host, writes
-> a snapshot, a report and a root entry file. It does **not** install, switch or edit
-> any profile. Apply/rollback arrive in M1.
+> **M0 (read-only scan) is accepted and shipped.** M1 adds candidate verification and a
+> reversible switch. Scanning never installs or switches anything; the switch only runs
+> when a human asks for it.
+>
+> **Web real-machine testing is deferred** at the producer's request until a genuine
+> plugin upgrade is due. M1's end-to-end path is proven by an offline rehearsal against
+> a throwaway home with a stub `dsh` — same code, no production host.
 
 ## Why
 
@@ -41,7 +45,7 @@ So the split is deliberate:
 ## Install
 
 ```powershell
-dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.0-rc.1.tgz
+dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.1-rc.1.tgz
 ```
 
 Then restart the host once so the bundle mounts. The two skills appear in the skill
@@ -66,6 +70,26 @@ Outputs one JSON line, plus:
 Flags: `-Online` (opt-in npm dist-tag lookups; default off, the scan stays offline),
 `-NoSnapshot`, `-DshHome <path>`, `-OutputPath <file>`.
 
+## Stage, switch, roll back
+
+```powershell
+# 1) build a candidate in an isolated home and gate it (production untouched)
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 -Profile web `
+  -Plugin dsh-lit-search -Spec 0.1.4
+
+# 2) preview, then promote when the host is stopped
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+
+# 3) keep it, or go back
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
+```
+
+The switch is `rename(live → quarantine)` then `rename(candidate → live)`, preceded by
+a durable recovery-intent record. Failure compensates; nothing is deleted, so a
+half-finished promotion always leaves evidence under `quarantine/<txnId>/`.
+
 ## What the gates actually check
 
 - `dsh --profile <p> --dump-default-config` — bundle layer only, so a broken user
@@ -80,19 +104,19 @@ Flags: `-Online` (opt-in npm dist-tag lookups; default off, the scan stays offli
 
 ```powershell
 node --test "test/*.test.mjs"     # registrar contract, bundle/package invariants
-pwsh -File test/ps/Run-All.ps1    # canonical JSON, semver/ranges, journal, lock, snapshots
+pwsh -File test/ps/Run-All.ps1    # core, artifacts, gates, transaction, rehearsal
 ```
 
-Tests: 9 node tests (registrar contract, bundle/package invariants) and 73 PowerShell
-assertions (canonical JSON, semver, journal, lock, snapshots, report), both
-dependency-free.
+Tests: 9 node tests (registrar contract, bundle/package invariants) and 136 PowerShell
+assertions (canonical JSON, semver, journal, lock, snapshots, gates, transactions, and
+an end-to-end verify → switch → restore rehearsal), both dependency-free.
 
 ## Layout
 
 ```
 lib/index.js            ~60-line skill registrar (no imports beyond node:)
 skills/                 judging runbook + human-only apply gate + references
-scripts/                scan (M0); verify/switch/restore land in M1
+scripts/                scan, verify, switch, restore + core/gates/transaction modules
 forks/                  local-modification declarations (git-tracked, no tooling required)
 docs/                   requirements, development plan, collaboration norms
 ```

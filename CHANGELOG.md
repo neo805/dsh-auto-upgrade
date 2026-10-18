@@ -4,6 +4,42 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.1] - 2026-10-18
+
+Milestone M1: **candidate verification and a reversible switch**. No Web host was
+touched for this release; the end-to-end path is exercised by an offline rehearsal.
+
+### Added
+
+- `AutoUpgrade.Transaction.psm1`: `created → staged → verified → promoting → promoted
+  → committed` with a durable recovery-intent record written *before* the first rename,
+  a same-volume guard, and compensation that puts the original back when the second
+  rename fails. Nothing is deleted: displaced directories move under
+  `quarantine/<txnId>/`, so an interrupted promotion leaves evidence, not a hole.
+- `AutoUpgrade.Gates.psm1`: the bundle-layer dump gate (`--dump-default-config`, exit
+  code + `patch: entry … not found` warnings) and the isolated boot gate (port 0, parse
+  the printed URL, probe HTTP, treat 401 as alive, kill the whole process tree, timeouts).
+- `Invoke-AutoUpgradeVerify.ps1`: snapshot, isolated candidate home, install the
+  requested spec there, run both gates, write a verify report. Production untouched.
+- `Invoke-AutoUpgradeSwitch.ps1`: `-DryRun` preview, `-Confirm` promotion, optional
+  `-Postcheck` with automatic rollback, `-Rollback`, `-Commit`.
+- `Restore-AutoUpgrade.ps1`: roll back a promoted transaction or abort a staged one;
+  idempotent, finds the latest transaction when no id is given.
+- Tests: 136 PowerShell assertions (core, artifacts, gates, transaction, rehearsal)
+  and 9 node tests; the rehearsal drives verify → switch → restore against a throwaway
+  home with a stub `dsh`.
+
+### Changed
+
+- `Get-ShortHash` accepts lengths 6–64 (transaction ids use 6 hex characters).
+
+### Known limits
+
+- **Web real-machine verification deferred** at the producer's request until a real
+  plugin upgrade arises; M1 is verified by the offline rehearsal and the gate tests.
+- The A/B layer is currently composition-level (gates + evidence). Tool-level probe
+  diffs need a session and move to M2.
+
 ## [0.1.0-rc.1] - 2026-10-18
 
 First milestone (M0): **read-only scan**. Nothing is installed, switched or edited.
