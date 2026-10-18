@@ -51,7 +51,7 @@ catalog as `dsh-auto-upgrade` (model + user) and `dsh-auto-upgrade-apply` (user 
 ## Run a scan
 
 ```powershell
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile web
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
 ```
 
 Outputs one JSON line, plus:
@@ -83,7 +83,9 @@ node --test "test/*.test.mjs"     # registrar contract, bundle/package invariant
 pwsh -File test/ps/Run-All.ps1    # canonical JSON, semver/ranges, journal, lock, snapshots
 ```
 
-No test framework dependency; both harnesses are self-contained.
+Tests: 9 node tests (registrar contract, bundle/package invariants) and 73 PowerShell
+assertions (canonical JSON, semver, journal, lock, snapshots, report), both
+dependency-free.
 
 ## Layout
 

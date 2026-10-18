@@ -20,12 +20,12 @@
     Skip the profile snapshot (useful for a quick look; the report marks it).
 
 .EXAMPLE
-    pwsh -File Invoke-AutoUpgradeScan.ps1 -Profile web
+    pwsh -File Invoke-AutoUpgradeScan.ps1 -Profiles web
 #>
 [CmdletBinding()]
 param(
     [string]$DshHome,
-    [string[]]$Profile = @('web', 'desktop'),
+    [string[]]$Profiles = @('web', 'desktop'),
     [switch]$Online,
     [switch]$NoSnapshot,
     [string]$OutputPath
@@ -55,7 +55,14 @@ function Invoke-DumpGate {
         $ErrorActionPreference = $previous
     }
     $warnings = [regex]::Matches($output, 'patch:\s*entry\s+\S+\s+not found').Count
-    return [pscustomobject]@{ exit = $code; warnings = $warnings; note = $null }
+    $note = $null
+    if ($code -ne 0) {
+        # A nonzero exit is data, not a crash: the desktop profile, for instance, is
+        # refused by the CLI ("managed exclusively by the Electron application").
+        $firstLine = ($output -split "`n" | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
+        if ($firstLine) { $note = $firstLine.Trim() }
+    }
+    return [pscustomobject]@{ exit = $code; warnings = $warnings; note = $note }
 }
 
 function Get-NpmDistTags {
@@ -88,6 +95,14 @@ $now = $started.ToString('o')
 $stamp = $started.ToString('yyyyMMdd-HHmmss')
 $resolvedHome = Resolve-DshHome -Override $DshHome
 
+# `pwsh -File ... -Profiles web,desktop` arrives as one comma-joined string, so normalize here.
+$profileList = @($Profiles |
+    ForEach-Object { "$_" -split ',' } |
+    ForEach-Object { $_.Trim() } |
+    Where-Object { $_ -ne '' } |
+    Select-Object -Unique)
+if ($profileList.Count -eq 0) { $profileList = @('web', 'desktop') }
+
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $reportsDir = Join-Path $dataDir 'reports'
 $baselineDir = Join-Path $dataDir 'baseline'
@@ -113,7 +128,7 @@ if ($null -eq $lock) {
 }
 
 try {
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($Profile -join ',') -Op 'scan.start' -Ok $true
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.start' -Ok $true
 
     $dsh = Get-DshVersion -DshHome $resolvedHome
     $gitAvailable = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
@@ -121,7 +136,7 @@ try {
     $pending = [System.Collections.Generic.List[object]]::new()
     $scanned = 0
 
-    foreach ($profileName in $Profile) {
+    foreach ($profileName in $profileList) {
         $profileDir = Join-Path $resolvedHome (Join-Path 'profiles' $profileName)
         $manifestPath = Join-Path $profileDir 'package.json'
         if (-not (Test-Path -LiteralPath $manifestPath)) { continue }
@@ -172,13 +187,13 @@ try {
                 $all = @($compat.reasons)
                 $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
                 $pending.Add([ordered]@{
-                        item    = $dep.name
+                        item    = "$profileName/$($dep.name)"
                         why     = $why
                         options = @('等上游适配后重试', '开版本豁免并进候选实测（需证据）', '保持现状')
                     })
             } elseif ($updateAvailable) {
                 $pending.Add([ordered]@{
-                        item    = $dep.name
+                        item    = "$profileName/$($dep.name)"
                         why     = "installed $($dep.installed), latest $latest"
                         options = @('进候选做 A/B', '暂钉当前版本')
                     })
@@ -247,18 +262,18 @@ try {
         lastScan      = $now
         lastReport    = $reportMd
         lastScanOk    = $result.ok
-        profile       = $Profile
+        profile       = $profileList
     }
     Write-TextAtomic -Path $statePath -Text ((ConvertTo-CanonicalJson -Value $state) + "`n")
 
     Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase 'IDLE（只读扫描完成）' `
         -Summary "已扫描 $scanned 个 profile，共 $(@($pending).Count) 条待决事项。没有执行任何安装或切换。" `
         -ProductionState '未动。本阶段只读：只读 package.json / node_modules 元数据、跑 --dump-default-config、复制快照。' `
-        -RecoveryCommand "pwsh -File `$DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile $($Profile -join ',')" `
+        -RecoveryCommand "pwsh -File `$DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles $($profileList -join ',')" `
         -Evidence ('- 报告：$DSH_HOME/auto-upgrade/reports/' + $stamp + '-scan.md' + "`n" + '- 快照：$DSH_HOME/auto-upgrade/snapshots/' + "`n" + '- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl') `
         -Now $now
 
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($Profile -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; durationMs = $durationMs })
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; durationMs = $durationMs })
 
     $summary = [ordered]@{
         ok          = $result.ok
@@ -276,7 +291,7 @@ try {
     exit 0
 } catch {
     $message = $_.Exception.Message
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($Profile -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message }
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message }
     $failure = [ordered]@{ ok = $false; phase = 'SCANNING'; error = $message }
     Write-Output (ConvertTo-Json -InputObject $failure -Compress -Depth 4)
     exit 1

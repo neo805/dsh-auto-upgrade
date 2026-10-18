@@ -337,7 +337,7 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 
 > 说明：Pester 3.4 在本机可用但版本偏旧，脚本测试用**零依赖断言 harness**
 > （自写 `Assert-*` 函数 + 退出码），避免测试框架本身成为版本风险；将来需要时再引 Pester 5。
-> M0 实测：node 9 条断言、PowerShell 73 条断言全绿。
+> M0 实测：node 9 个测试、PowerShell 73 条断言全绿。
 
 ### 5.2 验收标准 → 测试映射
 

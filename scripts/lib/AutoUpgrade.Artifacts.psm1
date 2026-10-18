@@ -131,6 +131,9 @@ function Write-ScanReport {
         $snapshotId = if ($profile.Contains('snapshot') -and $profile['snapshot']) { $profile['snapshot']['id'] } else { 'skipped (-NoSnapshot)' }
         $undeclared = @($profile['dependencies'] | Where-Object { $_['gate'] -eq 'unknown' }).Count
         $lines.Add("闸门：dump-default exit=$($profile.gate.dumpDefaultExit)，警告 $($profile.gate.warnings) 条；快照 ``$snapshotId``")
+        if ($profile.gate.Contains('note') -and $profile.gate['note']) {
+            $lines.Add("闸门说明：$($profile.gate['note'])")
+        }
         if ($undeclared -gt 0) {
             $lines.Add("未声明兼容范围：$undeclared 项（无 engines/peer 声明，不构成风险，仅记录）")
         }

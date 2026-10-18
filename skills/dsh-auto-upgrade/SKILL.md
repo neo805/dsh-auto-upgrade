@@ -26,7 +26,7 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 ## 1. 跑扫描
 
 ```powershell
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile web
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
 ```
 
 脚本输出一行 JSON（`ok / phase / targets / evidence / next`），并在

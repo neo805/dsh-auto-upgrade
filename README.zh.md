@@ -47,7 +47,7 @@ dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.0-rc.1.tgz
 ## 跑一次扫描
 
 ```powershell
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profile web
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
 ```
 
 输出一行 JSON，并落这些文件：
