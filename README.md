@@ -2,129 +2,131 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.2` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
+**Version:** `0.1.1-rc.2` (tested on DSH 0.2.1-rc.2) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
 
-Scan, judge and stage upgrades for **DeepSeek Harness** and its plugins, then switch
-with two renames and a rollback that does not need the network. A bundle loads it, a
-skill judges, scripts execute.
+A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
+the update in an isolated home, gates it, and then switches by two directory renames —
+with a rollback that needs no network and no reinstall.
 
-> **M0 (read-only scan) is accepted and shipped.** M1 adds candidate verification and a
-> reversible switch. Scanning never installs or switches anything; the switch only runs
-> when a human asks for it.
->
-> **First real upgrades on Web (2026-10-24):** `clearai-dsh` 0.5.5 → 0.5.6 and
-> `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time, each verify → switch →
-> commit with the host restarted and healthy in between. That run found and fixed the
-> two candidate-build defects listed in the changelog.
+> **Work in progress.** This is `0.1.x`: the read-only scan, the candidate pipeline and
+> the reversible switch work today; the parts that make it fully unattended (functional
+> probe matrix, dual-end orchestration, scheduled self-upgrade) are planned but **not
+> implemented yet**. The table below is the honest state, not the aspiration.
 
-## Why
+## What works today
 
-Upgrading DSH is not a button, it is a judgment call. A single 0.2.0 → 0.2.1 hop once
-rejected 10 of 23 bundles at the version gate, and the four hardest cases had nothing in
-common: a vanished export, a removed service, a false gate alarm inside an isolate
-realm, and a dangerous default that only showed up at runtime. None of that is
-expressible as if/else, and the decision table goes stale every release.
+| Area | State |
+|---|---|
+| Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
+| Candidate build in an isolated home (own `node_modules`), dump gate, isolated boot gate | ✅ |
+| Switch (two renames), rollback (reverse rename), commit; recovery-intent record before the first rename | ✅ |
+| Executor deployment: `scripts/` copied to `$DSH_HOME/auto-upgrade/scripts/` on mount | ✅ |
+| Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ planned (M2) |
+| Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
+| Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
+| Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
 
-So the split is deliberate:
+Tested end to end on Web with two real upgrades (`clearai-dsh` 0.5.5 → 0.5.6 and
+`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time), each followed by a host
+restart and a health check. The Desktop side is not covered yet.
 
-| Layer | What it does | Why there |
-|---|---|---|
-| **Bundle** | one `insert` row | it ships, enables and disables like any plugin, and can be removed completely |
-| **Skill** | judging: compatibility, safety, overlap, local forks, A/B | knowledge that must be rewritten every release |
-| **Scripts** | scan, snapshot, gate, promote, roll back | deterministic, offline, zero tokens |
+## Requirements
 
-## Invariants
+- Windows 10/11 with PowerShell 7.
+- A DSH install whose profile you want to maintain (developed and tested against
+  `0.2.1-rc.2`; `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
+- `pnpm` on `PATH` — the candidate build installs into an isolated profile.
+- Network (or a warm pnpm store) when the target version is not cached.
 
-- **Zero `@deepseek-ai/*` imports.** The registrar uses `ctx.skills.registerProvider`
-  and a literal rank of 600. There is no peer range for the version gate to reject.
-- **No UI, ever.** Everything is configured by asking the agent in a session.
-- **No git dependency.** Git is optional: without it, `git`-sourced plugins degrade to
-  `git-unavailable` and the scan still succeeds. Fork declarations are plain Markdown.
-- **No production change in a scan.** The only writes are under
-  `$DSH_HOME/auto-upgrade/` plus one entry file.
-- **Executors live outside the package.** On mount, the registrar copies `scripts/` to
-  `$DSH_HOME/auto-upgrade/scripts/` (version-stamped, best-effort), so the skills always
-  have a stable path and a self-upgrade cannot delete the thing doing the upgrading.
-
-## Install
+## Quick start
 
 ```powershell
-dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.1-rc.2.tgz
-```
+# 1) install the bundle into a profile, then restart the host once
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.2.tgz
 
-Then restart the host once so the bundle mounts. The two skills appear in the skill
-catalog as `dsh-auto-upgrade` (model + user) and `dsh-auto-upgrade-apply` (user only,
-`modelInvocable: false` — a model must never reach a production switch on its own).
-
-## Run a scan
-
-```powershell
+# 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
-```
 
-Outputs one JSON line, plus:
+# 3) stage the update in an isolated home and gate it (production untouched)
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 `
+  -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-- `$DSH_HOME/auto-upgrade/reports/<ts>-scan.{md,json}`
-- `$DSH_HOME/auto-upgrade/baseline/<profile>-<ts>.json`
-- `$DSH_HOME/auto-upgrade/snapshots/<profile>.<ts>-<hash>/`
-- `$DSH_HOME/AUTO-UPGRADE-START-HERE.md` — the four answers you need when a workflow
-  is interrupted: what phase, whether production was touched, one recovery command,
-  where the evidence is.
-
-Flags: `-Online` (opt-in npm dist-tag lookups; default off, the scan stays offline),
-`-NoSnapshot`, `-DshHome <path>`, `-OutputPath <file>`.
-
-## Stage, switch, roll back
-
-```powershell
-# 1) build a candidate in an isolated home and gate it (production untouched)
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 -Profile web `
-  -Plugin dsh-lit-search -Spec 0.1.4
-
-# 2) preview, then promote when the host is stopped
+# 4) stop the host, preview, switch, start the host again, prove it serves
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
 
-# 3) keep it, or go back
+# 5) keep it, or go back
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
-The switch is `rename(live → quarantine)` then `rename(candidate → live)`, preceded by
-a durable recovery-intent record. Failure compensates; nothing is deleted, so a
-half-finished promotion always leaves evidence under `quarantine/<txnId>/`.
+The switch does **not** stop the host for you: a running DSH keeps its files open, so
+stop it first (on this machine: stop `dsh web`, run
+`$DSH_HOME\DSH-Hidden-Launcher.vbs` afterwards). A failure inside the switch compensates
+back to the previous state; nothing is ever deleted.
+
+## How it is put together
+
+| Layer | What it does | Why there |
+|---|---|---|
+| **Bundle** | one `insert` row, a ~110-line skill registrar | ships, enables and disables like any plugin, and can be removed completely |
+| **Skill** | judging: compatibility, safety, overlap, local forks; a user-only apply gate | knowledge that has to be rewritten every release |
+| **Scripts** | scan, snapshot, gates, promote, roll back | deterministic, offline, zero tokens |
+
+The registrar imports **nothing** from `@deepseek-ai/*`; the skills registry is reached
+through `inject: ["skills"]` only. That is deliberate: a helper plugin must not be the
+thing the version gate rejects on upgrade day.
 
 ## What the gates actually check
 
-- `dsh --profile <p> --dump-default-config` — bundle layer only, so a broken user
-  layer cannot block it. Exit code plus `patch: entry … not found` warnings.
+- `dsh --profile <p> --dump-default-config` — the bundle layer only, so a broken user
+  patch layer cannot block it. Exit code plus `patch: entry … not found` warnings.
 - Every `engines.dsh` and every `@deepseek-ai/dsh-*` peer, resolved against the version
   the host actually ships. A peer that is not on disk is reported as *not resolvable*
   (client-side packages are bundled into the web client, so absence is not proof of
   removal) — it does not become a false failure.
-- A missing declaration is `unknown`, not a defect: it is recorded, not queued.
+- An isolated boot on `--port 0`: parse the printed URL, probe it, treat `401` as alive
+  (the Web surface authenticates by cookie), kill the whole process tree, time out.
+- A missing declaration is `unknown`, not a defect: recorded, never queued.
 
-## Tests
+## Safety and degradation
 
-```powershell
-node --test "test/*.test.mjs"     # registrar contract, bundle/package invariants
-pwsh -File test/ps/Run-All.ps1    # core, artifacts, gates, transaction, rehearsal
-```
+- A scan changes nothing outside `$DSH_HOME/auto-upgrade/` (plus one entry file).
+- The switch moves the live profile into `quarantine/<txn>/original` instead of deleting
+  it, and writes a durable recovery-intent record before the first rename; a crash in
+  between is replayable.
+- Candidate and live must be on the same volume, so the swap stays atomic.
+- The registrar deploys the executors outside the package, so a self-upgrade of the
+  bundle cannot delete the thing doing the upgrading.
+- No UI, ever: everything is configured by asking the agent in a session.
 
-Tests: 9 node tests (registrar contract, bundle/package invariants) and 136 PowerShell
-assertions (canonical JSON, semver, journal, lock, snapshots, gates, transactions, and
-an end-to-end verify → switch → restore rehearsal), both dependency-free.
+## Known limits
 
-## Layout
+- `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
+  automated yet (M2/M3).
+- Functional regression detection is composition-level today (gates + evidence); a
+  tool-level A/B probe matrix is not implemented.
+- Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
+- Not published to npm yet: install from the tarball.
 
-```
-lib/index.js            ~60-line skill registrar (no imports beyond node:)
-skills/                 judging runbook + human-only apply gate + references
-scripts/                scan, verify, switch, restore + core/gates/transaction modules
-forks/                  local-modification declarations (git-tracked, no tooling required)
-docs/                   requirements, development plan, collaboration norms
-```
+## Authorship & maintenance
 
-## License
+- **Authors by version range**
+  - `0.1.0` – present: **DeepSeek-V4.1-Flash-1017** (AI model, through DeepSeek Harness).
+- **Producer / repository owner**: KEI.NEO (@neo805) — the human publisher responsible
+  for this repository.
+- **Maintenance scope**: a personal hobby (vibe-coding) project, published for sharing.
+  **No maintenance or updates are promised in response to external demand.**
+- **Contribution policy**: this repository has **Issues disabled and does not accept Pull
+  Requests**. Forks are welcome under the MIT license.
+- **Disclaimer**: the software is provided "as is", without warranty of any kind (see
+  LICENSE). Evaluate it yourself before production use.
 
-MIT.
+## Thanks & license
+
+MIT. The candidate-transaction vocabulary (staged / quarantined / promoted / rolled
+back) follows [@linxin666/dsh-doctor](https://github.com/zhu1090093659/dsh-web)
+(BSD-3-Clause), re-implemented in PowerShell; the skill-registrar shape follows the
+official `@deepseek-ai/dsh-skill-badge` (MIT); `dsh-plugin-guide`, `dsh-plugin-check` and
+`awesome-dsh-plugin-feed` were used as references for the judging knowledge, the registry
+check and the update feed.

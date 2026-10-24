@@ -2,116 +2,121 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.2` · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
+**版本：** `0.1.1-rc.2`（已在 DSH 0.2.1-rc.2 上实测）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
 
-扫描、判定、验证候选，然后用两次 rename 切换、用不依赖网络的反向 rename 回滚。
-**bundle 装载，skill 承载，脚本执行。**
+一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
+隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
+也不需要重装。
 
-> **M0（只读扫描）已验收发版。** M1 加上了候选验证与可逆切换。扫描永远不安装、不切换；
-> 切换只在人明确要求时发生。
->
-> **首次真实升级（2026-10-24）：** `clearai-dsh` 0.5.5 → 0.5.6 与
-> `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个，各自走 verify → switch →
-> commit，中间重启宿主并确认健康。这轮暴露并修复了变更日志里列出的两个候选构建缺陷。
+> **开发中。** 当前是 `0.1.x`：只读扫描、候选流水线、可逆切换今天就能用；让它完全
+> 无人值守的那部分（功能探针矩阵、双端编排、定时自更新）是计划，**还没实现**。
+> 下表是诚实的现状，不是愿景。
 
-## 为什么需要它
+## 今天能做什么
 
-升级 DSH 不是点按钮，是判断。一次 0.2.0 → 0.2.1 就拒载了 23 个 bundle 中的 10 个，
-而最难的四个案例互不相干：导出消失、服务被移除、isolate realm 里的假警报、运行时才
-暴露的危险默认值。这些没有一条能写成 if-else，决策表的半衰期只有一个版本。
+| 能力 | 状态 |
+|---|---|
+| 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、dump 闸门、隔离启动闸门 | ✅ |
+| 切换（两次 rename）、回滚（反向 rename）、提交；第一次 rename 之前先落恢复意图 | ✅ |
+| 执行器部署：挂载时把 `scripts/` 复制到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
+| 功能探针矩阵（工具级 A/B 对照现役） | ⏳ 计划中（M2） |
+| 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
+| 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
+| 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
 
-所以分工是刻意的：
+已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
+`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个），每次升级后都重启宿主并做健康检查。
+Desktop 那一半目前不在覆盖范围内。
 
-| 层 | 干什么 | 为什么在这一层 |
-|---|---|---|
-| **bundle** | 一条 `insert` 行 | 像普通插件一样装、启、停、删干净 |
-| **skill** | 判定：兼容、安全、重叠、本地 fork、A/B | 每版都要重算的知识 |
-| **脚本** | 扫描、快照、闸门、提升、回滚 | 确定性、离线、零 token |
+## 前置条件
 
-## 不可动摇的约束
+- Windows 10/11 + PowerShell 7。
+- 一个你想维护的 DSH profile（开发与实测基于 `0.2.1-rc.2`；`engines.dsh` 为
+  `>=0.2.0-rc.1 <0.3.0-0`）。
+- `PATH` 上有 `pnpm`——候选构建会往隔离 profile 里装依赖。
+- 目标版本没进过本地 store 时需要网络。
 
-- **零 `@deepseek-ai/*` import。** 注册器只用 `ctx.skills.registerProvider`，rank 写字面量
-  600。**没有 peer 区间可被版本闸门拒绝**——这正是我们自己被闸门伤过的地方。
-- **永不提供 UI。** 所有配置都由你在会话里对模型说。
-- **不依赖 git。** git 是可选的：没装 git 时，`git` 来源的插件降级为 `git-unavailable`，
-  扫描整体仍然成功；本地修改声明是纯 Markdown 文件，读写不需要 git。
-- **扫描不改生产。** 只写 `$DSH_HOME/auto-upgrade/` 和一个入口文件。
-
-## 安装
+## 快速上手
 
 ```powershell
+# 1) 把 bundle 装进某个 profile，然后重启一次宿主
 dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.2.tgz
-```
 
-装完重启一次宿主，bundle 才会挂载。技能目录里会出现两个：
-`dsh-auto-upgrade`（模型可见 + 可手动调用）与 `dsh-auto-upgrade-apply`
-（仅人工，`modelInvocable: false`——模型绝不能自己摸到生产切换）。
-
-## 跑一次扫描
-
-```powershell
+# 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
-```
 
-输出一行 JSON，并落这些文件：
+# 3) 在隔离 home 里建候选并过闸门（生产不动）
+pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 `
+  -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-- `$DSH_HOME/auto-upgrade/reports/<ts>-scan.{md,json}`
-- `$DSH_HOME/auto-upgrade/baseline/<profile>-<ts>.json`
-- `$DSH_HOME/auto-upgrade/snapshots/<profile>.<ts>-<hash>/`
-- `$DSH_HOME/AUTO-UPGRADE-START-HERE.md`——中断时需要的四个答案：到哪一步了、
-  生产动没动、一条恢复命令、证据在哪。
-
-参数：`-Online`（可选地查 npm dist-tag，默认关闭，扫描保持离线）、`-NoSnapshot`、
-`-DshHome <path>`、`-OutputPath <file>`。
-
-## 建候选、切换、回滚
-
-```powershell
-# 1) 在隔离 home 里装候选并过闸门（生产不动）
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 -Profile web `
-  -Plugin dsh-lit-search -Spec 0.1.4
-
-# 2) 先预演，再在宿主停止后提升
+# 4) 停宿主 → 预演 → 切换 → 再起宿主，确认能正常服务
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
 
-# 3) 确认可用后提交，或回滚
+# 5) 确认可用后提交；或退回
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
-切换 = `rename(现役 → quarantine)` + `rename(候选 → 现役)`，两步之前先落一条恢复意图。
-失败会自动补偿；**全程不删除**，所以中断的提升一定在 `quarantine/<txnId>/` 下留证据。
+切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它（本机是停掉 `dsh web`，
+之后用 `$DSH_HOME\DSH-Hidden-Launcher.vbs` 起回来）。切换过程中任何一步失败都会补偿
+回原状态；全程不删除——被换下的目录移进 `quarantine/`。
+
+## 它怎么组成
+
+| 层 | 干什么 | 为什么在这一层 |
+|---|---|---|
+| **bundle** | 一条 `insert` 行 + 约 110 行的技能注册器 | 像普通插件一样装、启、停、删干净 |
+| **skill** | 判定：兼容、安全、重叠、本地 fork；另有一个仅人工的执行闸门 | 每版都要重写的知识 |
+| **脚本** | 扫描、快照、闸门、提升、回滚 | 确定性、离线、零 token |
+
+注册器**不 import 任何 `@deepseek-ai/*`**，只通过 `inject: ["skills"]` 拿注册表。这是
+刻意的：帮忙的工具不能成为升级当天被版本闸门拒载的那一个。
 
 ## 闸门到底看什么
 
-- `dsh --profile <p> --dump-default-config`：只跑 bundle 层，用户层坏了也挡不住它。
-  看退出码，以及 `patch: entry … not found` 警告数。
+- `dsh --profile <p> --dump-default-config`：只合成 bundle 层，用户 patch 层坏了也挡
+  不住它。看退出码，以及 `patch: entry … not found` 警告数。
 - 每一条 `engines.dsh` 与 `@deepseek-ai/dsh-*` peer，都拿宿主实际发货的版本来比对。
   **磁盘上找不到的 peer 记为「不可解析」而不是失败**——客户端包被编进 Web 客户端，
   不存在不等于被移除。
+- 在 `--port 0` 上做隔离启动：解析启动行里的 URL、探活、把 `401` 当存活（Web 面靠
+  cookie 鉴权）、杀掉整个进程树、超时即失败。
 - **没有声明 = `unknown`，不是缺陷**：记录在案，但不进待决队列。
 
-## 测试
+## 安全与降级
 
-```powershell
-node --test "test/*.test.mjs"     # 注册器契约、bundle/包不变量
-pwsh -File test/ps/Run-All.ps1    # 核心、工件、闸门、事务、端到端彩排
-```
+- 扫描不改动 `$DSH_HOME/auto-upgrade/` 之外的任何东西（外加一个入口文件）。
+- 切换把现役 profile 移进 `quarantine/<txn>/original` 而不是删掉，并在第一次 rename
+  之前落一条持久的恢复意图；中途崩溃可据此续跑或回退。
+- 候选与现役必须在同一卷上，切换才是原子的。
+- 注册器把执行器部署在包外，自更新时不会把「正在升级自己的那个东西」删掉。
+- **永不提供 UI**：所有配置都在会话里对模型说。
 
-共 9 个 node 测试与 136 条 PowerShell 断言；两套 harness 都零框架依赖。彩排用桩 `dsh`
-在一次性 home 上跑 verify → switch → restore。
+## 已知边界
 
-## 目录
+- `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
+- 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。
+- 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。
+- 尚未发布到 npm：从 tarball 安装。
 
-```
-lib/index.js            约 60 行技能注册器（除 node: 内置外无 import）
-skills/                 判定 runbook + 人工执行闸门 + references
-scripts/                扫描、verify/switch/restore + core/gates/transaction 模块
-forks/                  本地修改声明（入 git，但不依赖任何工具）
-docs/                   需求、开发计划、协作规范
-```
+## 作者与维护声明
 
-## 许可
+- **按版本区间的作者**
+  - `0.1.0` – 当前：**DeepSeek-V4.1-Flash-1017**（AI 模型，通过 DeepSeek Harness 编码）。
+- **出品人 / 仓库管理员**：KEI.NEO（@neo805）—— 人类出品人，对本仓库内容负责。
+- **维护范围**：这是出品人的个人业余（Vibe Coding）项目。公开仅为分享，
+  **不对项目本身承诺任何源于外部需求的维护与更新**。
+- **协作政策**：本仓库**不开启 Issues，不接受 Pull Requests**。欢迎在 MIT 许可下 fork
+  后自由演进。
+- **免责**：软件按“现状”提供，无任何明示或默示担保（详见 LICENSE）。生产环境使用前
+  请自行评估。
 
-MIT。
+## 致谢与许可
+
+MIT。候选事务的词汇（staged / quarantined / promoted / rolled back）沿用
+[@linxin666/dsh-doctor](https://github.com/zhu1090093659/dsh-web)（BSD-3-Clause），
+本项目用 PowerShell 重新实现；技能注册器的形态沿用官方
+`@deepseek-ai/dsh-skill-badge`（MIT）；`dsh-plugin-guide`、`dsh-plugin-check` 与
+`awesome-dsh-plugin-feed` 分别作为判定知识、注册表检查与更新源的参考。
