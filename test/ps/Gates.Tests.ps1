@@ -64,6 +64,24 @@ try {
     Assert-True (-not $hung.ok) 'boot: hang fails'
     Assert-Match $hung.error 'did not print' 'boot: timeout reported'
     Assert-True ($hung.durationMs -lt 20000) "boot: timeout respected ($($hung.durationMs) ms)"
+
+    # ------------------------------------------------------------ npm shim resolution
+    # On this machine `Get-Command dsh` resolves to dsh.ps1. Start-Process cannot launch a
+    # .ps1 ("not a valid Win32 application"), so the gate must prefer the sibling dsh.cmd.
+    $shimDir = Join-Path $tmp 'shim'
+    New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+    Set-Content -Path (Join-Path $shimDir 'dsh.ps1') -Value 'exit 9' -Encoding utf8
+    $stubPs1 = (Resolve-Path (Join-Path $PSScriptRoot '..\fixtures\fake-dsh.ps1')).Path
+    Set-Content -Path (Join-Path $shimDir 'dsh.cmd') -Value "@echo off`r`npwsh -NoProfile -File `"$stubPs1`" %*" -Encoding ascii
+    $savedPath = $env:PATH
+    $env:PATH = "$shimDir;$savedPath"
+    try {
+        $viaPath = Invoke-DumpGate -Profile demo -DshHome $tmp
+        Assert-True $viaPath.ok 'shim: gate falls back to dsh.cmd beside dsh.ps1'
+        Assert-Equal 0 $viaPath.exitCode 'shim: stub exit code'
+    } finally {
+        $env:PATH = $savedPath
+    }
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

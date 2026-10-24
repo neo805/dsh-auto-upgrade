@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.1` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
+**Version:** `0.1.1-rc.2` · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
 
 Scan, judge and stage upgrades for **DeepSeek Harness** and its plugins, then switch
 with two renames and a rollback that does not need the network. A bundle loads it, a
@@ -12,9 +12,10 @@ skill judges, scripts execute.
 > reversible switch. Scanning never installs or switches anything; the switch only runs
 > when a human asks for it.
 >
-> **Web real-machine testing is deferred** at the producer's request until a genuine
-> plugin upgrade is due. M1's end-to-end path is proven by an offline rehearsal against
-> a throwaway home with a stub `dsh` — same code, no production host.
+> **First real upgrades on Web (2026-10-24):** `clearai-dsh` 0.5.5 → 0.5.6 and
+> `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time, each verify → switch →
+> commit with the host restarted and healthy in between. That run found and fixed the
+> two candidate-build defects listed in the changelog.
 
 ## Why
 
@@ -41,11 +42,14 @@ So the split is deliberate:
   `git-unavailable` and the scan still succeeds. Fork declarations are plain Markdown.
 - **No production change in a scan.** The only writes are under
   `$DSH_HOME/auto-upgrade/` plus one entry file.
+- **Executors live outside the package.** On mount, the registrar copies `scripts/` to
+  `$DSH_HOME/auto-upgrade/scripts/` (version-stamped, best-effort), so the skills always
+  have a stable path and a self-upgrade cannot delete the thing doing the upgrading.
 
 ## Install
 
 ```powershell
-dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.1-rc.1.tgz
+dsh plugin --profile web add <path-to>/dsh-auto-upgrade-0.1.1-rc.2.tgz
 ```
 
 Then restart the host once so the bundle mounts. The two skills appear in the skill

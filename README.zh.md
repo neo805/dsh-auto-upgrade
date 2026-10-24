@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.1` · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
+**版本：** `0.1.1-rc.2` · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
 
 扫描、判定、验证候选，然后用两次 rename 切换、用不依赖网络的反向 rename 回滚。
 **bundle 装载，skill 承载，脚本执行。**
@@ -10,8 +10,9 @@
 > **M0（只读扫描）已验收发版。** M1 加上了候选验证与可逆切换。扫描永远不安装、不切换；
 > 切换只在人明确要求时发生。
 >
-> **Web 实机测试按出品人安排延后**，等真实插件升级需求出现再做。M1 的端到端路径由
-> 离线彩排证明：同一份代码，跑在一次性 home 与桩 `dsh` 上，不碰生产宿主。
+> **首次真实升级（2026-10-24）：** `clearai-dsh` 0.5.5 → 0.5.6 与
+> `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个，各自走 verify → switch →
+> commit，中间重启宿主并确认健康。这轮暴露并修复了变更日志里列出的两个候选构建缺陷。
 
 ## 为什么需要它
 
@@ -39,7 +40,7 @@
 ## 安装
 
 ```powershell
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.2.tgz
 ```
 
 装完重启一次宿主，bundle 才会挂载。技能目录里会出现两个：

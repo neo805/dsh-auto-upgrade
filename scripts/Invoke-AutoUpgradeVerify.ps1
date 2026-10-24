@@ -92,18 +92,46 @@ try {
             $src = Join-Path $liveProfile $name
             if (Test-Path -LiteralPath $src) { Copy-Item -LiteralPath $src -Destination (Join-Path $candidateProfile $name) -Force }
         }
-        $dshExe = if ($DshCommand) { $DshCommand } else { (Get-Command dsh -ErrorAction Stop).Source }
-        $previousHome = $env:DSH_HOME
+
+        # Install with pnpm directly instead of `dsh plugin add`: the plugin command
+        # enforces the host compatibility gate and refuses the *whole* install when any
+        # unrelated dependency is incompatible (e.g. billion-context-dsh on 0.2.1).
+        # A candidate must be allowed to exist so the gate can be evaluated afterwards.
+        # Invoke pnpm through its mjs entrypoint with node: the npm `pnpm.ps1` shim
+        # fails from inside a script run in some shells ("not a valid Win32 application").
+        $pnpmMjs = Join-Path $resolvedHome 'dsh-runtimes\dsh-primary-runtime\dependencies\pnpm\bin\pnpm.mjs'
+        if (-not (Test-Path -LiteralPath $pnpmMjs)) {
+            $pnpmCmd = Get-Command pnpm -ErrorAction SilentlyContinue
+            if ($null -eq $pnpmCmd) { throw 'candidate build needs pnpm (neither the runtime pnpm.mjs nor pnpm on PATH was found)' }
+            $pnpmMjs = $pnpmCmd.Source
+        }
+
+        $manifest = Join-Path $candidateProfile 'package.json'
+        $manifestObj = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
+        if (-not $manifestObj.Contains('dependencies') -or $null -eq $manifestObj['dependencies']) {
+            $manifestObj['dependencies'] = @{}
+        }
+        $manifestObj['dependencies'][$Plugin] = $Spec
+        Write-TextAtomic -Path $manifest -Text ((ConvertTo-Json -InputObject $manifestObj -Depth 20) + "`n")
+
+        Push-Location $candidateProfile
         try {
-            $env:DSH_HOME = $candidateHome
-            $installOutput = & $dshExe plugin --profile $Profile add "$Plugin@$Spec" 2>&1 | Out-String
+            if ($pnpmMjs -like '*.mjs') {
+                $installOutput = & node $pnpmMjs install --ignore-scripts --prefer-offline 2>&1 | Out-String
+            } else {
+                $installOutput = & $pnpmMjs install --ignore-scripts --prefer-offline 2>&1 | Out-String
+            }
             $installCode = $LASTEXITCODE
         } finally {
-            $env:DSH_HOME = $previousHome
+            Pop-Location
         }
         if ($installCode -ne 0) {
             Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ code = $installCode }
             throw "candidate install failed (exit $installCode): $(($installOutput -split "`n" | Select-Object -Last 3) -join ' ')"
+        }
+        $installedManifest = Join-Path $candidateProfile "node_modules\$Plugin\package.json"
+        if (-not (Test-Path -LiteralPath $installedManifest)) {
+            throw "candidate install finished but $Plugin is missing from node_modules"
         }
     }
 
@@ -176,8 +204,13 @@ $(if ($ok) { "pwsh -File `$DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitc
     Write-Output $json
     exit $(if ($ok) { 0 } else { 2 })
 } catch {
-    Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.error' -Ok $false -Detail @{ error = $_.Exception.Message }
-    Write-Output (ConvertTo-Json -Compress -InputObject ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) -Depth 4)
+    $message = $_.Exception.Message
+    if ($_.ScriptStackTrace) {
+        $frame = ($_.ScriptStackTrace -split "`n" | Where-Object { $_ -match 'line \d+' } | Select-Object -First 1)
+        if ($frame) { $message = "$message | $($frame.Trim())" }
+    }
+    Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.error' -Ok $false -Detail @{ error = $message }
+    Write-Output (ConvertTo-Json -Compress -InputObject ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $message }) -Depth 4)
     exit 1
 } finally {
     Exit-AutoUpgradeLock -Lock $lock

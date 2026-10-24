@@ -1,7 +1,9 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { readFile } from "node:fs/promises";
+import { mkdtemp, readFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as mod from "../lib/index.js";
 
@@ -75,4 +77,21 @@ test("no runtime dependencies", async () => {
   assert.ok(pkg.files.includes("lib/"));
   assert.ok(pkg.files.includes("skills/"));
   assert.ok(pkg.files.includes("scripts/"));
+});
+
+test("apply deploys the executor scripts outside the package", async () => {
+  const tmp = await mkdtemp(join(tmpdir(), "au-deploy-"));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = tmp;
+  try {
+    mod.apply({ skills: { registerProvider() {} } });
+    assert.ok(existsSync(join(tmp, "auto-upgrade", "scripts", "Invoke-AutoUpgradeScan.ps1")));
+    assert.ok(existsSync(join(tmp, "auto-upgrade", "scripts", "lib", "AutoUpgrade.Core.psm1")));
+    const stamp = (await readFile(join(tmp, "auto-upgrade", ".scripts-version"), "utf8")).trim();
+    const pkg = JSON.parse(await readFile(join(pkgRoot, "package.json"), "utf8"));
+    assert.equal(stamp, pkg.version);
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+  }
 });

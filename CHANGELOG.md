@@ -4,6 +4,39 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.2] - 2026-10-24
+
+First real-upgrade rehearsal on DSH Web: `clearai-dsh` 0.5.5 → 0.5.6, then
+`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time. Both completed
+verify → switch → commit, and the host booted healthy after each.
+
+### Fixed
+
+- **Candidate build no longer goes through `dsh plugin add`.** That command enforces the
+  host compatibility gate and refused the *whole* install because an unrelated dependency
+  (`billion-context-dsh`) is incompatible with 0.2.1 — so no candidate could ever be
+  built for this profile. Verify now rewrites the candidate manifest and runs
+  `pnpm install --ignore-scripts --prefer-offline` in the candidate profile, then lets
+  the gates judge the result.
+- **Gates resolve an executable shim.** `Get-Command dsh` returns `dsh.ps1` on this
+  machine; handing a `.ps1` to `Start-Process` fails with "not a valid Win32 application".
+  `Resolve-DshCommand` now prefers the sibling `dsh.cmd` / `dsh.exe`.
+- `pnpm` is invoked through the runtime `pnpm.mjs` with node (hardening; the earlier npm
+  `.ps1` shim turned out to be a red herring for the real failure above).
+- **Executor scripts are deployed on mount.** The skills point at
+  `$DSH_HOME/auto-upgrade/scripts/`, but nothing created that path — so on a fresh
+  install the runbook's first command did not exist. `apply()` now copies the bundled
+  `scripts/` there, version-stamped and best-effort, which also keeps the executors
+  outside the package so a self-upgrade cannot delete the thing doing the upgrading.
+
+### Verified
+
+- Two sequential upgrades on Web, each committed only after the restarted host answered
+  200 with the boot marker; `skills/list` still reports both auto-upgrade skills; the
+  `clearai` preset creates a session; the scan reports the new versions.
+- Self-upgrade of the bundle to `0.1.1-rc.2` on Web, after which the Web agent loaded the
+  skill and ran the **deployed** executor (journal seq 65–66, new scan report).
+
 ## [0.1.1-rc.1] - 2026-10-18
 
 Milestone M1: **candidate verification and a reversible switch**. No Web host was

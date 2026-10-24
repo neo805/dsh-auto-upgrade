@@ -44,7 +44,17 @@ function Resolve-DshCommand {
     if (-not [string]::IsNullOrWhiteSpace($DshCommand)) { return $DshCommand }
     $cmd = Get-Command dsh -ErrorAction SilentlyContinue
     if ($null -eq $cmd) { throw 'dsh command not found; pass -DshCommand explicitly' }
-    return $cmd.Source
+    $source = $cmd.Source
+    # Start-Process cannot launch a .ps1 shim ("not a valid Win32 application"); the npm
+    # install ships dsh.cmd / dsh.exe next to it, so prefer those.
+    if ($source -match '\.ps1$') {
+        foreach ($ext in @('.cmd', '.exe', '.bat')) {
+            $candidate = [System.IO.Path]::ChangeExtension($source, $ext)
+            if (Test-Path -LiteralPath $candidate) { return $candidate }
+        }
+        throw "dsh resolved to a PowerShell script with no executable shim: $source"
+    }
+    return $source
 }
 
 function Invoke-ProcessWithTimeout {
