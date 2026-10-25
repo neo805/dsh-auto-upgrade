@@ -5,10 +5,12 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 ## Deferred product work
 
-- **Tool-level A/B probe matrix (M2).** `0.1.x` verifies a candidate with shape checks,
-  `--dump-default-config`, an isolated boot and evidence finalisation. It does not yet compare
-  tool/slot/config behaviour against the live profile. Reports must say “dump+boot”, not
-  “A/B passed”.
+- **Tool-level A/B probe matrix (M1, outstanding; implementation paused).** Producer decision
+  (2026-10-25): tool-level A/B belongs to **M1**, as the requirements state; M2 is the body
+  single-end route, not A/B. `0.1.x` verifies a candidate with shape checks,
+  `--dump-default-config`, an isolated boot and evidence finalisation, but does not yet compare
+  tool/slot/config behaviour against the live profile. Implementation is intentionally paused
+  in rc.6. Until it lands, reports must say “dump+boot”, not “A/B passed”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and

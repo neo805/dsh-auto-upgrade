@@ -9,9 +9,9 @@ the update in an isolated home, gates it, and then switches by two directory ren
 with a rollback that needs no network and no reinstall.
 
 > **Work in progress.** This is `0.1.x`: the read-only scan, the candidate pipeline and
-> the reversible switch work today; the parts that make it fully unattended (functional
-> probe matrix, dual-end orchestration, scheduled self-upgrade) are planned but **not
-> implemented yet**. The table below is the honest state, not the aspiration.
+> the reversible switch work today; the remaining parts (M1's tool-level functional probe
+> matrix, dual-end orchestration, scheduled self-upgrade) are planned but **not implemented
+> yet**. The table below is the honest state, not the aspiration.
 
 ## What works today
 
@@ -23,7 +23,7 @@ with a rollback that needs no network and no reinstall.
 | Post-switch check: `-Postcheck` really boots the live host and rolls back on failure; runtime settings do not break later Commit | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ planned (M2) |
+| Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
 | Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
@@ -119,7 +119,8 @@ thing the version gate rejects on upgrade day.
 - `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
   automated yet (M2/M3).
 - Functional regression detection is composition-level today (gates + evidence); a
-  tool-level A/B probe matrix is not implemented.
+  tool-level A/B probe matrix is not implemented. This is outstanding **M1** scope, not M2;
+  implementation is intentionally paused.
 - Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
 - Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
   `SkipInstall` shortcut are never promotable without a verified exact target.
