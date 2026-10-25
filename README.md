@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.2` (tested on DSH 0.2.1-rc.2) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md)
+**Version:** `0.1.1-rc.4` (DSH baseline `0.2.1-rc.2`; Web install + RPC scan and Desktop install verified 2026-10-25; producer acceptance and Desktop restart acceptance pending) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -18,8 +18,9 @@ with a rollback that needs no network and no reinstall.
 | Area | State |
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), dump gate, isolated boot gate | ✅ |
-| Switch (two renames), rollback (reverse rename), commit; recovery-intent record before the first rename | ✅ |
+| Candidate build in an isolated home (own `node_modules`), shape check, dump gate, isolated boot gate, bounded install | ✅ |
+| Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
+| Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
 | Executor deployment: `scripts/` copied to `$DSH_HOME/auto-upgrade/scripts/` on mount | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ planned (M2) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
@@ -28,7 +29,9 @@ with a rollback that needs no network and no reinstall.
 
 Tested end to end on Web with two real upgrades (`clearai-dsh` 0.5.5 → 0.5.6 and
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time), each followed by a host
-restart and a health check. The Desktop side is not covered yet.
+restart and a health check. `0.1.1-rc.4` is covered by 311 PowerShell assertions and 12
+Node tests, including promotion/rollback crash windows and a bounded install fixture.
+The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -42,22 +45,22 @@ restart and a health check. The Desktop side is not covered yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.2.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.4.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
 # 3) stage the update in an isolated home and gate it (production untouched)
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 `
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
 # 4) stop the host, preview, switch, start the host again, prove it serves
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
 
 # 5) keep it, or go back
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
 The switch does **not** stop the host for you: a running DSH keeps its files open, so
@@ -87,14 +90,20 @@ thing the version gate rejects on upgrade day.
   removal) — it does not become a false failure.
 - An isolated boot on `--port 0`: parse the printed URL, probe it, treat `401` as alive
   (the Web surface authenticates by cookie), kill the whole process tree, time out.
-- A missing declaration is `unknown`, not a defect: recorded, never queued.
+- A missing declaration is `unknown` with kind `no-declaration`: recorded, held, never
+  queued. Malformed ranges, unresolved peers and an unknown host are also `unknown`, but
+  carry their own kind and enter the pending list instead of hiding behind "no risk".
+- `-NoBoot` is rehearsal-only: it produces `rehearsed` and can never be promoted. A real
+  candidate must carry both dump and boot evidence and a finalised report.
 
 ## Safety and degradation
 
 - A scan changes nothing outside `$DSH_HOME/auto-upgrade/` (plus one entry file).
 - The switch moves the live profile into `quarantine/<txn>/original` instead of deleting
-  it, and writes a durable recovery-intent record before the first rename; a crash in
-  between is replayable.
+  it, and writes a durable recovery-intent record before the first rename. Rollback writes
+  its own intent and stable `discarded` path, so a crash in either direction is replayable.
+- DryRun cannot be combined with `-Rollback` or `-Commit`; exactly one action is accepted,
+  and malformed combinations are rejected before the lock or any write.
 - Candidate and live must be on the same volume, so the swap stays atomic.
 - The registrar deploys the executors outside the package, so a self-upgrade of the
   bundle cannot delete the thing doing the upgrading.

@@ -112,6 +112,42 @@ function apply(ctx) { ctx.skills.registerProvider(() => provider); }
 
 **取用方式**：脚手架、测试布局、版本与 CHANGELOG 纪律直接沿用。
 
+### 1.7 `dsh-undo-savepoint` 0.5.0（MIT，补充调研 2026-10-25）
+
+调研方法：`npm view` + `npm pack` 到系统临时目录，逐文件只读阅读；未安装、未挂载、
+未运行其测试。版本 `0.5.0`，MIT（Copyright (c) 2026 lire1131），无运行时依赖。
+它的定位是「配置/插件代码被改坏后的文件级撤销与崩溃急救」，与我们的
+「新版本要不要装、装得对不对」不是同一层：它的恢复实现是逐文件
+`write tmp → rename`（`lib/core.mjs:203-299`），没有本项目的目录级事务与恢复意图；
+我们的 profile 两次 rename 仍是更强的机械件，不能替换。
+
+**已核实的可借鉴机制（只取判据，不取实现）**：
+
+| 机制 | 出处 | 对我们的用法 |
+|---|---|---|
+| 启动硬失败静态预检：manifest BOM/JSON/shape、bundles 可解析、`dsh.bundle.patch` 存在、`link:` 悬空、重复 loader id、上次启动未完成；每项标 `fixable`，修前快照、修后复检 | `lib/health.mjs:1076-1248`、`:1254+` | 作为 G1 在 `--dump-config` 前的**离线快检**候选；只取检查项形状，不照搬「解析不到即硬失败」 |
+| bundle 解析口径：安装目录优先、profile 次之；`dsh.bundle.patch` 同时接受字符串和数组；宿主托管的官方 `@deepseek-ai/dsh-*` 不可解析不算异常（分可解析 / 宿主托管 / 真缺失三档） | `lib/health.mjs:694-737`、`:667-670` | 补扫描器的 bundle 可解析性判定；与本项目现有 `--dump-default-config` 证据并用 |
+| FR-5.1「全停插件」的落盘姿势：bundles、profile patch、home patch 三面同改；三份备份；不可解析条目先中和；`homeFingerprint` 防跨机；桌面 profile 在写盘前拒绝 | `lib/health.mjs:738-874` | 作为 M2 本体升级「全停 → 渐进启用」的实现参考，不引入其救援产品 |
+| 五类秘钥形态正则，含排除 redact 占位符的负向前瞻 | `lib/health.mjs:1439-1462` | 用于 FR-7.6 的报告/快照落盘自检，不引入 vault |
+| 崩溃三类签名（会话损坏 / bundle 检查 / patch 树） | `lib/health.mjs:59-64` | 追加到 `references/failure-families.md` 的失败族候选 |
+| 注册器逐服务 try/catch + logger 降级，单服务签名变化不炸整棵插件树 | `lib/index.js:215-222` | 审议我们的 `apply()` 是否加同类降级；不能让技能注册失败拖垮宿主 |
+
+**必须先重验、不得整段照搬**：它的预检依据是 0.1.5-rc.2 / desktop 0.2.0-rc.2。
+本机 DSH 0.2.1-rc.2 的 `@deepseek-ai/dsh-app-boot` 会把 bundle 解析/兼容错误收进
+`skippedBundles`（`dsh-app-boot/lib/index.js:1020-1040`），所以「解析不到即硬失败」
+不成立；其它检查项也必须在 0.2.1-rc.2 上逐条实测后再进入 G1。
+
+**不取**：blob 内容寻址库与孤儿 GC（我们只有 7 个小清单文件，收益低于复杂度）、
+脱敏 + 本机 vault + 三道守卫（快照白名单本就不含 `.env`）、逐文件写回恢复（与本项目
+rename 事务冲突）、watcher 自动快照、消息级撤销、局外 WebUI/GUI/快捷方式、会话 zstd
+修复、对 DSH 本体产物打容错补丁、ZIP 导入导出、`engines.dsh` OR 链 + 版本豁免。
+这些分别与「不碰 service 层」「不做 UI」「生产零改动」「哈希比对已安装文件」冲突，
+或收益不足。
+
+**排期建议**：在 M2 前安排一个轮次消化 A/B/C 三项与两个小项；它们补 G1 静态门和
+FR-5.1 的实现细节，不新增对外产品面。若 G1 实测证明 0.2.1 已吸收相应硬失败，
+则只保留检查清单作为报告字段，不增加新的阻断。
+
 ---
 
 ## 2. 形态修正：随包 skill 怎么装（有证据的结论）
@@ -383,6 +419,36 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 136 条 PS 断言 + 9 个 node 测试，含离线端到端彩排）。**Web 实机验证按出品人安排延后**，
 等真实插件升级需求出现再做，届时补 M1 的 Web 段。
 
+**进度（2026-10-24）**：`0.1.1-rc.3` 完成一轮 P0/P1 硬化，不扩产品范围。修复了
+事务锁覆盖、`promoting/failed` 中断恢复、激活后写盘失败的状态一致性、SemVer
+fail-open、Scan/Boot 闸门证据、portable 宿主解析、入口文件状态与生成命令。测试为
+**220 条 PowerShell 断言（7 个文件）+ 10 个 Node 测试**；SemVer 与 DSH 宿主语义做了
+256 组差分对照。Web profile 已安装 rc.3，并通过一次自主 RPC 会话完成只读扫描；
+Desktop 实机安装与出品人验收仍未执行。另补充 §1.7 的 `dsh-undo-savepoint` 调研，
+结论是有限借鉴、不改变现有事务骨架。
+
+**进度（2026-10-25）**：`0.1.1-rc.4` 完成质量收束，不新增产品面。
+
+- 事务：回滚 `rolling-back` 意图 + 稳定 discarded 证据；promote/rollback 两侧崩溃窗口
+  可由现场收敛；`rolled-back` 只描述真实恢复；Commit 校验 activated 形态且重试幂等。
+- CLI：Switch 只接受一个动作，`-DryRun` 与 Rollback/Commit 互斥；DryRun 与真实提升
+  共用 planner；所有 mutation 持锁；锁忙 exit 3。Restore dry-run 也持锁，旧终态 noop
+  不覆盖新入口。
+- Verify：安装有硬超时并杀进程树；候选校验 manifest/依赖；`-NoBoot` 仅产 `rehearsed`；
+  报告+入口写完才 finalize `verified`；取消或异常都收敛事务状态。
+- Scan：unknown 拆为 no-declaration / host-unknown / peer-unresolved / invalid-range；
+  只有无声明 hold；门禁证据走安全字段投影；`gatesOk` 与流程完成分离。
+- 测试与工件：共享 PowerShell harness；注册器 Node 测试全部临时 home；快照 >1 MiB
+  记哈希不存正文；报告文件名带毫秒。当前 **311 条 PowerShell 断言（7 文件）+ 12 个
+  Node 测试**。
+- 已知残留迁入 `ROADMAP.md`：工具级 A/B、HostDescriptor 统一、本地依赖闭包、在线并发
+  与 journal/log 性能重写。
+- 实机：Web profile 安装 rc.4，22 个文件哈希零差异；RPC 新会话确认两个 skill 的可见性
+  标志，只读扫描报告 `20261025-172407-675-scan.md`，1026 ms、gatesOk=true、pending=6，
+  journal seq 75–76。未执行 Verify/Switch/Restore 真实事务。
+- Desktop profile 经 `plugin_manager` 安装（application=applied），22 个文件哈希零差异，
+  当前技能目录已出现 `dsh-auto-upgrade`；Desktop 重启与出品人出口验收仍待完成。
+
 ---
 
 ## 7. M0 任务清单（可直接开工）
@@ -449,7 +515,7 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
 | boot 标记 | `__DSH_BOOT__` 在 `dsh-client-modules/lib/client.js` |
 | skill rank | `bundledSkillDir` 按 rank 600（`dsh-skill-filesystem` README） |
 | provider 契约 | `{ name, list(), get(candidate) }`（官方 badge 实现） |
-| PowerShell | 7.6.6 Core；Pester 3.4.0 可用（版本旧） |
+| PowerShell | 7.6.7 Core；Pester 3.4.0 可用（版本旧） |
 | Node | v24.18.1 |
 | doctor 许可 | BSD-3-Clause |
 | guide / feed / plugin-check 许可 | Apache-2.0 / MIT / MIT |

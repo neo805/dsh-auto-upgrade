@@ -26,7 +26,7 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 ## 1. 跑扫描
 
 ```powershell
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 ```
 
 脚本输出一行 JSON（`ok / phase / targets / evidence / next`），并在
@@ -43,14 +43,16 @@ pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles w
 3. **G2 安全** —— 来源、安装期脚本、能力扩张、危险默认值。
 4. **G3 功能** —— 判断 / 重叠 / 消失 / 冲突四件事，各有独立证据。
 5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
-6. **G5 候选 A/B** —— 同一探针矩阵对现役与候选各跑一遍，比**偏离**，不比绝对对错。
+6. **G5 候选验证** —— 当前 `0.1.x` 实装的是候选形状检查 + dump 闸门 + 隔离 boot 闸门；
+   工具级 A/B 探针矩阵仍属 M2。报告不得把现有闸门写成“已通过工具级 A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 
 ## 3. 硬约束
 
 - **没有探针证据，不许自动停用任何插件。** 自动禁用是这套系统最危险的权力。
-- **任何生产变更之前，必须存在一个通过 A/B 的候选目录；切换只允许由 rename 构成。**
+- **任何生产变更之前，必须存在一个 `verified`、`readyToPromote=true` 的候选目录；
+  切换只允许由 rename 构成。** `-NoBoot` 的 `rehearsed` 结果不具备提升资格。
 - 任何一项不确定 → 按最保守处置（不动），把「缺什么信息、谁能补」写进报告。
 - 覆盖与淘汰只产出建议，不执行卸载、不删插件数据。
 

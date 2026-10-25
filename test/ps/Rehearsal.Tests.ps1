@@ -2,25 +2,7 @@
 # Run: pwsh -File test/ps/Rehearsal.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
-$script:Failures = [System.Collections.Generic.List[string]]::new()
-$script:Assertions = 0
-
-function Assert-Equal { param($Expected, $Actual, [string]$Name)
-    $script:Assertions++
-    $e = if ($null -eq $Expected) { '<null>' } else { [string]$Expected }
-    $a = if ($null -eq $Actual) { '<null>' } else { [string]$Actual }
-    if ($e -cne $a) { $script:Failures.Add("$Name`n  expected: $e`n  actual  : $a") } }
-function Assert-True { param([bool]$Condition, [string]$Name)
-    $script:Assertions++
-    if (-not $Condition) { $script:Failures.Add($Name) } }
-function Assert-File { param([string]$Path, [string]$Content, [string]$Name)
-    $script:Assertions++
-    if (-not (Test-Path -LiteralPath $Path)) { $script:Failures.Add("$Name (missing $Path)"); return }
-    $actual = (Get-Content -LiteralPath $Path -Raw).TrimEnd("`r", "`n")
-    if ($actual -cne $Content) { $script:Failures.Add("$Name (got '$actual')") } }
-function Invoke-Script { param([string[]]$Arguments)
-    $output = & pwsh -NoProfile -File @Arguments 2>&1 | Out-String
-    return [pscustomobject]@{ code = $LASTEXITCODE; text = $output; json = ($output.Trim() -split "`n" | Select-Object -Last 1) } }
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
@@ -37,10 +19,12 @@ Set-Content -Path (Join-Path $profileDir 'package.json') -Value '{"name":"demo",
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value "- insert: []" -Encoding utf8
 Set-Content -Path (Join-Path $candidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
 Set-Content -Path (Join-Path $candidate 'cordis.patch.yml') -Value "- insert: []" -Encoding utf8
+New-Item -ItemType Directory -Force -Path (Join-Path $candidate 'node_modules\demo-plugin') | Out-Null
+Set-Content -Path (Join-Path $candidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
 
 try {
     # ------------------------------------------------------------ verify
-    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-SkipInstall', '-CandidatePath', $candidate, '-NoBoot', '-DshCommand', $stub)
+    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-SkipInstall', '-CandidatePath', $candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
     Assert-Equal 0 $v.code 'verify: exit 0'
     Assert-True $vj.ok 'verify: ok'

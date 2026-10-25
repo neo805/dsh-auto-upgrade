@@ -28,17 +28,14 @@ test("every skill directory ships a SKILL.md with matching frontmatter name", as
   }
 });
 
-test("read-only M0 scope: scripts never call install commands", async () => {
+test("mutation boundary: only verify installs, and only into the candidate", async () => {
   const dir = `${pkgRoot}/scripts`;
-  const entries = await readdir(dir);
-  const ps1 = entries.filter((e) => e.endsWith(".ps1"));
-  assert.ok(ps1.length >= 1, "expected at least one scan script");
-  for (const file of ps1) {
+  for (const file of ["Invoke-AutoUpgradeScan.ps1", "Invoke-AutoUpgradeSwitch.ps1", "Restore-AutoUpgrade.ps1"]) {
     const text = await readFile(`${dir}/${file}`, "utf8");
-    assert.equal(
-      /\b(pnpm|npm)\s+(i|install|add)\b/.test(text),
-      false,
-      `${file} must not install anything in the read-only milestone`,
-    );
+    assert.doesNotMatch(text, /--ignore-scripts/, `${file} must not run a package install`);
+    assert.doesNotMatch(text, /\b(?:pnpm|npm)\s+(?:install|add|i)\b/i, `${file} must not run a package install`);
   }
+  const verify = await readFile(`${dir}/Invoke-AutoUpgradeVerify.ps1`, "utf8");
+  assert.match(verify, /\$candidateProfile/, "verify must keep the install rooted at the candidate profile");
+  assert.match(verify, /'install',\s*'--ignore-scripts',\s*'--prefer-offline'/, "verify owns the candidate install");
 });

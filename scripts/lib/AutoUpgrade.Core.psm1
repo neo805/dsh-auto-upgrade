@@ -160,57 +160,221 @@ function Compare-SemVer {
     return 0
 }
 
+function Get-SemVerPartial {
+    <#
+    .SYNOPSIS  Parse a full or partial npm-style version; wildcards become $null components.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Version)
+
+    $pattern = '^[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?$'
+    if ($Version -notmatch $pattern) { throw "semver: unparsable version or partial '$Version'" }
+
+    $raw = @($Matches[1], $Matches[2], $Matches[3])
+    $pre = $Matches[4]
+    $values = @($null, $null, $null)
+    $wildcardSeen = $false
+    $explicit = 0
+    for ($i = 0; $i -lt 3; $i++) {
+        $part = $raw[$i]
+        if ([string]::IsNullOrEmpty($part) -or $part -in @('x', 'X', '*')) {
+            $wildcardSeen = $true
+            continue
+        }
+        if ($wildcardSeen) { throw "semver: numeric component after wildcard in '$Version'" }
+        if ($part -match '^0\d+') { throw "semver: leading zero in '$Version'" }
+        $values[$i] = [int]$part
+        $explicit++
+    }
+    if ($pre -and ($wildcardSeen -or $explicit -ne 3)) { throw "semver: prerelease requires a full version in '$Version'" }
+
+    return [pscustomobject]@{
+        Major    = $values[0]
+        Minor    = $values[1]
+        Patch    = $values[2]
+        Pre      = if ($pre) { $pre } else { $null }
+        Explicit = $explicit
+    }
+}
+
+function Format-SemVerBound {
+    param($Partial, [switch]$FillZeros)
+    if ($null -eq $Partial.Major) { throw 'semver: a range bound needs a numeric major' }
+    $major = $Partial.Major
+    $minor = if ($null -ne $Partial.Minor) { $Partial.Minor } elseif ($FillZeros) { 0 } else { $null }
+    $patch = if ($null -ne $Partial.Patch) { $Partial.Patch } elseif ($FillZeros) { 0 } else { $null }
+    if ($null -eq $minor -or $null -eq $patch) { throw 'semver: incomplete range bound' }
+    $text = "$major.$minor.$patch"
+    if ($Partial.Pre) { $text += "-$($Partial.Pre)" }
+    return $text
+}
+
+function New-SemVerComparator {
+    param([string]$Op, [string]$Target)
+    return [pscustomobject]@{ op = $Op; target = $Target }
+}
+
+function Test-SemVerComparator {
+    param([string]$Version, $Comparator)
+    $c = Compare-SemVer -Left $Version -Right $Comparator.target
+    $result = switch ($Comparator.op) {
+        '>=' { $c -ge 0 }
+        '<=' { $c -le 0 }
+        '>' { $c -gt 0 }
+        '<' { $c -lt 0 }
+        '=' { $c -eq 0 }
+        default { throw "semver: unknown comparator '$($Comparator.op)'" }
+    }
+    return $result
+}
+
+function Get-XRangeComparators {
+    param($Partial)
+    if ($null -eq $Partial.Major) { return @() }
+    if ($null -eq $Partial.Minor) {
+        return @(
+            (New-SemVerComparator '>=' "$($Partial.Major).0.0-0")
+            (New-SemVerComparator '<' "$($Partial.Major + 1).0.0-0")
+        )
+    }
+    if ($null -eq $Partial.Patch) {
+        return @(
+            (New-SemVerComparator '>=' "$($Partial.Major).$($Partial.Minor).0-0")
+            (New-SemVerComparator '<' "$($Partial.Major).$($Partial.Minor + 1).0-0")
+        )
+    }
+    return @((New-SemVerComparator '=' (Format-SemVerBound $Partial -FillZeros)))
+}
+
+function Get-TildeComparators {
+    param($Partial)
+    if ($null -eq $Partial.Major) { return @() }
+    $lower = Format-SemVerBound $Partial -FillZeros
+    if (-not $Partial.Pre -and $Partial.Explicit -lt 3) { $lower += '-0' }
+    if ($null -eq $Partial.Minor) {
+        $upper = "$($Partial.Major + 1).0.0-0"
+    } else {
+        $upper = "$($Partial.Major).$($Partial.Minor + 1).0-0"
+    }
+    return @((New-SemVerComparator '>=' $lower), (New-SemVerComparator '<' $upper))
+}
+
+function Get-CaretComparators {
+    param($Partial)
+    if ($null -eq $Partial.Major) { return @() }
+    $lower = Format-SemVerBound $Partial -FillZeros
+    if (-not $Partial.Pre -and $Partial.Explicit -lt 3) { $lower += '-0' }
+    if ($Partial.Major -gt 0) {
+        $upper = "$($Partial.Major + 1).0.0-0"
+    } elseif ($null -eq $Partial.Minor -or $Partial.Minor -gt 0) {
+        if ($null -eq $Partial.Minor) { $upper = '1.0.0-0' } else { $upper = "0.$($Partial.Minor + 1).0-0" }
+    } elseif ($null -eq $Partial.Patch -or $Partial.Patch -ge 0) {
+        if ($null -eq $Partial.Patch) { $upper = '0.1.0-0' } else { $upper = "0.0.$($Partial.Patch + 1)-0" }
+    } else {
+        throw 'semver: cannot derive caret upper bound'
+    }
+    return @((New-SemVerComparator '>=' $lower), (New-SemVerComparator '<' $upper))
+}
+
+function Get-SemVerRangeAlternatives {
+    <#
+    .SYNOPSIS  Parse every alternative up front. Any unsupported or invalid token throws, so callers fail closed.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Range)
+
+    if ([string]::IsNullOrWhiteSpace($Range)) { throw 'semver: empty range' }
+    $alternatives = [System.Collections.Generic.List[object]]::new()
+
+    foreach ($alternativeRaw in ($Range -split '\|\|')) {
+        $alternative = $alternativeRaw.Trim()
+        if ($alternative -eq '') { throw 'semver: empty alternative' }
+
+        $comparators = [System.Collections.Generic.List[object]]::new()
+
+        $hyphen = [regex]::Match($alternative, '^(?<low>[^\s]+)\s+-\s+(?<high>[^\s]+)$')
+        if ($hyphen.Success) {
+            $low = Get-SemVerPartial -Version $hyphen.Groups['low'].Value
+            $high = Get-SemVerPartial -Version $hyphen.Groups['high'].Value
+            if ($null -eq $low.Major) { throw 'semver: hyphen lower bound needs a numeric major' }
+            $lowText = Format-SemVerBound $low -FillZeros
+            if (-not $low.Pre -and $low.Explicit -lt 3) { $lowText += '-0' }
+            $comparators.Add((New-SemVerComparator '>=' $lowText))
+            if ($null -eq $high.Major) {
+                # no upper bound
+            } elseif ($null -eq $high.Minor) {
+                $comparators.Add((New-SemVerComparator '<' "$($high.Major + 1).0.0-0"))
+            } elseif ($null -eq $high.Patch) {
+                $comparators.Add((New-SemVerComparator '<' "$($high.Major).$($high.Minor + 1).0-0"))
+            } else {
+                $comparators.Add((New-SemVerComparator '<=' (Format-SemVerBound $high -FillZeros)))
+            }
+            $alternatives.Add([pscustomobject]@{ comparators = $comparators.ToArray() })
+            continue
+        }
+
+        $normalized = [regex]::Replace($alternative, '(>=|<=|>|<|=|\^|~)\s+', '$1')
+        $rawTokens = @($normalized -split '\s+' | Where-Object { $_ -ne '' })
+        $tokens = [System.Collections.Generic.List[string]]::new()
+        for ($i = 0; $i -lt $rawTokens.Count; $i++) {
+            if ($rawTokens[$i] -in @('>=', '<=', '>', '<', '=', '^', '~')) {
+                if ($i + 1 -ge $rawTokens.Count) { throw "semver: operator without operand in '$alternative'" }
+                $tokens.Add($rawTokens[$i] + $rawTokens[$i + 1])
+                $i++
+            } else {
+                $tokens.Add($rawTokens[$i])
+            }
+        }
+
+        foreach ($token in $tokens) {
+            if ($token -in @('*', 'x', 'X')) { continue }
+
+            if ($token -match '^\^(.+)$') {
+                foreach ($c in (Get-CaretComparators (Get-SemVerPartial -Version $Matches[1]))) { $comparators.Add($c) }
+                continue
+            }
+            if ($token -match '^~(.+)$') {
+                foreach ($c in (Get-TildeComparators (Get-SemVerPartial -Version $Matches[1]))) { $comparators.Add($c) }
+                continue
+            }
+            if ($token -match '^(>=|<=|>|<|=)(.+)$') {
+                $op = $Matches[1]
+                $partial = Get-SemVerPartial -Version $Matches[2]
+                if ($null -eq $partial.Major -or $null -eq $partial.Minor -or $null -eq $partial.Patch) {
+                    if ($op -eq '=') {
+                        foreach ($c in (Get-XRangeComparators $partial)) { $comparators.Add($c) }
+                        continue
+                    }
+                    throw "semver: partial version with '$op' is not supported"
+                }
+                $comparators.Add((New-SemVerComparator $op (Format-SemVerBound $partial -FillZeros)))
+                continue
+            }
+
+            $partial = Get-SemVerPartial -Version $token
+            foreach ($c in (Get-XRangeComparators $partial)) { $comparators.Add($c) }
+        }
+        $alternatives.Add([pscustomobject]@{ comparators = $comparators.ToArray() })
+    }
+    return $alternatives.ToArray()
+}
+
 function Test-SemVerRange {
     <#
-    .SYNOPSIS  Comparator-set membership: '>=a <b', '^x.y.z', 'x.y.z', '*', and '||' alternatives.
+    .SYNOPSIS  npm-style range membership with prereleases participating, matching DSH app-boot.
+    .DESCRIPTION  Supports ||, comparator sets, exact/partial/x-ranges, ~, ^, and hyphen ranges.
+                  Unsupported syntax throws; compatibility callers must turn that into `unknown`, never `ok`.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$Version,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Range
     )
-    $range = $Range.Trim()
-    if ($range -eq '' -or $range -eq '*') { return $true }
-
-    foreach ($alternative in ($range -split '\|\|')) {
+    if ($null -eq (ConvertTo-SemVer -Version $Version)) { throw "semver: unparsable version '$Version'" }
+    foreach ($alternative in (Get-SemVerRangeAlternatives -Range $Range)) {
         $ok = $true
-        foreach ($token in ($alternative.Trim() -split '\s+')) {
-            if ([string]::IsNullOrWhiteSpace($token)) { continue }
-            if ($token -eq '*') { continue }
-
-            if ($token -match '^\^(.+)$') {
-                $base = $Matches[1]
-                $parsed = ConvertTo-SemVer -Version $base
-                if ($null -eq $parsed) { $ok = $false; break }
-                # caret: ^1.2.3 -> <2.0.0-0;  ^0.2.3 -> <0.3.0-0;  ^0.0.3 -> <0.0.4-0
-                if ($parsed.Major -gt 0) {
-                    $upper = '{0}.0.0-0' -f ($parsed.Major + 1)
-                } elseif ($parsed.Minor -gt 0) {
-                    $upper = '0.{0}.0-0' -f ($parsed.Minor + 1)
-                } else {
-                    $upper = '0.0.{0}-0' -f ($parsed.Patch + 1)
-                }
-                if ((Compare-SemVer -Left $Version -Right $base) -lt 0) { $ok = $false; break }
-                if ((Compare-SemVer -Left $Version -Right $upper) -ge 0) { $ok = $false; break }
-                continue
+        foreach ($comparator in $alternative.comparators) {
+            if (-not (Test-SemVerComparator -Version $Version -Comparator $comparator)) {
+                $ok = $false
+                break
             }
-
-            if ($token -match '^(>=|<=|>|<|=)(.+)$') {
-                $op = $Matches[1]
-                $target = $Matches[2]
-                $c = Compare-SemVer -Left $Version -Right $target
-                $pass = switch ($op) {
-                    '>=' { $c -ge 0 }
-                    '<=' { $c -le 0 }
-                    '>'  { $c -gt 0 }
-                    '<'  { $c -lt 0 }
-                    '='  { $c -eq 0 }
-                }
-                if (-not $pass) { $ok = $false; break }
-                continue
-            }
-
-            $c = Compare-SemVer -Left $Version -Right $token
-            if ($c -ne 0) { $ok = $false; break }
         }
         if ($ok) { return $true }
     }
@@ -389,24 +553,82 @@ function Get-JsonFile {
     return (Get-Content -LiteralPath $Path -Raw | ConvertFrom-Json -AsHashtable)
 }
 
+function Get-DshInstallation {
+    <#
+    .SYNOPSIS  Resolve the host package used for both version and peer checks.
+    .DESCRIPTION  A portable runtime under the scanned DSH_HOME wins over ambient global npm.
+                  The returned nodeModulesRoot/packageRoot are reused by peer resolution so
+                  version and peers cannot silently come from different installations.
+    #>
+    param(
+        [string]$DshHome,
+        [string]$GlobalNpmRoot
+    )
+
+    $candidates = [System.Collections.Generic.List[object]]::new()
+    $add = {
+        param([string]$Path, [string]$Source)
+        if ([string]::IsNullOrWhiteSpace($Path)) { return }
+        $full = [System.IO.Path]::GetFullPath($Path)
+        if (-not ($candidates | Where-Object { [string]::Equals($_.path, $full, [System.StringComparison]::OrdinalIgnoreCase) })) {
+            $candidates.Add([pscustomobject]@{ path = $full; source = $Source })
+        }
+    }
+
+    if ($DshHome) {
+        & $add ([System.IO.Path]::Combine($DshHome, 'dsh-runtimes', 'dsh-primary-runtime', 'dependencies', 'node', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')) 'portable-runtime'
+    }
+    if ($GlobalNpmRoot) {
+        & $add ([System.IO.Path]::Combine($GlobalNpmRoot, '@deepseek-ai', 'dsh', 'package.json')) 'global-npm'
+    }
+    if ($env:APPDATA) {
+        & $add ([System.IO.Path]::Combine($env:APPDATA, 'npm', 'node_modules', '@deepseek-ai', 'dsh', 'package.json')) 'global-npm'
+    }
+    if (-not $IsWindows) {
+        $prefixes = @('/usr/local/lib/node_modules', '/usr/lib/node_modules')
+        if ($HOME) { $prefixes += [System.IO.Path]::Combine($HOME, '.npm-global', 'lib', 'node_modules') }
+        foreach ($prefix in $prefixes) {
+            & $add ([System.IO.Path]::Combine($prefix, '@deepseek-ai', 'dsh', 'package.json')) 'global-npm'
+        }
+    }
+
+    # Follow the dsh command shim upward as a last resort. This covers custom npm prefixes
+    # without assuming a Windows-only APPDATA layout.
+    $command = Get-Command dsh -ErrorAction SilentlyContinue
+    if ($null -ne $command -and $command.Source) {
+        $cursor = Split-Path -Parent $command.Source
+        for ($i = 0; $i -lt 6 -and $cursor; $i++) {
+            & $add ([System.IO.Path]::Combine($cursor, 'node_modules', '@deepseek-ai', 'dsh', 'package.json')) 'command-prefix'
+            $cursor = Split-Path -Parent $cursor
+        }
+    }
+
+    foreach ($candidate in $candidates) {
+        if (-not (Test-Path -LiteralPath $candidate.path)) { continue }
+        $pkg = Get-JsonFile -Path $candidate.path
+        if ($null -eq $pkg -or -not $pkg.Contains('version')) { continue }
+        if ($null -eq (ConvertTo-SemVer -Version ([string]$pkg['version']))) { continue }
+        $packageRoot = Split-Path -Parent $candidate.path
+        $scopeRoot = Split-Path -Parent $packageRoot
+        $nodeModulesRoot = Split-Path -Parent $scopeRoot
+        return [pscustomobject]@{
+            version        = [string]$pkg['version']
+            source         = $candidate.source
+            path           = $candidate.path
+            packageRoot    = $packageRoot
+            nodeModulesRoot = $nodeModulesRoot
+        }
+    }
+    return [pscustomobject]@{ version = $null; source = 'unknown'; path = $null; packageRoot = $null; nodeModulesRoot = $null }
+}
+
 function Get-DshVersion {
     <#
     .SYNOPSIS  Version of the running host, read from disk. Offline-safe; never runs dsh.
     #>
     param([string]$DshHome)
-
-    $candidates = @()
-    if ($env:APPDATA) { $candidates += (Join-Path $env:APPDATA 'npm\node_modules\@deepseek-ai\dsh\package.json') }
-    if ($DshHome) { $candidates += (Join-Path $DshHome 'dsh-runtimes\dsh-primary-runtime\dependencies\node\node_modules\@deepseek-ai\dsh\package.json') }
-    foreach ($path in $candidates) {
-        if (Test-Path -LiteralPath $path) {
-            $pkg = Get-JsonFile -Path $path
-            if ($pkg -and $pkg.Contains('version')) {
-                return [pscustomobject]@{ version = [string]$pkg['version']; source = 'disk'; path = $path }
-            }
-        }
-    }
-    return [pscustomobject]@{ version = $null; source = 'unknown'; path = $null }
+    $installation = Get-DshInstallation -DshHome $DshHome
+    return [pscustomobject]@{ version = $installation.version; source = $installation.source; path = $installation.path }
 }
 
 function Get-ProfileDependencies {
@@ -422,7 +644,13 @@ function Get-ProfileDependencies {
     $manifest = Join-Path $profileDir 'package.json'
     if (-not (Test-Path -LiteralPath $manifest)) { return @() }
 
-    $hostRoot = if ($env:APPDATA) { Join-Path $env:APPDATA 'npm\node_modules\@deepseek-ai\dsh\node_modules' } else { $null }
+    $installation = Get-DshInstallation -DshHome $DshHome
+    $peerRoots = [System.Collections.Generic.List[string]]::new()
+    $peerRoots.Add([System.IO.Path]::Combine($profileDir, 'node_modules'))
+    if ($installation.packageRoot) {
+        $peerRoots.Add([System.IO.Path]::Combine($installation.packageRoot, 'node_modules'))
+        $peerRoots.Add($installation.nodeModulesRoot)
+    }
 
     $pkg = Get-JsonFile -Path $manifest
     $deps = [System.Collections.Generic.List[object]]::new()
@@ -435,7 +663,7 @@ function Get-ProfileDependencies {
         $installed = $null
         $engines = $null
         $peers = @()
-        $pkgJson = Join-Path $profileDir (Join-Path 'node_modules' (Join-Path $name 'package.json'))
+        $pkgJson = [System.IO.Path]::Combine($profileDir, 'node_modules', $name, 'package.json')
         if (Test-Path -LiteralPath $pkgJson) {
             $installedPkg = Get-JsonFile -Path $pkgJson
             if ($installedPkg) {
@@ -452,12 +680,10 @@ function Get-ProfileDependencies {
                             # Resolve the peer against what the host actually ships; an absent
                             # peer package (e.g. dsh-invariants after 0.2.1) is itself a finding.
                             $resolved = $null
-                            $candidates = @((Join-Path $profileDir "node_modules\$peerName\package.json"))
-                            if ($hostRoot) {
-                                $candidates += (Join-Path $hostRoot "$peerName\package.json")
-                                $candidates += (Join-Path (Split-Path $hostRoot) "$peerName\package.json")
-                            }
-                            foreach ($candidate in $candidates) {
+                            $peerCandidates = @(foreach ($root in $peerRoots) {
+                                    [System.IO.Path]::Combine($root, $peerName, 'package.json')
+                                })
+                            foreach ($candidate in ($peerCandidates | Select-Object -Unique)) {
                                 if (-not $candidate -or -not (Test-Path -LiteralPath $candidate)) { continue }
                                 $peerPkg = Get-JsonFile -Path $candidate
                                 if ($peerPkg -and $peerPkg.Contains('version')) {
@@ -495,10 +721,10 @@ function Test-PluginCompatibility {
     $reasons = [System.Collections.Generic.List[string]]::new()
     if (-not $Dependency.present) {
         $reasons.Add('package not installed in node_modules')
-        return [pscustomobject]@{ gate = 'broken'; reasons = $reasons.ToArray() }
+        return [pscustomobject]@{ gate = 'broken'; unknownKind = $null; reasons = $reasons.ToArray() }
     }
     if ([string]::IsNullOrWhiteSpace($DshVersion)) {
-        return [pscustomobject]@{ gate = 'unknown'; reasons = @('host version unknown') }
+        return [pscustomobject]@{ gate = 'unknown'; unknownKind = 'host-unknown'; reasons = @('host version unknown') }
     }
 
     $declared = [System.Collections.Generic.List[object]]::new()
@@ -509,7 +735,12 @@ function Test-PluginCompatibility {
     }
     foreach ($peer in $Dependency.peers) {
         if ($peer.resolved) {
-            $declared.Add([pscustomobject]@{ source = $peer.name; range = $peer.range; against = $peer.resolved })
+            $range = $peer.range
+            $against = $peer.resolved
+            if ($range -in @('workspace:^', 'workspace:~', 'workspace:*')) {
+                $range = $against
+            }
+            $declared.Add([pscustomobject]@{ source = $peer.name; range = $range; against = $against })
         } else {
             $missing.Add($peer.name)
         }
@@ -518,6 +749,7 @@ function Test-PluginCompatibility {
     # Evaluate every resolvable declaration first: a missing client-side peer must not
     # mask a real range failure (e.g. a plugin pinned to the pre-0.2 line).
     $mismatch = $false
+    $evaluationFailed = $false
     foreach ($entry in $declared) {
         try {
             if (-not (Test-SemVerRange -Version $entry.against -Range $entry.range)) {
@@ -525,13 +757,20 @@ function Test-PluginCompatibility {
                 $reasons.Add("$($entry.source) '$($entry.range)' does not include $($entry.against)")
             }
         } catch {
-            $reasons.Add("$($entry.source) '$($entry.range)' unparsable")
+            $evaluationFailed = $true
+            $reasons.Add("$($entry.source) '$($entry.range)' cannot be evaluated: $($_.Exception.Message)")
         }
     }
 
     if ($mismatch) {
         foreach ($name in $missing) { $reasons.Add("peer $name not resolvable on disk (client-side or removed)") }
-        return [pscustomobject]@{ gate = 'version-mismatch'; reasons = $reasons.ToArray() }
+        return [pscustomobject]@{ gate = 'version-mismatch'; unknownKind = $null; reasons = $reasons.ToArray() }
+    }
+
+    if ($evaluationFailed) {
+        # Fail closed: an unsupported or malformed declaration is unknown, never ok.
+        foreach ($name in $missing) { $reasons.Add("peer $name not resolvable on disk (client-side or removed)") }
+        return [pscustomobject]@{ gate = 'unknown'; unknownKind = 'invalid-range'; reasons = $reasons.ToArray() }
     }
 
     if ($missing.Count -gt 0) {
@@ -539,14 +778,14 @@ function Test-PluginCompatibility {
         # a removed host package looks identical. Both land in "unknown", not "broken":
         # the judge escalates only with runtime evidence.
         foreach ($name in $missing) { $reasons.Add("peer $name not resolvable on disk (client-side or removed)") }
-        return [pscustomobject]@{ gate = 'unknown'; reasons = $reasons.ToArray() }
+        return [pscustomobject]@{ gate = 'unknown'; unknownKind = 'peer-unresolved'; reasons = $reasons.ToArray() }
     }
 
     if ($declared.Count -eq 0) {
-        return [pscustomobject]@{ gate = 'unknown'; reasons = @('no engines.dsh and no @deepseek-ai/dsh-* peer declared') }
+        return [pscustomobject]@{ gate = 'unknown'; unknownKind = 'no-declaration'; reasons = @('no engines.dsh and no @deepseek-ai/* peer declared') }
     }
 
-    return [pscustomobject]@{ gate = 'ok'; reasons = @() }
+    return [pscustomobject]@{ gate = 'ok'; unknownKind = $null; reasons = @() }
 }
 
 Export-ModuleMember -Function @(
@@ -565,6 +804,7 @@ Export-ModuleMember -Function @(
     'New-SnapshotId'
     'Resolve-DshHome'
     'Get-JsonFile'
+    'Get-DshInstallation'
     'Get-DshVersion'
     'Get-ProfileDependencies'
     'Test-PluginCompatibility'

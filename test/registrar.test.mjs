@@ -1,14 +1,26 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import * as mod from "../lib/index.js";
 
-const here = fileURLToPath(new URL(".", import.meta.url));
 const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
+
+async function withTempDshHome(fn) {
+  const tmp = await mkdtemp(join(tmpdir(), "au-deploy-"));
+  const previous = process.env.DSH_HOME;
+  process.env.DSH_HOME = tmp;
+  try {
+    return await fn(tmp);
+  } finally {
+    if (previous === undefined) delete process.env.DSH_HOME;
+    else process.env.DSH_HOME = previous;
+    await rm(tmp, { recursive: true, force: true });
+  }
+}
 
 test("plugin surface: name, inject, apply", () => {
   assert.equal(mod.name, "auto-upgrade");
@@ -16,22 +28,24 @@ test("plugin surface: name, inject, apply", () => {
   assert.equal(typeof mod.apply, "function");
 });
 
-test("apply registers exactly one provider on ctx.skills", () => {
-  let registered = 0;
-  let factory;
-  const ctx = {
-    skills: {
-      registerProvider(fn) {
-        registered += 1;
-        factory = fn;
+test("apply registers exactly one provider without touching the real home", async () => {
+  await withTempDshHome(async () => {
+    let registered = 0;
+    let factory;
+    const ctx = {
+      skills: {
+        registerProvider(fn) {
+          registered += 1;
+          factory = fn;
+        },
       },
-    },
-  };
-  mod.apply(ctx);
-  assert.equal(registered, 1);
-  assert.equal(typeof factory, "function");
-  const provider = factory();
-  assert.equal(provider.name, "auto-upgrade");
+    };
+    mod.apply(ctx);
+    assert.equal(registered, 1);
+    assert.equal(typeof factory, "function");
+    const provider = factory();
+    assert.equal(provider.name, "auto-upgrade");
+  });
 });
 
 test("provider lists two skills with the intended invocation flags", async () => {
@@ -52,13 +66,20 @@ test("provider lists two skills with the intended invocation flags", async () =>
   }
 });
 
-test("get() returns the SKILL.md body for the requested skill", async () => {
+test("get() returns the requested SKILL.md body", async () => {
   const provider = mod.provider;
   const [first] = await provider.list();
   const got = await provider.get({ name: first.name });
   assert.equal(got.name, first.name);
   assert.match(got.content, /^---/);
   assert.ok(got.content.length > 200, "skill body looks empty");
+});
+
+test("get() rejects an unknown candidate instead of returning another skill", async () => {
+  await assert.rejects(
+    () => mod.provider.get({ name: "not-a-real-skill" }),
+    /unknown skill candidate 'not-a-real-skill'/,
+  );
 });
 
 test("registrar imports nothing from @deepseek-ai (version-gate immunity)", async () => {
@@ -80,18 +101,21 @@ test("no runtime dependencies", async () => {
 });
 
 test("apply deploys the executor scripts outside the package", async () => {
-  const tmp = await mkdtemp(join(tmpdir(), "au-deploy-"));
-  const previous = process.env.DSH_HOME;
-  process.env.DSH_HOME = tmp;
-  try {
+  await withTempDshHome(async (tmp) => {
     mod.apply({ skills: { registerProvider() {} } });
     assert.ok(existsSync(join(tmp, "auto-upgrade", "scripts", "Invoke-AutoUpgradeScan.ps1")));
     assert.ok(existsSync(join(tmp, "auto-upgrade", "scripts", "lib", "AutoUpgrade.Core.psm1")));
     const stamp = (await readFile(join(tmp, "auto-upgrade", ".scripts-version"), "utf8")).trim();
-    const pkg = JSON.parse(await readFile(join(pkgRoot, "package.json"), "utf8"));
+    const pkg = JSON.parse(await readFile(`${pkgRoot}/package.json`, "utf8"));
     assert.equal(stamp, pkg.version);
-  } finally {
-    if (previous === undefined) delete process.env.DSH_HOME;
-    else process.env.DSH_HOME = previous;
-  }
+  });
+});
+
+test("deployment failure is best-effort and never blocks skill registration", async () => {
+  await withTempDshHome(async (tmp) => {
+    await writeFile(join(tmp, "auto-upgrade"), "not a directory", "utf8");
+    let registered = 0;
+    mod.apply({ skills: { registerProvider() { registered += 1; } } });
+    assert.equal(registered, 1);
+  });
 });

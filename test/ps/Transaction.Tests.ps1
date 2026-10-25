@@ -2,28 +2,45 @@
 # Run: pwsh -File test/ps/Transaction.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
-$script:Failures = [System.Collections.Generic.List[string]]::new()
-$script:Assertions = 0
-
-function Assert-Equal { param($Expected, $Actual, [string]$Name)
-    $script:Assertions++
-    $e = if ($null -eq $Expected) { '<null>' } else { [string]$Expected }
-    $a = if ($null -eq $Actual) { '<null>' } else { [string]$Actual }
-    if ($e -cne $a) { $script:Failures.Add("$Name`n  expected: $e`n  actual  : $a") } }
-function Assert-True { param([bool]$Condition, [string]$Name)
-    $script:Assertions++
-    if (-not $Condition) { $script:Failures.Add($Name) } }
-function Assert-File { param([string]$Path, [string]$Content, [string]$Name)
-    $script:Assertions++
-    if (-not (Test-Path -LiteralPath $Path)) { $script:Failures.Add("$Name (missing $Path)"); return }
-    $actual = (Get-Content -LiteralPath $Path -Raw)
-    if ($null -ne $actual) { $actual = $actual.TrimEnd("`r", "`n") }
-    if ($null -ne $Content -and $actual -cne $Content) { $script:Failures.Add("$Name (content mismatch: got '$actual')") } }
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Transaction.psm1'
 if (-not (Test-Path $modulePath)) { Write-Host "FAIL: module not found at $modulePath" -ForegroundColor Red; exit 1 }
 Import-Module (Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Core.psm1') -Force
 Import-Module $modulePath -Force
+$txnModule = Get-Module AutoUpgrade.Transaction
+
+function Invoke-WithMoveFailure {
+    param(
+        [Parameter(Mandatory = $true)][int]$FailOn,
+        [Parameter(Mandatory = $true)][scriptblock]$Action,
+        [string]$CreateLiveBeforeFail
+    )
+    & $txnModule {
+        param($FailOnCall, $CreateLive)
+        $script:OriginalMoveDirectory = (Get-Command Move-Directory).ScriptBlock
+        $script:MoveFailOnCall = $FailOnCall
+        $script:MoveCreateLive = $CreateLive
+        $script:MoveCallCount = 0
+        function script:Move-Directory {
+            param([string]$From, [string]$To)
+            $script:MoveCallCount++
+            if ($script:MoveCallCount -eq $script:MoveFailOnCall) {
+                if ($script:MoveCreateLive) {
+                    New-Item -ItemType Directory -Force -Path $script:MoveCreateLive | Out-Null
+                }
+                throw 'injected move failure'
+            }
+            & $script:OriginalMoveDirectory -From $From -To $To
+        }
+    } $FailOn $CreateLiveBeforeFail
+    try { & $Action } finally {
+        & $txnModule {
+            Set-Item function:Move-Directory -Value $script:OriginalMoveDirectory
+            Remove-Variable OriginalMoveDirectory, MoveFailOnCall, MoveCreateLive, MoveCallCount -Scope Script -ErrorAction SilentlyContinue
+        }
+    }
+}
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-txn-' + [guid]::NewGuid().ToString('n'))
 $data = Join-Path $tmp 'auto-upgrade'
@@ -54,6 +71,14 @@ try {
     # ------------------------------------------------------------ stage -> verify -> promote
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journal
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'verified' -JournalPath $journal
+    $txn['evidenceComplete'] = $false
+    $unsafePlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $unsafePlan.canExecute) 'evidence: unfinalized verification is not promotable'
+    $unsafeError = $null
+    try { Invoke-Promote -Record $txn -JournalPath $journal } catch { $unsafeError = $_.Exception.Message }
+    Assert-True ($null -ne $unsafeError) 'evidence: unfinalized promotion is refused'
+    Assert-File (Join-Path $live 'package.json') '{"v":"old"}' 'evidence: refused promotion leaves live untouched'
+    $txn['evidenceComplete'] = $true
     Invoke-Promote -Record $txn -JournalPath $journal
     Assert-Equal 'promoted' $txn.phase 'promote: phase'
     Assert-File (Join-Path $live 'package.json') '{"v":"new"}' 'promote: live replaced'
@@ -66,18 +91,56 @@ try {
     Assert-File (Join-Path $live 'package.json') '{"v":"old"}' 'rollback: live restored'
     Assert-True (-not (Test-Path (Join-Path $live '.discarded'))) 'rollback: no stray discard in live'
 
-    # ------------------------------------------------------------ failure compensation
+    # ------------------------------------------------------------ failure compensation really enters the catch
     $live2 = Join-Path $tmp 'home2\profiles\demo2'
-    New-Item -ItemType Directory -Force -Path $live2 | Out-Null
+    $cand2 = Join-Path $data 'shadow\demo2-1\profiles\demo2'
+    New-Item -ItemType Directory -Force -Path $live2, $cand2 | Out-Null
     Set-Content -Path (Join-Path $live2 'package.json') -Value '{"v":"orig"}' -Encoding utf8
-    $missingCandidate = Join-Path $data 'shadow\missing'
-    $txn2 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2' -LivePath $live2 -CandidatePath $missingCandidate -Now '2026-10-18T23:05:00+08:00'
+    Set-Content -Path (Join-Path $cand2 'package.json') -Value '{"v":"candidate"}' -Encoding utf8
+    $txn2 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2' -LivePath $live2 -CandidatePath $cand2 -Now '2026-10-18T23:05:00+08:00'
     $txn2 = Set-AutoUpgradePhase -Record $txn2 -Phase 'verified' -JournalPath $journal
-    $failed = $false
-    try { Invoke-Promote -Record $txn2 -JournalPath $journal } catch { $failed = $true }
-    Assert-True $failed 'compensation: promote throws'
-    Assert-Equal 'rolled-back' $txn2.phase 'compensation: phase rolled-back'
-    Assert-File (Join-Path $live2 'package.json') '{"v":"orig"}' 'compensation: live restored'
+    $failed = $null
+    Invoke-WithMoveFailure -FailOn 2 -Action {
+        try { Invoke-Promote -Record $txn2 -JournalPath $journal } catch { $script:txn2Error = $_.Exception.Message }
+    }
+    $failed = $script:txn2Error
+    Assert-True ($null -ne $failed) 'compensation: second rename failure is reported'
+    Assert-Equal 'rolled-back' $txn2.phase 'compensation: phase rolled-back after real compensation'
+    Assert-File (Join-Path $live2 'package.json') '{"v":"orig"}' 'compensation: live restored by the catch path'
+    Assert-True (-not (Test-Path -LiteralPath $txn2.quarantinePath)) 'compensation: quarantine consumed by the real compensation'
+    Assert-File (Join-Path $cand2 'package.json') '{"v":"candidate"}' 'compensation: unconsumed candidate remains in shadow'
+    Remove-Variable txn2Error -Scope Script -ErrorAction SilentlyContinue
+
+    # ------------------------------------------------------------ missing live must not masquerade as rolled-back
+    $live2b = Join-Path $tmp 'home2b\profiles\demo2b'
+    $cand2b = Join-Path $data 'shadow\demo2b-1\profiles\demo2b'
+    New-Item -ItemType Directory -Force -Path $cand2b | Out-Null
+    Set-Content -Path (Join-Path $cand2b 'package.json') -Value '{"v":"candidate2b"}' -Encoding utf8
+    $txn2b = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2b' -LivePath $live2b -CandidatePath $cand2b -Now '2026-10-18T23:06:00+08:00'
+    $txn2b = Set-AutoUpgradePhase -Record $txn2b -Phase 'verified' -JournalPath $journal
+    $firstRenameFailure = $null
+    try { Invoke-Promote -Record $txn2b -JournalPath $journal } catch { $firstRenameFailure = $_.Exception.Message }
+    Assert-True ($null -ne $firstRenameFailure) 'false-rollback: missing live causes a failure'
+    Assert-Equal 'failed' $txn2b.phase 'false-rollback: missing live is not labelled rolled-back'
+    Assert-True (-not (Test-Path -LiteralPath $live2b)) 'false-rollback: no live directory is invented'
+
+    # ------------------------------------------------------------ external live recreation blocks false rollback
+    $live2c = Join-Path $tmp 'home2c\profiles\demo2c'
+    $cand2c = Join-Path $data 'shadow\demo2c-1\profiles\demo2c'
+    New-Item -ItemType Directory -Force -Path $live2c, $cand2c | Out-Null
+    Set-Content -Path (Join-Path $live2c 'package.json') -Value '{"v":"orig2c"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand2c 'package.json') -Value '{"v":"candidate2c"}' -Encoding utf8
+    $txn2c = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2c' -LivePath $live2c -CandidatePath $cand2c -Now '2026-10-18T23:07:00+08:00'
+    $txn2c = Set-AutoUpgradePhase -Record $txn2c -Phase 'verified' -JournalPath $journal
+    $externalLiveFailure = $null
+    Invoke-WithMoveFailure -FailOn 2 -CreateLiveBeforeFail $live2c -Action {
+        try { Invoke-Promote -Record $txn2c -JournalPath $journal } catch { $script:txn2cError = $_.Exception.Message }
+    }
+    $externalLiveFailure = $script:txn2cError
+    Assert-True ($null -ne $externalLiveFailure) 'external-live: promote reports ambiguity'
+    Assert-Equal 'failed' $txn2c.phase 'external-live: ambiguous production is not rolled-back'
+    Assert-True (Test-Path -LiteralPath $txn2c.quarantinePath) 'external-live: original evidence remains in quarantine'
+    Remove-Variable txn2cError -Scope Script -ErrorAction SilentlyContinue
 
     # ------------------------------------------------------------ abort before promote
     $live3 = Join-Path $tmp 'home3\profiles\demo3'
@@ -102,6 +165,153 @@ try {
     Complete-Transaction -Record $txn4 -JournalPath $journal
     Assert-Equal 'committed' $txn4.phase 'commit: phase'
     Assert-True (Test-Path $txn4.quarantinePath) 'commit: quarantine kept as evidence'
+    $commitRetryError = $null
+    try { Complete-Transaction -Record $txn4 -JournalPath $journal } catch { $commitRetryError = $_.Exception.Message }
+    Assert-Equal $null $commitRetryError 'commit: committed retry is idempotent'
+    Assert-Equal 'committed' $txn4.phase 'commit: retry keeps committed phase'
+
+    # ------------------------------------------------------------ commit validates the filesystem shape
+    $live4b = Join-Path $tmp 'home4b\profiles\demo4b'
+    $cand4b = Join-Path $data 'shadow\demo4b-1\profiles\demo4b'
+    New-Item -ItemType Directory -Force -Path $live4b, $cand4b | Out-Null
+    Set-Content -Path (Join-Path $live4b 'package.json') -Value '{"v":"old4b"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand4b 'package.json') -Value '{"v":"new4b"}' -Encoding utf8
+    $txn4b = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4b' -LivePath $live4b -CandidatePath $cand4b -Now '2026-10-18T23:16:00+08:00'
+    $txn4b = Set-AutoUpgradePhase -Record $txn4b -Phase 'verified' -JournalPath $journal
+    Invoke-Promote -Record $txn4b -JournalPath $journal
+    $savedQuarantine = "$($txn4b.quarantinePath)-saved"
+    [System.IO.Directory]::Move($txn4b.quarantinePath, $savedQuarantine)
+    $invalidCommitError = $null
+    try { Complete-Transaction -Record $txn4b -JournalPath $journal } catch { $invalidCommitError = $_.Exception.Message }
+    Assert-True ($null -ne $invalidCommitError) 'commit-shape: missing quarantine is refused'
+    Assert-Equal 'promoted' $txn4b.phase 'commit-shape: refusal does not write committed'
+    [System.IO.Directory]::Move($savedQuarantine, $txn4b.quarantinePath)
+
+    # ------------------------------------------------------------ failed candidate can be aborted
+    $live5 = Join-Path $tmp 'home5\profiles\demo5'
+    $cand5 = Join-Path $data 'shadow\demo5-1\profiles\demo5'
+    New-Item -ItemType Directory -Force -Path $live5, $cand5 | Out-Null
+    Set-Content -Path (Join-Path $live5 'package.json') -Value '{"v":"live5"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand5 'package.json') -Value '{"v":"cand5"}' -Encoding utf8
+    $txn5 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo5' -LivePath $live5 -CandidatePath $cand5 -Now '2026-10-18T23:20:00+08:00'
+    $txn5 = Set-AutoUpgradePhase -Record $txn5 -Phase 'staged' -JournalPath $journal
+    $txn5.phase = 'failed'
+    $txn5.error = 'gate failed'
+    $failedRecovery = $null
+    try { Invoke-RollbackTransaction -Record $txn5 -JournalPath $journal } catch { $failedRecovery = $_.Exception.Message }
+    Assert-Equal $null $failedRecovery 'recovery: failed candidate can be aborted'
+    Assert-Equal 'aborted' $txn5.phase 'recovery: failed candidate phase'
+    Assert-File (Join-Path $live5 'package.json') '{"v":"live5"}' 'recovery: failed candidate leaves live untouched'
+
+    # ------------------------------------------------------------ interrupted after first rename
+    $live6 = Join-Path $tmp 'home6\profiles\demo6'
+    $cand6 = Join-Path $data 'shadow\demo6-1\profiles\demo6'
+    New-Item -ItemType Directory -Force -Path $live6, $cand6 | Out-Null
+    Set-Content -Path (Join-Path $live6 'package.json') -Value '{"v":"live6"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand6 'package.json') -Value '{"v":"cand6"}' -Encoding utf8
+    $txn6 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo6' -LivePath $live6 -CandidatePath $cand6 -Now '2026-10-18T23:25:00+08:00'
+    $txn6 = Set-AutoUpgradePhase -Record $txn6 -Phase 'verified' -JournalPath $journal
+    $txn6.phase = 'promoting'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $txn6.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($live6, $txn6.quarantinePath)
+    $firstRenameError = $null
+    try { Invoke-RollbackTransaction -Record $txn6 -JournalPath $journal } catch { $firstRenameError = $_.Exception.Message }
+    Assert-Equal $null $firstRenameError 'recovery: interrupted after first rename is recoverable'
+    Assert-Equal 'rolled-back' $txn6.phase 'recovery: first-rename phase'
+    Assert-File (Join-Path $live6 'package.json') '{"v":"live6"}' 'recovery: first-rename restores live'
+    Assert-True (-not (Test-Path $txn6.quarantinePath)) 'recovery: first-rename quarantine consumed'
+    Assert-File (Join-Path $cand6 'package.json') '{"v":"cand6"}' 'recovery: first-rename keeps candidate'
+
+    # ------------------------------------------------------------ interrupted after second rename
+    $live7 = Join-Path $tmp 'home7\profiles\demo7'
+    $cand7 = Join-Path $data 'shadow\demo7-1\profiles\demo7'
+    New-Item -ItemType Directory -Force -Path $live7, $cand7 | Out-Null
+    Set-Content -Path (Join-Path $live7 'package.json') -Value '{"v":"live7"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand7 'package.json') -Value '{"v":"cand7"}' -Encoding utf8
+    $txn7 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo7' -LivePath $live7 -CandidatePath $cand7 -Now '2026-10-18T23:30:00+08:00'
+    $txn7 = Set-AutoUpgradePhase -Record $txn7 -Phase 'verified' -JournalPath $journal
+    $txn7.phase = 'promoting'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $txn7.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($live7, $txn7.quarantinePath)
+    [System.IO.Directory]::Move($cand7, $live7)
+    $secondRenameError = $null
+    try { Invoke-RollbackTransaction -Record $txn7 -JournalPath $journal } catch { $secondRenameError = $_.Exception.Message }
+    Assert-Equal $null $secondRenameError 'recovery: interrupted after second rename is recoverable'
+    Assert-Equal 'rolled-back' $txn7.phase 'recovery: second-rename phase'
+    Assert-File (Join-Path $live7 'package.json') '{"v":"live7"}' 'recovery: second-rename restores original'
+    Assert-True (-not (Test-Path $txn7.quarantinePath)) 'recovery: second-rename quarantine consumed'
+    Assert-True (Test-Path -LiteralPath (Join-Path (Split-Path -Parent $txn7.quarantinePath) 'discarded') -PathType Container) 'recovery: activated candidate kept as stable discarded evidence'
+
+    # ------------------------------------------------------------ interrupted rollback after the first rename
+    $live9 = Join-Path $tmp 'home9\profiles\demo9'
+    $cand9 = Join-Path $data 'shadow\demo9-1\profiles\demo9'
+    New-Item -ItemType Directory -Force -Path $live9, $cand9 | Out-Null
+    Set-Content -Path (Join-Path $live9 'package.json') -Value '{"v":"orig9"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand9 'package.json') -Value '{"v":"cand9"}' -Encoding utf8
+    $txn9 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo9' -LivePath $live9 -CandidatePath $cand9 -Now '2026-10-18T23:40:00+08:00'
+    $txn9 = Set-AutoUpgradePhase -Record $txn9 -Phase 'verified' -JournalPath $journal
+    Invoke-Promote -Record $txn9 -JournalPath $journal
+    $discarded9 = $txn9.discardedPath
+    [System.IO.Directory]::Move($live9, $discarded9)
+    $txn9.phase = 'rolling-back'
+    Write-TextAtomic -Path $txn9.recordPath -Text ((ConvertTo-CanonicalJson -Value $txn9) + "`n")
+    $rollbackCrash1 = $null
+    try { Invoke-RollbackTransaction -Record $txn9 -JournalPath $journal } catch { $rollbackCrash1 = $_.Exception.Message }
+    Assert-Equal $null $rollbackCrash1 'rollback-crash: first-rename interruption recovers'
+    Assert-Equal 'rolled-back' $txn9.phase 'rollback-crash: first-rename interruption converges'
+    Assert-File (Join-Path $live9 'package.json') '{"v":"orig9"}' 'rollback-crash: original is back at live'
+    Assert-File (Join-Path $discarded9 'package.json') '{"v":"cand9"}' 'rollback-crash: candidate remains as stable discarded evidence'
+
+    # ------------------------------------------------------------ interrupted rollback after the last rename
+    $live10 = Join-Path $tmp 'home10\profiles\demo10'
+    $cand10 = Join-Path $data 'shadow\demo10-1\profiles\demo10'
+    New-Item -ItemType Directory -Force -Path $live10, $cand10 | Out-Null
+    Set-Content -Path (Join-Path $live10 'package.json') -Value '{"v":"orig10"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand10 'package.json') -Value '{"v":"cand10"}' -Encoding utf8
+    $txn10 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo10' -LivePath $live10 -CandidatePath $cand10 -Now '2026-10-18T23:45:00+08:00'
+    $txn10 = Set-AutoUpgradePhase -Record $txn10 -Phase 'verified' -JournalPath $journal
+    Invoke-Promote -Record $txn10 -JournalPath $journal
+    $discarded10 = $txn10.discardedPath
+    [System.IO.Directory]::Move($live10, $discarded10)
+    [System.IO.Directory]::Move($txn10.quarantinePath, $live10)
+    $txn10.phase = 'rolling-back'
+    Write-TextAtomic -Path $txn10.recordPath -Text ((ConvertTo-CanonicalJson -Value $txn10) + "`n")
+    $reloaded10 = Read-TransactionRecord -Path $txn10.recordPath
+    $rollbackCrash2 = $null
+    try { Invoke-RollbackTransaction -Record $reloaded10 -JournalPath $journal } catch { $rollbackCrash2 = $_.Exception.Message }
+    Assert-Equal $null $rollbackCrash2 'rollback-crash: last-rename interruption converges from disk'
+    Assert-Equal 'rolled-back' $reloaded10.phase 'rollback-crash: last-rename interruption is not manual'
+    Assert-File (Join-Path $live10 'package.json') '{"v":"orig10"}' 'rollback-crash: original remains live'
+    Assert-File (Join-Path $discarded10 'package.json') '{"v":"cand10"}' 'rollback-crash: candidate evidence retained'
+
+    # ------------------------------------------------------------ activation persisted after a transient write failure
+    $live8 = Join-Path $tmp 'home8\profiles\demo8'
+    $cand8 = Join-Path $data 'shadow\demo8-1\profiles\demo8'
+    New-Item -ItemType Directory -Force -Path $live8, $cand8 | Out-Null
+    Set-Content -Path (Join-Path $live8 'package.json') -Value '{"v":"live8"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand8 'package.json') -Value '{"v":"cand8"}' -Encoding utf8
+    $txn8 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo8' -LivePath $live8 -CandidatePath $cand8 -Now '2026-10-18T23:35:00+08:00'
+    $txn8 = Set-AutoUpgradePhase -Record $txn8 -Phase 'verified' -JournalPath $journal
+    & $txnModule {
+        $script:OriginalSaveRecord = (Get-Command Save-Record).ScriptBlock
+        $script:FailPromotedOnce = $true
+        function script:Save-Record {
+            param($Record)
+            if ($Record.phase -eq 'promoted' -and $script:FailPromotedOnce) {
+                $script:FailPromotedOnce = $false
+                throw 'injected promoted-save failure'
+            }
+            & $script:OriginalSaveRecord $Record
+        }
+    }
+    $activationError = $null
+    try { Invoke-Promote -Record $txn8 -JournalPath $journal } catch { $activationError = $_.Exception.Message }
+    & $txnModule { Set-Item function:Save-Record -Value $script:OriginalSaveRecord }
+    Assert-True ($null -ne $activationError) 'activation: persistence failure is reported'
+    Assert-True ($txn8.phase -ne 'rolled-back') 'activation: a live candidate is never labelled rolled-back'
+    Assert-File (Join-Path $live8 'package.json') '{"v":"cand8"}' 'activation: candidate remains live after persistence failure'
+    $persisted8 = Get-Content -LiteralPath $txn8.recordPath -Raw | ConvertFrom-Json
+    Assert-Equal 'promoted' $persisted8.phase 'activation: durable state converges to promoted'
 
     # ------------------------------------------------------------ journal
     $read = Read-Journal -Path $journal

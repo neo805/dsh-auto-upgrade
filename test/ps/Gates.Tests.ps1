@@ -2,20 +2,7 @@
 # Run: pwsh -File test/ps/Gates.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
-$script:Failures = [System.Collections.Generic.List[string]]::new()
-$script:Assertions = 0
-
-function Assert-Equal { param($Expected, $Actual, [string]$Name)
-    $script:Assertions++
-    $e = if ($null -eq $Expected) { '<null>' } else { [string]$Expected }
-    $a = if ($null -eq $Actual) { '<null>' } else { [string]$Actual }
-    if ($e -cne $a) { $script:Failures.Add("$Name`n  expected: $e`n  actual  : $a") } }
-function Assert-True { param([bool]$Condition, [string]$Name)
-    $script:Assertions++
-    if (-not $Condition) { $script:Failures.Add($Name) } }
-function Assert-Match { param([string]$Text, [string]$Pattern, [string]$Name)
-    $script:Assertions++
-    if ("$Text" -notmatch $Pattern) { $script:Failures.Add("$Name`n  pattern: $Pattern`n  text: $Text") } }
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Gates.psm1'
 if (-not (Test-Path $modulePath)) { Write-Host "FAIL: gates module not found" -ForegroundColor Red; exit 1 }
@@ -51,17 +38,35 @@ try {
 
     $slow = With-Env @{ FAKE_DUMP_MODE = 'hang' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 }
     Assert-True (-not $slow.ok) 'dump: hang fails'
+    Assert-True $slow.timedOut 'dump: timeout flag recorded'
     Assert-Match $slow.error 'timed out' 'dump: timeout reported'
 
+    $missing = Invoke-DumpGate -DshCommand (Join-Path $tmp 'missing-dsh.cmd') -Profile demo -DshHome $tmp
+    Assert-True (-not $missing.ok) 'dump: missing executable is a structured gate failure'
+    Assert-Match $missing.error 'not found' 'dump: missing executable explained'
+
     # ------------------------------------------------------------ boot gate
-    $boot = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000
+    $boot = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0
     Assert-True $boot.ok "boot: ok ($($boot.error))"
     Assert-Equal 200 $boot.status 'boot: probe status'
     Assert-True $boot.marker 'boot: marker found'
     Assert-Match $boot.url '^http://127\.0\.0\.1:\d+$' 'boot: url parsed'
 
-    $hung = With-Env @{ FAKE_BOOT_MODE = 'hang' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 }
+    $noMarker = With-Env @{ FAKE_BOOT_NO_MARKER = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True (-not $noMarker.ok) 'boot: 200 without boot marker fails'
+    Assert-Match $noMarker.error 'marker' 'boot: marker failure explained'
+
+    $fatal = With-Env @{ FAKE_BOOT_FATAL = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True (-not $fatal.ok) 'boot: fatal activation log fails'
+    Assert-Match $fatal.error 'fatal' 'boot: fatal log explained'
+
+    $unauth = With-Env @{ FAKE_BOOT_401 = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True $unauth.ok 'boot: 401 remains alive'
+    Assert-Equal 401 $unauth.status 'boot: 401 status recorded'
+
+    $hung = With-Env @{ FAKE_BOOT_MODE = 'hang' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 -SettleSeconds 0 }
     Assert-True (-not $hung.ok) 'boot: hang fails'
+    Assert-True $hung.timedOut 'boot: timeout flag recorded'
     Assert-Match $hung.error 'did not print' 'boot: timeout reported'
     Assert-True ($hung.durationMs -lt 20000) "boot: timeout respected ($($hung.durationMs) ms)"
 
@@ -79,6 +84,10 @@ try {
         $viaPath = Invoke-DumpGate -Profile demo -DshHome $tmp
         Assert-True $viaPath.ok 'shim: gate falls back to dsh.cmd beside dsh.ps1'
         Assert-Equal 0 $viaPath.exitCode 'shim: stub exit code'
+        $resolvedExplicit = Resolve-DshCommand -DshCommand (Join-Path $shimDir 'dsh.ps1')
+        Assert-Match $resolvedExplicit '\.cmd$' 'shim: explicit .ps1 override is normalised to the executable shim'
+        $viaExplicit = Invoke-DumpGate -DshCommand (Join-Path $shimDir 'dsh.ps1') -Profile demo -DshHome $tmp
+        Assert-True $viaExplicit.ok 'shim: explicit .ps1 override reaches the gate'
     } finally {
         $env:PATH = $savedPath
     }

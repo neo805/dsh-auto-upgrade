@@ -94,7 +94,7 @@ committed documents.
 - **所有 bug 修复**必须先补一个能复现该 bug 的回归测试，再修。
 - 测试命令固定，显式 glob，不依赖目录参数：
   - JS/TS：`node --test "test/*.test.mjs"`
-  - PowerShell：`pwsh -File scripts/Test-AutoUpgrade.ps1`（Pester 或断言式自测）
+  - PowerShell：`pwsh -File test/ps/Run-All.ps1`（共享 `TestHarness.ps1` 的断言式自测）
 - 两者都适用时**都要跑**；报告里给出通过数（如 `37/37`），测试数变化时同步更新
   到 README 与交付报告，不让它变成过时数字。
 - 纯文档、纯配置变更可豁免测试先行，但必须在交付报告里写明豁免理由。

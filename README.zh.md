@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.2`（已在 DSH 0.2.1-rc.2 上实测）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md)
+**版本：** `0.1.1-rc.4`（DSH 基线 `0.2.1-rc.2`；Web 安装 + RPC 扫描、Desktop 安装已于 2026-10-25 验证；出品人验收与 Desktop 重启验收待完成）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -17,8 +17,9 @@
 | 能力 | 状态 |
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、dump 闸门、隔离启动闸门 | ✅ |
-| 切换（两次 rename）、回滚（反向 rename）、提交；第一次 rename 之前先落恢复意图 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、结构校验、dump 闸门、隔离启动闸门、安装超时 | ✅ |
+| 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
+| 失效即拒绝：Switch 每次只接受一个动作；DryRun 不写盘；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：挂载时把 `scripts/` 复制到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ 计划中（M2） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
@@ -27,7 +28,8 @@
 
 已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个），每次升级后都重启宿主并做健康检查。
-Desktop 那一半目前不在覆盖范围内。
+`0.1.1-rc.4` 由 **311 条 PowerShell 断言 + 12 个 Node 测试**覆盖，包含提升/回滚崩溃窗口
+和有界安装夹具；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -41,22 +43,22 @@ Desktop 那一半目前不在覆盖范围内。
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.2.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.4.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles web
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
 # 3) 在隔离 home 里建候选并过闸门（生产不动）
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeVerify.ps1 `
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
 # 4) 停宿主 → 预演 → 切换 → 再起宿主，确认能正常服务
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
 
 # 5) 确认可用后提交；或退回
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
-pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
 切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它（本机是停掉 `dsh web`，
@@ -83,13 +85,19 @@ pwsh -File $DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1 -TxnId <id>
   不存在不等于被移除。
 - 在 `--port 0` 上做隔离启动：解析启动行里的 URL、探活、把 `401` 当存活（Web 面靠
   cookie 鉴权）、杀掉整个进程树、超时即失败。
-- **没有声明 = `unknown`，不是缺陷**：记录在案，但不进待决队列。
+- **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
+  peer 无法解析、宿主版本未知同样是 `unknown`，但各有 kind 并进入待决队列，不再被
+  “无风险”文案掩盖。
+- `-NoBoot` 只用于排练：产生 `rehearsed`，永远不可提升；真实候选必须同时具备 dump +
+  boot 证据和写完的报告。
 
 ## 安全与降级
 
 - 扫描不改动 `$DSH_HOME/auto-upgrade/` 之外的任何东西（外加一个入口文件）。
 - 切换把现役 profile 移进 `quarantine/<txn>/original` 而不是删掉，并在第一次 rename
-  之前落一条持久的恢复意图；中途崩溃可据此续跑或回退。
+  之前落恢复意图；回滚同样先落 `rolling-back` 意图和稳定 `discarded` 路径，双向崩溃
+  都可重放。
+- DryRun 不能与 `-Rollback/-Commit` 组合；每次只接受一个动作，冲突在加锁和写盘之前拒绝。
 - 候选与现役必须在同一卷上，切换才是原子的。
 - 注册器把执行器部署在包外，自更新时不会把「正在升级自己的那个东西」删掉。
 - **永不提供 UI**：所有配置都在会话里对模型说。

@@ -2,21 +2,11 @@
 # Run: pwsh -File test/ps/Core.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
-$script:Failures = [System.Collections.Generic.List[string]]::new()
-$script:Assertions = 0
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
-function Assert-Equal {
-    param($Expected, $Actual, [string]$Name)
-    $script:Assertions++
-    $e = if ($null -eq $Expected) { '<null>' } else { [string]$Expected }
-    $a = if ($null -eq $Actual) { '<null>' } else { [string]$Actual }
-    if ($e -cne $a) { $script:Failures.Add("$Name`n  expected: $e`n  actual  : $a") }
-}
-
-function Assert-True {
-    param([bool]$Condition, [string]$Name)
-    $script:Assertions++
-    if (-not $Condition) { $script:Failures.Add($Name) }
+function Get-RangeResult {
+    param([string]$Version, [string]$Range)
+    try { return Test-SemVerRange -Version $Version -Range $Range } catch { return '__THREW__' }
 }
 
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Core.psm1'
@@ -64,6 +54,33 @@ Assert-True (-not (Test-SemVerRange -Version '0.3.0' -Range '^0.2.0')) 'range: c
 Assert-True (Test-SemVerRange -Version '1.2.3' -Range '*') 'range: wildcard'
 Assert-True (Test-SemVerRange -Version '1.2.3' -Range '1.2.3') 'range: exact'
 Assert-True (-not (Test-SemVerRange -Version '1.2.4' -Range '1.2.3')) 'range: exact mismatch'
+Assert-True (Get-RangeResult '0.2.1-rc.2' '~0.2.0') 'range: tilde includes patch'
+Assert-True (-not (Get-RangeResult '0.3.1-rc.1' '~0.2.0')) 'range: tilde upper bound'
+Assert-True (Get-RangeResult '0.2.1-rc.2' '0.2.x') 'range: x-range includes patch'
+Assert-True (Get-RangeResult '0.2.0-rc.1' '0.2.x') 'range: x-range includes lower-bound prerelease'
+Assert-True (Get-RangeResult '1.2.0-rc.1' '~1.2') 'range: partial tilde includes lower-bound prerelease'
+Assert-True (-not (Get-RangeResult '0.3.1-rc.1' '0.2.x')) 'range: x-range upper bound'
+Assert-True (Get-RangeResult '2.3.5' '1.2 - 2.3') 'range: hyphen partial upper'
+Assert-True (-not (Get-RangeResult '2.4.0-rc.1' '1.2 - 2.3')) 'range: hyphen excludes next line prerelease'
+Assert-True (Get-RangeResult '1.2.3' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: OR alternatives'
+Assert-True (Get-RangeResult '3.1.0' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: second OR alternative'
+Assert-Equal '__THREW__' (Get-RangeResult '0.2.1-rc.2' 'not-a-range') 'range: invalid input is rejected, not accepted'
+
+# compatibility must fail closed when a declaration cannot be evaluated
+$badRange = Test-PluginCompatibility -Dependency ([pscustomobject]@{ present = $true; engines = 'not-a-range'; peers = @() }) -DshVersion '0.2.1-rc.2'
+Assert-Equal 'unknown' $badRange.gate 'compat: invalid range is unknown'
+Assert-Equal 'invalid-range' $badRange.unknownKind 'compat: invalid range has a specific unknown kind'
+Assert-True ($badRange.reasons.Count -gt 0) 'compat: invalid range explains why unknown'
+$undeclared = Test-PluginCompatibility -Dependency ([pscustomobject]@{ present = $true; engines = $null; peers = @() }) -DshVersion '0.2.1-rc.2'
+Assert-Equal 'no-declaration' $undeclared.unknownKind 'compat: no declaration has its own unknown kind'
+$hostUnknown = Test-PluginCompatibility -Dependency ([pscustomobject]@{ present = $true; engines = '^0.2.0'; peers = @() }) -DshVersion $null
+Assert-Equal 'host-unknown' $hostUnknown.unknownKind 'compat: missing host has its own unknown kind'
+$unresolvedPeer = Test-PluginCompatibility -Dependency ([pscustomobject]@{
+        present = $true; engines = $null; peers = @([pscustomobject]@{ name = '@deepseek-ai/dsh-missing'; range = '*'; resolved = $null })
+    }) -DshVersion '0.2.1-rc.2'
+Assert-Equal 'peer-unresolved' $unresolvedPeer.unknownKind 'compat: unresolved peer has its own unknown kind'
+$tildeMismatch = Test-PluginCompatibility -Dependency ([pscustomobject]@{ present = $true; engines = '~0.2.0'; peers = @() }) -DshVersion '0.3.1-rc.1'
+Assert-Equal 'version-mismatch' $tildeMismatch.gate 'compat: supported tilde range is evaluated'
 
 # ---------------------------------------------------------------- spec kinds
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.3') 'spec: bare version'
@@ -119,6 +136,26 @@ try {
     # ------------------------------------------------------------ snapshot id
     $sid = New-SnapshotId -Profile 'web' -Now '2026-10-18T21:00:00+08:00' -ManifestJson '{"a":1}'
     Assert-True ($sid -match '^web\.\d{14}-[0-9a-f]{8}$') "snapshot id shape: $sid"
+
+    # ------------------------------------------------------------ portable host resolution
+    # A scan of a portable home must use that home's runtime, not an unrelated global install.
+    $portableHome = Join-Path $tmp 'portable-home'
+    $portableHost = Join-Path $portableHome 'dsh-runtimes\dsh-primary-runtime\dependencies\node\node_modules'
+    $portableDsh = Join-Path $portableHost '@deepseek-ai\dsh'
+    $portablePeer = Join-Path $portableHost '@deepseek-ai\dsh-fixture-peer'
+    $profileDir = Join-Path $portableHome 'profiles\demo'
+    $pluginDir = Join-Path $profileDir 'node_modules\demo-plugin'
+    New-Item -ItemType Directory -Force -Path $portableDsh, $portablePeer, $pluginDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $portableDsh 'package.json') -Value '{"name":"@deepseek-ai/dsh","version":"9.9.9"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $portablePeer 'package.json') -Value '{"name":"@deepseek-ai/dsh-fixture-peer","version":"9.9.9"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $profileDir 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $pluginDir 'package.json') -Value '{"name":"demo-plugin","version":"1.0.0","peerDependencies":{"@deepseek-ai/dsh-fixture-peer":"*"}}' -Encoding utf8
+
+    $resolved = Get-DshVersion -DshHome $portableHome
+    Assert-Equal '9.9.9' $resolved.version 'host: portable runtime wins over ambient global install'
+    $deps = @(Get-ProfileDependencies -DshHome $portableHome -Profile demo)
+    Assert-Equal 1 $deps.Count 'host: fixture dependency found'
+    Assert-Equal '9.9.9' $deps[0].peers[0].resolved 'host: peer resolves from the portable runtime'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

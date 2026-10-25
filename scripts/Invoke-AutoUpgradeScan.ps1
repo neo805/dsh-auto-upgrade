@@ -19,6 +19,13 @@
 .PARAMETER NoSnapshot
     Skip the profile snapshot (useful for a quick look; the report marks it).
 
+.PARAMETER DshCommand
+    Override the `dsh` executable (tests pass a stub).
+
+.PARAMETER DumpTimeoutMs
+    Maximum time for each bundle-layer dump gate. A timeout is evidence in the report,
+    not an unbounded wait.
+
 .EXAMPLE
     pwsh -File Invoke-AutoUpgradeScan.ps1 -Profiles web
 #>
@@ -28,42 +35,17 @@ param(
     [string[]]$Profiles = @('web', 'desktop'),
     [switch]$Online,
     [switch]$NoSnapshot,
+    [string]$DshCommand,
+    [ValidateRange(100, 600000)][int]$DumpTimeoutMs = 30000,
     [string]$OutputPath
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $script:TagCache = @{}
-
-function Invoke-DumpGate {
-    param([Parameter(Mandatory = $true)][string]$ProfileName)
-
-    $cmd = Get-Command dsh -ErrorAction SilentlyContinue
-    if ($null -eq $cmd) {
-        return [pscustomobject]@{ exit = $null; warnings = $null; note = 'dsh not on PATH' }
-    }
-    $previous = $ErrorActionPreference
-    $ErrorActionPreference = 'Continue'
-    try {
-        $output = & $cmd.Source --profile $ProfileName --dump-default-config 2>&1 | Out-String
-        $code = $LASTEXITCODE
-    } catch {
-        return [pscustomobject]@{ exit = $null; warnings = $null; note = "dump failed: $($_.Exception.Message)" }
-    } finally {
-        $ErrorActionPreference = $previous
-    }
-    $warnings = [regex]::Matches($output, 'patch:\s*entry\s+\S+\s+not found').Count
-    $note = $null
-    if ($code -ne 0) {
-        # A nonzero exit is data, not a crash: the desktop profile, for instance, is
-        # refused by the CLI ("managed exclusively by the Electron application").
-        $firstLine = ($output -split "`n" | Where-Object { $_.Trim() -ne '' } | Select-Object -First 1)
-        if ($firstLine) { $note = $firstLine.Trim() }
-    }
-    return [pscustomobject]@{ exit = $code; warnings = $warnings; note = $note }
-}
 
 function Get-NpmDistTags {
     param([Parameter(Mandatory = $true)][string]$Package)
@@ -92,7 +74,7 @@ function Get-HighestTagVersion {
 
 $started = Get-Date
 $now = $started.ToString('o')
-$stamp = $started.ToString('yyyyMMdd-HHmmss')
+$stamp = $started.ToString('yyyyMMdd-HHmmss-fff')
 $resolvedHome = Resolve-DshHome -Override $DshHome
 
 # `pwsh -File ... -Profiles web,desktop` arrives as one comma-joined string, so normalize here.
@@ -115,8 +97,9 @@ New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRo
 $lock = Enter-AutoUpgradeLock -Path $lockPath
 if ($null -eq $lock) {
     $busy = [ordered]@{
-        ok          = $true
+        ok          = $false
         phase       = 'SCANNING'
+        status      = 'locked'
         generatedAt = $now
         skipped     = 'locked'
         message     = 'another transaction holds the lock'
@@ -124,7 +107,7 @@ if ($null -eq $lock) {
     $json = ConvertTo-Json -InputObject $busy -Compress -Depth 6
     if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
     Write-Output $json
-    exit 0
+    exit 3
 }
 
 try {
@@ -135,6 +118,7 @@ try {
     $profilesResult = [ordered]@{}
     $pending = [System.Collections.Generic.List[object]]::new()
     $scanned = 0
+    $gatesOk = $true
 
     foreach ($profileName in $profileList) {
         $profileDir = Join-Path $resolvedHome (Join-Path 'profiles' $profileName)
@@ -142,9 +126,12 @@ try {
         if (-not (Test-Path -LiteralPath $manifestPath)) { continue }
         $scanned++
 
-        $gate = Invoke-DumpGate -ProfileName $profileName
+        $gateResult = Invoke-DumpGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs $DumpTimeoutMs
+        $gate = ConvertTo-GateEvidence -Gate $gateResult
+        if (-not $gate.ok) { $gatesOk = $false }
         $deps = @(Get-ProfileDependencies -DshHome $resolvedHome -Profile $profileName)
         $enriched = [System.Collections.Generic.List[object]]::new()
+        $hostUnknownSeen = $false
 
         foreach ($dep in $deps) {
             $compat = Test-PluginCompatibility -Dependency $dep -DshVersion $dsh.version
@@ -161,11 +148,12 @@ try {
                 }
             }
 
+            $unknownKind = if ($compat.PSObject.Properties.Name -contains 'unknownKind') { $compat.unknownKind } else { $null }
             $decision = switch ($compat.gate) {
                 'ok' { if ($updateAvailable) { 'upgrade-available' } else { 'hold' } }
                 'version-mismatch' { 'pending' }
                 'broken' { 'pending' }
-                # No declaration is a normal state, not a defect: report it, do not queue it.
+                'unknown' { if ($unknownKind -eq 'no-declaration') { 'hold' } else { 'pending' } }
                 default { 'hold' }
             }
 
@@ -178,26 +166,54 @@ try {
                 latest          = $latest
                 updateAvailable = $updateAvailable
                 gate            = $compat.gate
+                unknownKind     = $unknownKind
                 reasons         = @($compat.reasons)
                 decision        = $decision
             }
             $enriched.Add($entry)
 
+            $all = @($compat.reasons)
+            $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
             if ($compat.gate -eq 'version-mismatch' -or $compat.gate -eq 'broken') {
-                $all = @($compat.reasons)
-                $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
                 $pending.Add([ordered]@{
-                        item    = "$profileName/$($dep.name)"
-                        why     = $why
-                        options = @('等上游适配后重试', '开版本豁免并进候选实测（需证据）', '保持现状')
+                        item       = "$profileName/$($dep.name)"
+                        why        = $why
+                        reasonKind = $compat.gate
+                        options    = @('等上游适配后重试', '开版本豁免并进候选实测（需证据）', '保持现状')
                     })
+            } elseif ($compat.gate -eq 'unknown' -and $unknownKind -ne 'no-declaration') {
+                if ($unknownKind -eq 'host-unknown') {
+                    $hostUnknownSeen = $true
+                } else {
+                    $options = if ($unknownKind -eq 'invalid-range') {
+                        @('修正/确认兼容声明后再判定', '进候选实测（需证据）', '保持现状')
+                    } else {
+                        @('运行时确认 peer 是否由宿主或客户端内置', '进候选实测（需证据）', '保持现状')
+                    }
+                    $pending.Add([ordered]@{
+                            item       = "$profileName/$($dep.name)"
+                            why        = $why
+                            reasonKind = $unknownKind
+                            options    = $options
+                        })
+                }
             } elseif ($updateAvailable) {
                 $pending.Add([ordered]@{
-                        item    = "$profileName/$($dep.name)"
-                        why     = "installed $($dep.installed), latest $latest"
-                        options = @('进候选做 A/B', '暂钉当前版本')
+                        item       = "$profileName/$($dep.name)"
+                        why        = "installed $($dep.installed), latest $latest"
+                        reasonKind = 'update-available'
+                        options    = @('进候选做 A/B', '暂钉当前版本')
                     })
             }
+        }
+
+        if ($hostUnknownSeen) {
+            $pending.Add([ordered]@{
+                    item       = "$profileName/host"
+                    why        = 'host version could not be resolved, so every compatibility claim is unknown'
+                    reasonKind = 'host-unknown'
+                    options    = @('修复/显式指定 DSH 安装后重扫', '保持现状，不做升级判定')
+                })
         }
 
         $snapshot = $null
@@ -206,7 +222,7 @@ try {
         }
 
         $profileResult = [ordered]@{
-            gate         = [ordered]@{ dumpDefaultExit = $gate.exit; warnings = $gate.warnings; note = $gate.note }
+            gate         = $gate
             snapshot     = if ($snapshot) { [ordered]@{ id = $snapshot.id; path = $snapshot.path; files = $snapshot.fileCount } } else { $null }
             dependencies = @($enriched)
         }
@@ -240,6 +256,8 @@ try {
     $durationMs = [int]((Get-Date) - $started).TotalMilliseconds
     $result = [ordered]@{
         ok           = ($scanned -gt 0)
+        status       = if ($scanned -gt 0) { 'completed' } else { 'no-profiles' }
+        gatesOk      = $gatesOk
         phase        = 'SCANNED'
         generatedAt  = $now
         mode         = 'scan'
@@ -262,6 +280,7 @@ try {
         lastScan      = $now
         lastReport    = $reportMd
         lastScanOk    = $result.ok
+        lastGatesOk   = $gatesOk
         profile       = $profileList
     }
     Write-TextAtomic -Path $statePath -Text ((ConvertTo-CanonicalJson -Value $state) + "`n")
@@ -269,14 +288,16 @@ try {
     Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase 'IDLE（只读扫描完成）' `
         -Summary "已扫描 $scanned 个 profile，共 $(@($pending).Count) 条待决事项。没有执行任何安装或切换。" `
         -ProductionState '未动。本阶段只读：只读 package.json / node_modules 元数据、跑 --dump-default-config、复制快照。' `
-        -RecoveryCommand "pwsh -File `$DSH_HOME\auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1 -Profiles $($profileList -join ',')" `
+        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', ($profileList -join ','))) `
         -Evidence ('- 报告：$DSH_HOME/auto-upgrade/reports/' + $stamp + '-scan.md' + "`n" + '- 快照：$DSH_HOME/auto-upgrade/snapshots/' + "`n" + '- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl') `
         -Now $now
 
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; durationMs = $durationMs })
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs })
 
     $summary = [ordered]@{
         ok          = $result.ok
+        status      = $result.status
+        gatesOk     = $gatesOk
         phase       = 'SCANNED'
         generatedAt = $now
         dsh         = $dsh.version

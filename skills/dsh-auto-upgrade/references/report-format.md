@@ -7,40 +7,44 @@
 ```text
 # 扫描报告 · <profile> · <ISO 时间>
 DSH 版本：<version>      git：<available|unavailable>
-闸门：dump-default exit=<n>，警告 <m> 条
+闸门：dump-default exit=<n>，timedOut=<bool>，耗时 <ms>，警告 <m> 条
 
 ## 1. 插件状态
 | 插件 | 来源 | 现值 | 声明 | 闸门 | 结论 |
+（unknown 区分为 no-declaration / host-unknown / peer-unresolved / invalid-range）
 
 ## 2. 功能变化
 （本次为只读扫描：仅列出声明变化；实际功能 diff 在 apply 报告中）
 
 ## 3. 待决事项
-- <条目的现象 / 影响 / 已做处置 / 可选动作 / 不处理后果>
+- <条目> [<reasonKind>]：现象 / 影响 / 可选动作 / 不处理后果
 ```
 
 JSON 侧同一份数据，字段：
 
 ```json
 {
-  "schemaVersion": 1,
+  "ok": true,
+  "status": "completed|no-profiles",
+  "gatesOk": true,
   "generatedAt": "<ISO>",
   "mode": "scan",
-  "home": "$DSH_HOME",
-  "dsh": { "version": "...", "source": "global-npm|unknown" },
+  "dsh": { "version": "...", "source": "portable-runtime|global-npm|command-prefix|unknown" },
   "tooling": { "git": true, "online": false },
   "profiles": {
     "<name>": {
-      "gate": { "dumpDefaultExit": 0, "warnings": 0 },
-      "snapshot": { "id": "...", "path": "..." },
+      "gate": { "gate": "dump-default", "ok": true, "exitCode": 0, "timedOut": false,
+                "warnings": 0, "note": null, "durationMs": 123, "error": null },
+      "snapshot": { "id": "...", "path": "...", "files": 3 },
       "dependencies": [
-        { "name": "...", "spec": "...", "kind": "npm|file|git|link",
+        { "name": "...", "spec": "...", "kind": "npm|file|git|link|workspace|unknown",
           "installed": "...", "engines": "...", "gate": "ok|version-mismatch|broken|unknown",
-          "decision": "upgrade|hold|pending", "evidence": ["..."] }
+          "unknownKind": "no-declaration|host-unknown|peer-unresolved|invalid-range|null",
+          "decision": "upgrade-available|hold|pending", "reasons": ["..."] }
       ]
     }
   },
-  "pending": [ { "item": "...", "why": "...", "options": ["..."] } ]
+  "pending": [ { "item": "...", "why": "...", "reasonKind": "...", "options": ["..."] } ]
 }
 ```
 
@@ -60,3 +64,6 @@ JSON 侧同一份数据，字段：
 - 路径一律写成 `$DSH_HOME/...`，不写真实用户名。
 - `token|key|secret|password` 的值替换为 `[REDACTED]`。
 - 报告里不出现凭据、cookie、账号、机器名。
+- 门禁证据只落 `ConvertTo-GateEvidence` 的白名单字段；原始 stdout/stderr 不落盘，
+  因为启动行可能含 token，错误日志可能含本机路径。需要排查时只在交互输出中给有界尾行，
+  且先脱敏。

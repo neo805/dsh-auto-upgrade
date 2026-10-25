@@ -29,6 +29,11 @@ $script:ManifestFileNames = @(
 # Literal placeholder used in generated documents; never expand the real home into them.
 $script:HomePlaceholder = '$DSH_HOME'
 
+function Get-ProfileManifestFileNames {
+    <# .SYNOPSIS Shared allowlist of live profile configuration files. #>
+    return @($script:ManifestFileNames)
+}
+
 function New-ProfileSnapshot {
     <#
     .SYNOPSIS  Copy the profile's manifest files into a snapshot dir and write manifest.json.
@@ -47,14 +52,15 @@ function New-ProfileSnapshot {
     }
 
     $files = @(Get-ChildItem -LiteralPath $profileDir -File |
-        Where-Object { $_.Length -le $script:MaxSnapshotFileBytes -and $script:ManifestFileNames -contains $_.Name } |
+        Where-Object { $script:ManifestFileNames -contains $_.Name } |
         Sort-Object Name)
 
     $entries = @(foreach ($file in $files) {
             [ordered]@{
-                path = $file.Name
-                size = $file.Length
-                hash = Get-FileHashHex -Path $file.FullName
+                path   = $file.Name
+                size   = $file.Length
+                hash   = Get-FileHashHex -Path $file.FullName
+                stored = ($file.Length -le $script:MaxSnapshotFileBytes)
             }
         })
 
@@ -65,7 +71,9 @@ function New-ProfileSnapshot {
     New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
 
     foreach ($file in $files) {
-        Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $filesDir $file.Name) -Force
+        if ($file.Length -le $script:MaxSnapshotFileBytes) {
+            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $filesDir $file.Name) -Force
+        }
     }
 
     $manifest = [ordered]@{
@@ -79,10 +87,11 @@ function New-ProfileSnapshot {
     Write-TextAtomic -Path (Join-Path $snapshotDir 'manifest.json') -Text ((ConvertTo-CanonicalJson -Value $manifest) + "`n")
 
     return [pscustomobject]@{
-        id      = $id
-        path    = $snapshotDir
-        fileCount = $files.Count
-        manifest = $manifest
+        id             = $id
+        path           = $snapshotDir
+        fileCount      = $files.Count
+        storedFileCount = @($entries | Where-Object { $_.stored }).Count
+        manifest       = $manifest
     }
 }
 
@@ -96,13 +105,21 @@ function Test-SnapshotIntegrity {
     $manifest = Get-JsonFile -Path $manifestPath
     $bad = [System.Collections.Generic.List[string]]::new()
     $checked = 0
+    $hashOnly = 0
     foreach ($entry in $manifest.files) {
+        $stored = $true
+        if ($entry -is [System.Collections.IDictionary]) {
+            if ($entry.Contains('stored')) { $stored = [bool]$entry['stored'] }
+        } elseif ($entry.PSObject.Properties.Name -contains 'stored') {
+            $stored = [bool]$entry.stored
+        }
+        if (-not $stored) { $hashOnly++; continue }
         $file = Join-Path (Join-Path $SnapshotDir 'files') $entry.path
         if (-not (Test-Path -LiteralPath $file)) { $bad.Add("$($entry.path): missing"); continue }
         $checked++
         if ((Get-FileHashHex -Path $file) -ne $entry.hash) { $bad.Add("$($entry.path): hash mismatch") }
     }
-    return [pscustomobject]@{ ok = ($bad.Count -eq 0); checked = $checked; mismatches = $bad.ToArray() }
+    return [pscustomobject]@{ ok = ($bad.Count -eq 0); checked = $checked; hashOnly = $hashOnly; mismatches = $bad.ToArray() }
 }
 
 function Write-ScanReport {
@@ -129,13 +146,19 @@ function Write-ScanReport {
         $lines.Add("### $profileName")
         $lines.Add('')
         $snapshotId = if ($profile.Contains('snapshot') -and $profile['snapshot']) { $profile['snapshot']['id'] } else { 'skipped (-NoSnapshot)' }
-        $undeclared = @($profile['dependencies'] | Where-Object { $_['gate'] -eq 'unknown' }).Count
-        $lines.Add("闸门：dump-default exit=$($profile.gate.dumpDefaultExit)，警告 $($profile.gate.warnings) 条；快照 ``$snapshotId``")
+        $unknownDeps = @($profile['dependencies'] | Where-Object { $_['gate'] -eq 'unknown' })
+        $undeclared = @($unknownDeps | Where-Object { $_['unknownKind'] -eq 'no-declaration' }).Count
+        $needsEvidence = @($unknownDeps | Where-Object { $_['unknownKind'] -ne 'no-declaration' })
+        $lines.Add("闸门：dump-default exit=$($profile.gate.exitCode)，timedOut=$($profile.gate.timedOut)，耗时 $($profile.gate.durationMs) ms，警告 $($profile.gate.warnings) 条；快照 ``$snapshotId``")
         if ($profile.gate.Contains('note') -and $profile.gate['note']) {
             $lines.Add("闸门说明：$($profile.gate['note'])")
         }
         if ($undeclared -gt 0) {
-            $lines.Add("未声明兼容范围：$undeclared 项（无 engines/peer 声明，不构成风险，仅记录）")
+            $lines.Add("未声明兼容范围：$undeclared 项（无 engines/peer 声明，仅记录，不单独构成风险）")
+        }
+        if ($needsEvidence.Count -gt 0) {
+            $kinds = ($needsEvidence | Group-Object { $_['unknownKind'] } | ForEach-Object { "$($_.Name)=$($_.Count)" }) -join '，'
+            $lines.Add("兼容性未知、需要证据：$($needsEvidence.Count) 项（$kinds）")
         }
         $lines.Add('')
         if (-not $profile.dependencies -or $profile.dependencies.Count -eq 0) {
@@ -163,7 +186,8 @@ function Write-ScanReport {
         $lines.Add('（无）')
     } else {
         foreach ($item in $Result.pending) {
-            $lines.Add("- **$($item.item)**：$($item.why)")
+            $kindLabel = if ($item.PSObject.Properties.Name -contains 'reasonKind' -and $item.reasonKind) { " [$($item.reasonKind)]" } else { '' }
+            $lines.Add("- **$($item.item)**$kindLabel：$($item.why)")
             foreach ($note in $item.options) { $lines.Add("  - 可选：$note") }
         }
     }
@@ -174,12 +198,22 @@ function Write-ScanReport {
     Write-TextAtomic -Path $Path -Text (($lines -join "`n") + "`n")
 }
 
-function Set-AutoUpgradeEntryFile {
+function Format-AutoUpgradeCommand {
     <#
-    .SYNOPSIS  Rewrite $DSH_HOME/AUTO-UPGRADE-START-HERE.md — the four answers, no DSH needed.
+    .SYNOPSIS  Build a copy-pasteable recovery command without expanding $env:DSH_HOME.
     #>
     param(
-        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$Script,
+        [string[]]$Arguments = @()
+    )
+    $command = "pwsh -File `$env:DSH_HOME/auto-upgrade/scripts/$Script"
+    if ($Arguments.Count -gt 0) { $command += ' ' + ($Arguments -join ' ') }
+    return $command
+}
+
+function Format-AutoUpgradeEntryText {
+    <# .SYNOPSIS Pure renderer for the four-question root entry file. #>
+    param(
         [Parameter(Mandatory = $true)][string]$Phase,
         [Parameter(Mandatory = $true)][string]$Summary,
         [Parameter(Mandatory = $true)][string]$ProductionState,
@@ -187,8 +221,7 @@ function Set-AutoUpgradeEntryFile {
         [Parameter(Mandatory = $true)][string]$Evidence,
         [Parameter(Mandatory = $true)][string]$Now
     )
-
-    $text = @"
+    return @"
 # DSH 自动升级 · 当前状态
 
 更新时间：$Now
@@ -214,13 +247,33 @@ reports/ 里最新一份报告一起给它。**先别重启 DSH**，让它先读
 
 > 本文件由 dsh-auto-upgrade 维护；它不依赖 DSH 能否启动，纯文件即可读。
 "@
-    # Strip the accidental extra blank line introduced by the heredoc on some editors.
+}
+
+function Set-AutoUpgradeEntryFile {
+    <#
+    .SYNOPSIS  Rewrite $DSH_HOME/AUTO-UPGRADE-START-HERE.md — the four answers, no DSH needed.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$Summary,
+        [Parameter(Mandatory = $true)][string]$ProductionState,
+        [Parameter(Mandatory = $true)][string]$RecoveryCommand,
+        [Parameter(Mandatory = $true)][string]$Evidence,
+        [Parameter(Mandatory = $true)][string]$Now
+    )
+
+    $text = Format-AutoUpgradeEntryText -Phase $Phase -Summary $Summary -ProductionState $ProductionState `
+        -RecoveryCommand $RecoveryCommand -Evidence $Evidence -Now $Now
     Write-TextAtomic -Path (Join-Path $DshHome 'AUTO-UPGRADE-START-HERE.md') -Text $text
 }
 
 Export-ModuleMember -Function @(
+    'Get-ProfileManifestFileNames'
     'New-ProfileSnapshot'
     'Test-SnapshotIntegrity'
     'Write-ScanReport'
+    'Format-AutoUpgradeCommand'
+    'Format-AutoUpgradeEntryText'
     'Set-AutoUpgradeEntryFile'
 )

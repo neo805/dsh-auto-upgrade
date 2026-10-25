@@ -2,26 +2,7 @@
 # Run: pwsh -File test/ps/Artifacts.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
-$script:Failures = [System.Collections.Generic.List[string]]::new()
-$script:Assertions = 0
-
-function Assert-Equal {
-    param($Expected, $Actual, [string]$Name)
-    $script:Assertions++
-    $e = if ($null -eq $Expected) { '<null>' } else { [string]$Expected }
-    $a = if ($null -eq $Actual) { '<null>' } else { [string]$Actual }
-    if ($e -cne $a) { $script:Failures.Add("$Name`n  expected: $e`n  actual  : $a") }
-}
-function Assert-True {
-    param([bool]$Condition, [string]$Name)
-    $script:Assertions++
-    if (-not $Condition) { $script:Failures.Add($Name) }
-}
-function Assert-Match {
-    param([string]$Text, [string]$Pattern, [string]$Name)
-    $script:Assertions++
-    if ($Text -notmatch $Pattern) { $script:Failures.Add("$Name`n  pattern: $Pattern`n  text   : $($Text.Substring(0, [Math]::Min(200, $Text.Length)))") }
-}
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Artifacts.psm1'
 if (-not (Test-Path $modulePath)) {
@@ -37,6 +18,7 @@ $snapshotRoot = Join-Path $tmp 'snapshots'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value '{"name":"web-profile","dependencies":{}}' -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value "- insert: []" -Encoding utf8
+Set-Content -Path (Join-Path $profileDir 'pnpm-lock.yaml') -Value ('x' * (1MB + 1)) -Encoding ascii
 
 try {
     # ------------------------------------------------------------ snapshot
@@ -44,16 +26,23 @@ try {
     Assert-Match $snap.id '^web\.\d{14}-[0-9a-f]{8}$' 'snapshot: id shape'
     Assert-True (Test-Path (Join-Path $snap.path 'manifest.json')) 'snapshot: manifest written'
     Assert-True (Test-Path (Join-Path (Join-Path $snap.path 'files') 'package.json')) 'snapshot: file copied'
-    Assert-Equal 2 $snap.fileCount 'snapshot: file count'
+    Assert-Equal 3 $snap.fileCount 'snapshot: file count includes hash-only files'
+    Assert-Equal 2 $snap.storedFileCount 'snapshot: stored file count excludes large files'
 
     $manifest = Get-Content (Join-Path $snap.path 'manifest.json') -Raw | ConvertFrom-Json
     Assert-Equal 'web' $manifest.profile 'snapshot: manifest profile'
-    Assert-Equal 2 @($manifest.files).Count 'snapshot: manifest entries'
+    Assert-Equal 3 @($manifest.files).Count 'snapshot: manifest entries include hash-only files'
     Assert-True (@($manifest.files | Where-Object { $_.path -eq 'package.json' -and $_.hash -match '^[0-9a-f]{64}$' }).Count -eq 1) 'snapshot: file hash recorded'
+    $largeEntry = $manifest.files | Where-Object { $_.path -eq 'pnpm-lock.yaml' }
+    Assert-True ($null -ne $largeEntry) 'snapshot: large file manifest entry retained'
+    Assert-True (-not $largeEntry.stored) 'snapshot: large file marked hash-only'
+    Assert-Match $largeEntry.hash '^[0-9a-f]{64}$' 'snapshot: large file hash retained'
+    Assert-True (-not (Test-Path (Join-Path (Join-Path $snap.path 'files') 'pnpm-lock.yaml'))) 'snapshot: large file body not copied'
 
     $ok = Test-SnapshotIntegrity -SnapshotDir $snap.path
     Assert-True $ok.ok 'snapshot: integrity ok'
-    Assert-Equal 2 $ok.checked 'snapshot: integrity checked count'
+    Assert-Equal 2 $ok.checked 'snapshot: integrity checked stored files'
+    Assert-Equal 1 $ok.hashOnly 'snapshot: integrity reports hash-only files'
 
     # tamper with a stored file -> integrity must fail
     Add-Content -Path (Join-Path (Join-Path $snap.path 'files') 'package.json') -Value 'tampered' -Encoding utf8
@@ -71,11 +60,12 @@ try {
         pending      = @([pscustomobject]@{ item = 'demo'; why = 'unit'; options = @('a', 'b') })
         profiles     = [ordered]@{
             web = [ordered]@{
-                gate         = [ordered]@{ dumpDefaultExit = 0; warnings = 0; note = $null }
+                gate         = [ordered]@{ exitCode = 0; timedOut = $false; durationMs = 12; warnings = 0; note = $null }
                 snapshot     = [ordered]@{ id = $snap.id; path = $snap.path; files = 2 }
                 dependencies = @(
-                    [ordered]@{ name = 'p-a'; kind = 'npm'; installed = '1.0.0'; spec = '1.0.0'; gate = 'ok'; decision = 'hold' }
-                    [ordered]@{ name = 'p-b'; kind = 'git'; installed = '0.1.0'; spec = 'github:x/y#abc'; gate = 'unknown'; decision = 'hold' }
+                    [ordered]@{ name = 'p-a'; kind = 'npm'; installed = '1.0.0'; spec = '1.0.0'; gate = 'ok'; unknownKind = $null; decision = 'hold' }
+                    [ordered]@{ name = 'p-b'; kind = 'git'; installed = '0.1.0'; spec = 'github:x/y#abc'; gate = 'unknown'; unknownKind = 'no-declaration'; decision = 'hold' }
+                    [ordered]@{ name = 'p-c'; kind = 'npm'; installed = '2.0.0'; spec = '2.0.0'; gate = 'unknown'; unknownKind = 'invalid-range'; decision = 'pending' }
                 )
             }
         }
@@ -87,6 +77,7 @@ try {
     Assert-Match $report '## 2\. 功能变化' 'report: section 2'
     Assert-Match $report '## 3\. 待决事项' 'report: section 3'
     Assert-Match $report '未声明兼容范围：1 项' 'report: undeclared counted'
+    Assert-Match $report '兼容性未知、需要证据：1 项（invalid-range=1）' 'report: unknown evidence need is separated'
     Assert-True ($report -notmatch [regex]::Escape($fixtureHome)) 'report: absolute home path must not leak'
     Assert-Match $report '\$DSH_HOME/auto-upgrade' 'report: placeholder used'
 

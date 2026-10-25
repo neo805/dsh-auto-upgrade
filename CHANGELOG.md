@@ -4,6 +4,117 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.4] - 2026-10-25
+
+Quality-only release: no new product surface. The transaction, switch CLI and verification
+lifecycle now fail closed under interruption and malformed input instead of trusting a
+recorded phase or a test-only shortcut.
+
+### Fixed
+
+- **Rollback is now recoverable after either rename.** A durable `rolling-back` intent and
+  a stable `discarded` evidence path are written before live is touched. Recovery recognises
+  an interrupted rollback and converges it instead of reporting a physically restored
+  profile as `manual`.
+- **`rolled-back` now describes the filesystem, not the catch branch.** Promotion only
+  writes that phase when live exists and quarantine is gone; ambiguous compensation becomes
+  `failed` with recovery evidence.
+- **Commit validates the activated shape for every phase.** Live and quarantine must exist
+  and the candidate must be consumed. Retrying a persisted `committed` transaction is
+  idempotent and repairs the entry/journal instead of throwing.
+- **Exactly one Switch action is accepted.** `-DryRun -Rollback` and `-DryRun -Commit` are
+  rejected before any lock or write. DryRun uses the same pure preflight as a real promotion,
+  and every mutation holds the transaction lock. Terminal Restore no-ops no longer overwrite
+  a newer active transaction in the entry file.
+- **Candidate installs have a hard timeout.** A hung pnpm process is killed with its tree,
+  the transaction becomes `failed`, and the lock is released. Gate start failures are returned
+  as structured evidence instead of escaping.
+- **Rehearsal is separated from promotable verification.** `-NoBoot` now produces phase
+  `rehearsed` and `readyToPromote=false`; only a candidate with dump+boot evidence and fully
+  written report/entry can be promoted. Candidate manifests and declared dependencies are
+  checked before gates.
+- **Unknown compatibility is classified.** `no-declaration`, `host-unknown`,
+  `peer-unresolved` and `invalid-range` are distinct. Only missing declarations stay on
+  `hold`; the rest enter pending with their reason. Gate evidence is projected through a
+  privacy-safe field list instead of dropping timeout/duration diagnostics.
+- **Registrar tests no longer touch the real DSH home.** Every `apply()` test uses a temporary
+  home; an unknown skill candidate now raises instead of silently returning the first skill.
+- Manifest names, test assertions and entry rendering are shared. Snapshots hash every
+  allow-listed file, store bodies only up to 1 MiB, and expose the hash-only count. Report
+  timestamps include milliseconds.
+
+### Verified
+
+- Web profile: rc.4 installed from the tarball; all 22 packaged files matched by SHA-256,
+  `cordis.patch.yml` and workspace remained unchanged, and the mounted executors reported
+  `0.1.1-rc.4`.
+- Web RPC session: `skills/list` showed `dsh-auto-upgrade` model-invocable and
+  `dsh-auto-upgrade-apply` with `modelInvocable=false`; a read-only scan produced report
+  `20261025-172407-675-scan.md`, `gatesOk=true`, 6 pending items, 1026 ms, and journal
+  seq 75–76 (`scan.start` / `scan.end`). No candidate, switch or restore was run.
+- Desktop profile: installed through `plugin_manager` (`application: applied`); all 22
+  packaged files matched by SHA-256, the live skill catalog gained `dsh-auto-upgrade`, and
+  the deployed executor reported rc.4. A Desktop restart and producer acceptance remain
+  outstanding.
+
+### Tests
+
+- 311 PowerShell assertions across 7 files (`test/ps/Run-All.ps1`), plus 12 Node tests.
+- New regressions cover both promotion crash windows, both rollback crash windows, ambiguous
+  compensation, commit-shape rejection and idempotent retry, every DryRun/action conflict,
+  lock-busy exit contracts, install timeout and lock release, rehearsal non-promotability,
+  candidate shape rejection, all four `unknown` kinds, explicit `.ps1` shim resolution,
+  hash-only snapshots, test-home isolation and unknown candidates.
+
+## [0.1.1-rc.3] - 2026-10-24
+
+Hardening pass over the M0/M1 execution path. No new product surface: the fixes are
+about making the existing transaction, gates and evidence trustworthy under interruption
+and malformed input.
+
+### Fixed
+
+- **Every mutation now holds the transaction lock.** Confirm, rollback, commit and
+  restore acquire `locks/upgrade.lock` and re-read the transaction inside it; a busy lock
+  returns exit code 3 instead of racing directory renames.
+- **Crash recovery uses the filesystem, not just `phase`.** `promoting` / `failed`
+  transactions are recovered from live/candidate/quarantine presence. Interruption after
+  the first or second rename is now idempotently recoverable; `Restore -DryRun` reports the
+  same action the real run will take.
+- **An activated candidate can no longer be mislabelled `rolled-back`.** If persistence
+  fails after the second rename, the record converges on `promoted` and the original stays
+  in quarantine for rollback.
+- **Compatibility checks fail closed.** Unsupported or malformed ranges become `unknown`
+  instead of `ok`; `~`, x-ranges, partial caret/tilde, OR sets and hyphen ranges are
+  evaluated with DSH's prerelease semantics.
+- **Scan uses the shared dump gate.** The duplicate implementation was removed; scans now
+  inject the selected `DSH_HOME`, honour a timeout and fail with structured evidence.
+- **Boot gate requires real evidence.** HTTP 200 needs `__DSH_BOOT__`, fatal activation
+  logs fail the gate, and the boot is allowed to settle before being judged. HTTP 401
+  remains a valid alive signal for cookie-authenticated Web.
+- **Host version and peer resolution share one installation resolver.** A portable
+  runtime under the scanned home wins over ambient global npm; volume checks use mount
+  identity instead of comparing only `GetPathRoot`.
+- **Recovery commands and entry-file state are current and valid.** Verify, switch,
+  commit and rollback update `AUTO-UPGRADE-START-HERE.md`; generated commands use
+  `$env:DSH_HOME`; the invalid `Invoke-AutoUpgradeVerify -Profiles` rollback hint is gone.
+- The stale M0-only contract test now asserts the real mutation boundary: only Verify
+  installs, and only into the candidate.
+
+### Tests
+
+- 220 PowerShell assertions across 7 files (`test/ps/Run-All.ps1`), plus 10 Node tests.
+- Added regressions for lock contention, both promotion crash windows, activation
+  persistence failure, failed-candidate restore, malformed ranges, explicit-home scans,
+  gate timeouts, marker/fatal boot evidence, portable host resolution and entry-file state.
+- SemVer evaluator differential-checked against the installed DSH host semantics over
+  256 version/range cases with zero mismatches.
+- Web profile installation and an autonomous **read-only** Web session scan were
+  completed on 2026-10-25: 21 installed files hashed with zero mismatches; the agent
+  session produced a `SCANNED` report and `scan.start` / `scan.end` journal entries in
+  21.8 s. A real Verify → Switch transaction on Web and the Desktop install/acceptance
+  were **not** performed; the offline suite is not a substitute for those steps.
+
 ## [0.1.1-rc.2] - 2026-10-24
 
 First real-upgrade rehearsal on DSH Web: `clearai-dsh` 0.5.5 → 0.5.6, then

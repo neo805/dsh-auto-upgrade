@@ -7,6 +7,7 @@ param(
 
 if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }
+    if ($env:FAKE_DUMP_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_DUMP_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_DUMP_WARN) { [Console]::Error.WriteLine('patch: entry ghost-row not found') }
     Write-Output '- id: fake-row'
     Write-Output "  name: 'fake-bundle'"
@@ -24,6 +25,10 @@ if ($Rest -contains '--port') {
     $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
     Write-Output "dsh web: http://127.0.0.1:$port/?token=fake"
     [Console]::Out.Flush()
+    if ($env:FAKE_BOOT_FATAL) {
+        [Console]::Error.WriteLine('fatal load failure: fake plugin did not activate')
+        [Console]::Error.Flush()
+    }
     while ($true) {
         $client = $listener.AcceptTcpClient()
         try {
@@ -34,8 +39,9 @@ if ($Rest -contains '--port') {
                 $line = $reader.ReadLine()
                 if ($null -eq $line -or $line -eq '') { break }
             }
-            $body = '<!doctype html><html><body>__DSH_BOOT__</body></html>'
-            $response = "HTTP/1.1 200 OK`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+            $status = if ($env:FAKE_BOOT_401) { '401 Unauthorized' } else { '200 OK' }
+            $body = if ($env:FAKE_BOOT_NO_MARKER -or $env:FAKE_BOOT_401) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
+            $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Flush()

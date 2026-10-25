@@ -52,3 +52,25 @@
 - **检查**：`Get-Command git`。
 - **判据**：标 `git-unavailable` 并降级报告；**扫描整体仍然 ok**，不因缺 git 失败。
   声明文件本身是纯文本，读写不依赖 git。
+
+## F9 回滚终态崩溃
+
+- **症状**：目录已经恢复，但事务仍是 `promoted`/`rolling-back`，下一次恢复报 `manual`。
+- **检查**：live、quarantine、稳定 `discarded` 三者是否存在；重新从磁盘读 tx，而不是
+  只信内存 phase。
+- **判据**：discarded 存在且 live 恢复、quarantine 为空 → 收敛为 `rolled-back`；三者
+  同时存在 → 人工处理。回滚前必须先落 `rolling-back` 意图。
+
+## F10 预演动作混线
+
+- **症状**：`-DryRun -Rollback` / `-DryRun -Commit` 实际改动生产，且绕过锁。
+- **检查**：Switch 的动作集合是否恰好一个；锁决策是否在动作分派之后。
+- **判据**：预演只能调用纯 planner，不得调用 rollback/commit/entry 写入；冲突参数在
+  加锁和任何写盘之前退出 3。
+
+## F11 安装挂起持有全局锁
+
+- **症状**：pnpm/网络卡住，verify 长期不返回，scan 与 restore 都被 `upgrade.lock` 拒绝。
+- **检查**：安装是否走统一的有界进程运行器；超时后整棵进程树是否被杀；锁是否在 finally
+  释放。
+- **判据**：`-InstallTimeoutMs` 到点即 failed，锁可再次获取；不接受无限等待。
