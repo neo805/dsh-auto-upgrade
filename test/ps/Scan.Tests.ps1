@@ -152,6 +152,23 @@ try {
     $corruptReportPath = Resolve-ScanReportPath -Summary $corruptSummary -HomeDir $corruptHome -Extension '.json'
     $corruptReport = Get-Content -LiteralPath $corruptReportPath -Raw | ConvertFrom-Json
     Assert-True (@($corruptReport.pending | Where-Object { $_.reasonKind -eq 'corrupt-transaction-record' }).Count -eq 1) 'scan-corrupt: pending queue names the corrupt record'
+    Remove-Item -LiteralPath (Join-Path $corruptTx 'T-corrupt.json') -Force
+    $recoveredRun = Invoke-Scan @($scan, '-DshHome', $corruptHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 0 $recoveredRun.code 'scan-recovered: a clean rescan succeeds'
+    $recoveredState = Get-Content -LiteralPath (Join-Path $corruptHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'IDLE' $recoveredState.phase 'scan-recovered: phase returns to idle'
+    Assert-Equal $null $recoveredState.attention 'scan-recovered: stale attention marker is cleared'
+
+    $emptyHome = Join-Path $tmp 'empty-home'
+    New-Item -ItemType Directory -Force -Path (Join-Path $emptyHome 'profiles') | Out-Null
+    $emptyRun = Invoke-Scan @($scan, '-DshHome', $emptyHome, '-Profiles', 'missing', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 3 $emptyRun.code 'scan-empty: no scannable profile needs a human'
+    $emptyJson = $emptyRun.json | ConvertFrom-Json
+    Assert-Equal 'no-profiles' $emptyJson.status 'scan-empty: status is explicit'
+    Assert-True (-not $emptyJson.ok) 'scan-empty: ok is false'
+    $emptyJournalLine = (Get-Content -LiteralPath (Join-Path $emptyHome 'auto-upgrade\journal.jsonl') | Select-Object -Last 1)
+    $emptyJournal = $emptyJournalLine | ConvertFrom-Json
+    Assert-True (-not [bool]$emptyJournal.ok) 'scan-empty: scan.end records the real outcome'
 
     $lockPath = Join-Path $fixtureHome 'auto-upgrade\locks\upgrade.lock'
     $lock = Enter-AutoUpgradeLock -Path $lockPath

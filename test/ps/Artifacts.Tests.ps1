@@ -105,6 +105,45 @@ try {
     Assert-Match $sensitiveText '\[REDACTED\]@example\.invalid' 'redaction: URL userinfo is replaced in reports'
     Assert-Match $sensitiveText '\[REDACTED\]' 'redaction: replacement marker is visible'
 
+    # ------------------------------------------------------------ retention
+    $retentionHome = Join-Path $tmp 'retention-home'
+    $retentionData = Join-Path $retentionHome 'auto-upgrade'
+    $snapshotRoot = Join-Path $retentionData 'snapshots'
+    $reportRoot = Join-Path $retentionData 'reports'
+    $baselineRoot = Join-Path $retentionData 'baseline'
+    New-Item -ItemType Directory -Force -Path $snapshotRoot, $reportRoot, $baselineRoot | Out-Null
+    $baseTime = [datetimeoffset]::Parse('2026-10-25T12:00:00+08:00')
+    for ($i = 0; $i -lt 7; $i++) {
+        $createdAt = $baseTime.AddMinutes(-$i).ToString('o')
+        $dir = Join-Path $snapshotRoot "demo.$($baseTime.AddMinutes(-$i).ToString('yyyyMMddHHmmss'))-abcdef12"
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $createdAt; files = @() }) -Compress) + "`n") -Encoding utf8
+    }
+    for ($i = 0; $i -lt 32; $i++) {
+        $stem = $baseTime.AddMinutes(-$i).ToString('yyyyMMdd-HHmmss-fff') + '-scan'
+        Set-Content -LiteralPath (Join-Path $reportRoot "$stem.json") -Value '{}' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $reportRoot "$stem.md") -Value '# report' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $baselineRoot "demo-$($baseTime.AddMinutes(-$i).ToString('yyyyMMdd-HHmmss-fff')).json") -Value '{}' -Encoding utf8
+    }
+    Set-Content -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.json') -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.md') -Value '# legacy' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $baselineRoot 'demo-20200101-000000.json') -Value '{}' -Encoding utf8
+    $retentionJournal = Join-Path $retentionData 'journal.jsonl'
+    $retention = Invoke-AutoUpgradeRetention -DshHome $retentionHome -JournalPath $retentionJournal
+    Assert-True $retention.ok 'retention: cleanup succeeds'
+    Assert-Equal 5 @(Get-ChildItem -LiteralPath $snapshotRoot -Directory).Count 'retention: five snapshots remain'
+    Assert-Equal 60 @(Get-ChildItem -LiteralPath $reportRoot -File).Count 'retention: thirty report pairs remain'
+    Assert-Equal 30 @(Get-ChildItem -LiteralPath $baselineRoot -File).Count 'retention: thirty baselines remain'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.json'))) 'retention: legacy report naming is bounded'
+    Assert-Match (Get-Content -LiteralPath $retentionJournal -Raw) 'retention\.delete' 'retention: deletions are journalled'
+
+    $activeTx = Join-Path $retentionData 'tx'
+    New-Item -ItemType Directory -Force -Path $activeTx | Out-Null
+    Set-Content -LiteralPath (Join-Path $activeTx 'active.json') -Value '{"txnId":"active","phase":"staged"}' -Encoding utf8
+    $skip = Invoke-AutoUpgradeRetention -DshHome $retentionHome -JournalPath $retentionJournal
+    Assert-Equal 'active-or-corrupt-transaction' $skip.skipped 'retention: active transaction blocks cleanup'
+    Assert-True (@(Get-ChildItem -LiteralPath $reportRoot -File).Count -eq 60) 'retention: active transaction deletes nothing'
+
     # ------------------------------------------------------------ entry file
     Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'IDLE' -Summary 'sum' -ProductionState 'untouched' `
         -RecoveryCommand 'pwsh -File restore.ps1' -Evidence '- journal' -Now '2026-10-18T21:00:00+08:00'
@@ -125,6 +164,7 @@ try {
     Assert-True ($sensitiveEntry -notmatch [regex]::Escape($fixtureHome)) 'entry-redaction: custom DSH_HOME is replaced'
     Assert-True ($sensitiveEntry -notmatch 'Sample') 'entry-redaction: foreign user directory is replaced'
     Assert-True ($sensitiveEntry -notmatch 'top-secret') 'entry-redaction: credentials are replaced'
+    Assert-Match $sensitiveEntry '\[REDACTED\]' 'entry-redaction: replacement marker is visible'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

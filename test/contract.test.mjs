@@ -1,9 +1,13 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFile, readdir, stat } from "node:fs/promises";
+import { execFile } from "node:child_process";
+import { promisify } from "node:util";
+import { dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 
 const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
+const execFileAsync = promisify(execFile);
 
 test("bundle patch inserts exactly one row, pointing at this package", async () => {
   const patch = await readFile(`${pkgRoot}/cordis.patch.yml`, "utf8");
@@ -38,4 +42,39 @@ test("mutation boundary: only verify installs, and only into the candidate", asy
   const verify = await readFile(`${dir}/Invoke-AutoUpgradeVerify.ps1`, "utf8");
   assert.match(verify, /\$candidateProfile/, "verify must keep the install rooted at the candidate profile");
   assert.match(verify, /'install',\s*'--ignore-scripts',\s*'--prefer-offline'/, "verify owns the candidate install");
+});
+
+test("packed artifact contains the runtime surface and no test/debug files", async () => {
+  const npmCli = join(dirname(process.execPath), "node_modules", "npm", "bin", "npm-cli.js");
+  const command = process.platform === "win32" ? process.execPath : "npm";
+  const args = process.platform === "win32"
+    ? [npmCli, "pack", "--dry-run", "--json", "--ignore-scripts"]
+    : ["pack", "--dry-run", "--json", "--ignore-scripts"];
+  const { stdout } = await execFileAsync(command, args, {
+    cwd: pkgRoot,
+    maxBuffer: 4 * 1024 * 1024,
+  });
+  const [pack] = JSON.parse(stdout);
+  const files = new Set(pack.files.map((entry) => entry.path.replaceAll("\\", "/")));
+  for (const required of [
+    "package.json",
+    "cordis.patch.yml",
+    "lib/index.js",
+    "skills/dsh-auto-upgrade/SKILL.md",
+    "skills/dsh-auto-upgrade-apply/SKILL.md",
+    "scripts/Invoke-AutoUpgradeScan.ps1",
+    "scripts/lib/AutoUpgrade.Core.psm1",
+    "README.md",
+    "README.zh.md",
+    "CHANGELOG.md",
+    "ROADMAP.md",
+    "LICENSE",
+  ]) {
+    assert.ok(files.has(required), `tarball is missing ${required}`);
+  }
+  for (const file of files) {
+    assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
+    assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
+  }
+  assert.equal(pack.entryCount, 22, "packaged file count changed; update the reviewed baseline deliberately");
 });

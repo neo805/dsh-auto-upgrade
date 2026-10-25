@@ -41,6 +41,18 @@ Assert-Match $spacedUserSafe '\$HOME\\private\\demo\.tgz' 'redaction: path suffi
 $forwardUserSafe = ConvertTo-AutoUpgradeSafeText -Text 'file:C:/Users/John Doe/private/demo.tgz'
 Assert-True ($forwardUserSafe -notmatch 'John Doe|Doe/private') 'redaction: forward-slash spaced user path is fully removed'
 Assert-Match $forwardUserSafe '\$HOME/private/demo\.tgz' 'redaction: forward-slash suffix remains readable'
+$endUserSafe = ConvertTo-AutoUpgradeSafeText -Text 'failed at C:\Users\John Doe'
+Assert-True ($endUserSafe -notmatch 'John Doe|Doe') 'redaction: spaced user path at end of text is fully removed'
+$endUnixSafe = ConvertTo-AutoUpgradeSafeText -Text 'failed at /home/Jane Doe'
+Assert-True ($endUnixSafe -notmatch 'Jane Doe|Doe') 'redaction: Unix spaced user path at end of text is fully removed'
+$structuredSecret = ConvertTo-AutoUpgradeSafeValue -Value ([ordered]@{
+        token = 'top-secret'; nested = [ordered]@{ clientSecret = 'nested-secret' }
+        list = @([ordered]@{ password = 'list-secret' }); json = '{"token":"json-secret"}'
+    })
+$structuredJson = ConvertTo-CanonicalJson -Value $structuredSecret
+Assert-True ($structuredJson -notmatch 'top-secret|nested-secret|list-secret|json-secret') 'redaction: structured credential values are removed'
+Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'clientSecret')) 'redaction: camelCase credential key is recognised'
+Assert-True (-not [bool](Test-AutoUpgradeSensitiveKey -Name 'tokenCount')) 'redaction: ordinary key is not over-redacted'
 
 # ---------------------------------------------------------------- hashing
 Assert-Equal 'e3b0c442' (Get-ShortHash -Text '' -Length 8) 'hash: empty string sha256 prefix'
@@ -140,12 +152,24 @@ try {
     $missing = Read-Journal -Path (Join-Path $tmp 'nope.jsonl')
     Assert-Equal 0 $missing.entries.Count 'journal: missing file yields empty'
 
+    $damagedJournal = Join-Path $tmp 'damaged.jsonl'
+    Set-Content -LiteralPath $damagedJournal -Value @('{"seq":5,"op":"old"}', '{"op":"missing-seq"}', '{torn') -Encoding utf8
+    Add-JournalEntry -Path $damagedJournal -Phase 'SCANNING' -Target 'web' -Op 'after-damage' -Ok $true
+    $afterDamage = Read-Journal -Path $damagedJournal
+    Assert-Equal 6 $afterDamage.entries[-1].seq 'journal: append uses maximum valid seq after damage'
+    $sparseJournal = Join-Path $tmp 'sparse.jsonl'
+    Set-Content -LiteralPath $sparseJournal -Value @('{"seq":10,"op":"ten"}', '{"seq":3,"op":"three"}') -Encoding utf8
+    Add-JournalEntry -Path $sparseJournal -Phase 'SCANNING' -Target 'web' -Op 'sparse' -Ok $true
+    $afterSparse = Read-Journal -Path $sparseJournal
+    Assert-Equal 11 $afterSparse.entries[-1].seq 'journal: append follows the highest historical seq'
+
     $secureHome = Join-Path $tmp 'secure-home'
     $secureJournal = Join-Path $secureHome 'auto-upgrade\journal.jsonl'
     Add-JournalEntry -Path $secureJournal -Phase 'CANDIDATE' -Target 'web' -Op 'test.secret' -Ok $false `
         -Detail @{ error = "token=top-secret under $secureHome\shadow" }
     $secureText = Get-Content -LiteralPath $secureJournal -Raw
     Assert-True ($secureText -notmatch 'top-secret') 'journal: credential values are redacted'
+    Assert-Match $secureText '\[REDACTED\]' 'journal: redaction marker is persisted'
     Assert-True ($secureText -notmatch [regex]::Escape($secureHome)) 'journal: DSH_HOME is replaced'
     Assert-Match $secureText '\$DSH_HOME' 'journal: placeholder is persisted'
 

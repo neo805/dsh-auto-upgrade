@@ -114,12 +114,22 @@ try {
     Assert-Equal 'preserve-corrupt-entry' (Get-Content -LiteralPath $corruptEntry -Raw).Trim() 'entry: corrupt record leaves existing entry untouched'
 
     # ------------------------------------------------------------ schema + explicit evidence
-    $live = Join-Path $tmp 'tx\profiles\demo'
-    $candidate = Join-Path $data 'shadow\T1\profiles\demo'
+    $live = Join-Path $tmp 'home\profiles\demo'
+    $candidate = Join-Path $data 'shadow\T1\home\profiles\demo'
     New-ProfileFixture -Path $live -Version '1.0.0'
     New-ProfileFixture -Path $candidate -Version '1.1.0'
+    New-Item -ItemType Directory -Force -Path (Join-Path $candidate 'node_modules\demo-plugin') | Out-Null
+    Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\index.js') -Value 'module.exports = 1' -Encoding utf8
     $txn = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $live -CandidatePath $candidate -Now '2026-10-25T01:00:00+08:00' -TxnId 'T1'
-    Assert-Equal 3 $txn.schemaVersion 'txn: schema v3'
+    Assert-Equal 4 $txn.schemaVersion 'txn: schema v4'
+    $contextHome = Join-Path $tmp 'home'
+    $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $txn -DshHome $contextHome -DataDir $data)
+    Assert-Equal 0 $contextProblems.Count 'context: paths belong to the current home'
+    $copiedHome = Join-Path $tmp 'copied-home'
+    $copiedData = Join-Path $copiedHome 'auto-upgrade'
+    $copiedProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $txn -DshHome $copiedHome -DataDir $copiedData)
+    Assert-True ($copiedProblems.Count -gt 0) 'context: a copied home cannot reuse old absolute paths'
+    Assert-Match ($copiedProblems -join ';') 'another home' 'context: foreign-home paths are named'
     Assert-Match $txn.baseManifestFingerprint '^[0-9a-f]{64}$' 'txn: base fingerprint recorded'
     Assert-Match $txn.baseOwnershipFingerprint '^[0-9a-f]{64}$' 'txn: base ownership fingerprint recorded'
     Assert-Equal $false $txn.evidenceComplete 'txn: evidence starts false'
@@ -128,10 +138,13 @@ try {
     $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
     Assert-Match $txn.candidateManifestFingerprint '^[0-9a-f]{64}$' 'txn: candidate fingerprint recorded'
     Assert-Match $txn.candidateOwnershipFingerprint '^[0-9a-f]{64}$' 'txn: candidate ownership fingerprint recorded'
+    Assert-Match $txn.candidateContentFingerprint '^[0-9a-f]{64}$' 'txn: candidate content fingerprint recorded'
+    Assert-True ([int]$txn.candidateContentFileCount -ge 2) 'txn: candidate content includes node_modules files'
     Assert-True ($txn.baseManifestFingerprint -ne $txn.candidateManifestFingerprint) 'txn: distinct fingerprints'
     $evidencePath = Join-Path $tmp 'evidence.json'
     $evidenceFixture = [ordered]@{
-        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        schemaVersion = 3; txnId = 'T1'; profile = 'demo'
+        gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidenceFixture) + "`n")
@@ -145,9 +158,30 @@ try {
     $plan = Get-AutoUpgradePromotePlan -Record $txn
     Assert-True $plan.canExecute 'planner: finalized matching txn is promotable'
 
+    $candidateCode = Join-Path $candidate 'node_modules\demo-plugin\index.js'
+    Set-Content -LiteralPath $candidateCode -Value 'module.exports = 2' -Encoding utf8
+    $contentPlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $contentPlan.canExecute) 'planner: changed candidate code is refused'
+    Assert-Match ($contentPlan.errors -join ';') 'content changed' 'planner: code change is named'
+    Set-Content -LiteralPath $candidateCode -Value 'module.exports = 1' -Encoding utf8
+
+    $foreignPath = Join-Path $tmp 'evidence-foreign.json'
+    $foreign = [ordered]@{}
+    foreach ($key in $evidenceFixture.Keys) { $foreign[$key] = $evidenceFixture[$key] }
+    $foreign['txnId'] = 'T-other'
+    Write-TextAtomic -Path $foreignPath -Text ((ConvertTo-CanonicalJson -Value $foreign) + "`n")
+    $foreignRecord = [ordered]@{}
+    foreach ($key in $txn.Keys) { $foreignRecord[$key] = $txn[$key] }
+    $foreignRecord['reportPath'] = $foreignPath
+    $foreignRecord['reportHash'] = Get-FileHashHex -Path $foreignPath
+    $foreignPlan = Get-AutoUpgradePromotePlan -Record $foreignRecord
+    Assert-True (-not $foreignPlan.canExecute) 'planner: evidence from another transaction is refused'
+    Assert-Match ($foreignPlan.errors -join ';') "txnId 'T-other'" 'planner: foreign report identity is named'
+
     $pendingPath = Join-Path $tmp 'evidence-pending.json'
     $pendingFixture = [ordered]@{
-        schemaVersion = 3; gatePassed = $true; finalized = $false; evidenceComplete = $false
+        schemaVersion = 3; txnId = 'T1'; profile = 'demo'
+        gatePassed = $true; finalized = $false; evidenceComplete = $false
         readyToPromote = $false; verificationLevel = 'pending'
     }
     Write-TextAtomic -Path $pendingPath -Text ((ConvertTo-CanonicalJson -Value $pendingFixture) + "`n")
@@ -157,7 +191,7 @@ try {
     $pendingRecord['reportHash'] = Get-FileHashHex -Path $pendingPath
     $pendingPlan = Get-AutoUpgradePromotePlan -Record $pendingRecord
     Assert-True (-not $pendingPlan.canExecute) 'planner: matching-hash pending report is still refused'
-    Assert-Match ($pendingPlan.errors -join ';') 'not the finalized evidence' 'planner: pending evidence is named'
+    Assert-Match ($pendingPlan.errors -join ';') 'finalized is not true' 'planner: pending evidence is named'
 
     $evidenceBackup = Join-Path $tmp 'evidence-backup.json'
     Copy-Item -LiteralPath $evidencePath -Destination $evidenceBackup -Force
@@ -221,7 +255,13 @@ try {
     $stale = New-AutoUpgradeTransaction -DataDir (Join-Path $tmp 'stale-data') -Profile 'demo' -LivePath $staleLive -CandidatePath $staleCandidate -Now '2026-10-25T02:00:00+08:00' -TxnId 'S1'
     $stale = Set-AutoUpgradePhase -Record $stale -Phase 'staged' -JournalPath (Join-Path $tmp 'stale-data\journal.jsonl')
     $stale = Set-AutoUpgradeCandidateFingerprint -Record $stale
-    $stale = Complete-AutoUpgradeVerification -Record $stale -JournalPath (Join-Path $tmp 'stale-data\journal.jsonl') -ReadyToPromote $true -ReportPath $evidencePath -ReportHash $evidenceHash
+    $staleEvidencePath = Join-Path $tmp 'stale-evidence.json'
+    $staleEvidence = [ordered]@{
+        schemaVersion = 3; txnId = 'S1'; profile = 'demo'; gatePassed = $true
+        finalized = $true; evidenceComplete = $true; readyToPromote = $true; verificationLevel = 'verified'
+    }
+    Write-TextAtomic -Path $staleEvidencePath -Text ((ConvertTo-CanonicalJson -Value $staleEvidence) + "`n")
+    $stale = Complete-AutoUpgradeVerification -Record $stale -JournalPath (Join-Path $tmp 'stale-data\journal.jsonl') -ReadyToPromote $true -ReportPath $staleEvidencePath -ReportHash (Get-FileHashHex -Path $staleEvidencePath)
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stale.quarantinePath) | Out-Null
     Move-Item -LiteralPath $staleLive -Destination $stale.quarantinePath
     Move-Item -LiteralPath $staleCandidate -Destination $staleLive

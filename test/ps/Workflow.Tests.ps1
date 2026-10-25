@@ -191,6 +191,8 @@ try {
     Assert-Equal 'failed' $vReport3.verificationLevel 'verify-report: failed gate is not labelled verified'
     Assert-True (-not $vReport3.readyToPromote) 'verify-report: failed gate is not promotable'
     Assert-True (-not $vReport3.evidenceComplete) 'verify-report: failed gate has incomplete evidence'
+    $v3MdPath = [System.IO.Path]::ChangeExtension($vReport3Path, '.md')
+    Assert-Match (Get-Content -LiteralPath $v3MdPath -Raw) '验证级别：failed' 'verify-report: failed markdown states failed, not pending'
     $r3 = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome)
     Assert-Equal 0 $r3.code 'workflow: restore auto-selects a failed candidate'
     $rj3 = $r3.json | ConvertFrom-Json
@@ -410,6 +412,7 @@ try {
         Assert-Equal 0 $c10Retry.code 'commit-repair: idempotent Commit retry exits 0'
         Assert-True ($null -ne $cj10Retry.PSObject.Properties['alreadyCommitted'] -and [bool]$cj10Retry.alreadyCommitted) ('commit-repair: retry reports already committed :: ' + $c10Retry.text)
         Assert-True ($null -ne $cj10Retry.PSObject.Properties['entryUpdated'] -and [bool]$cj10Retry.entryUpdated) ('commit-repair: retry repairs the entry :: ' + $c10Retry.text)
+        Assert-True ($null -ne $cj10Retry.PSObject.Properties['changed'] -and [bool]$cj10Retry.changed) 'commit-repair: retry reports the entry repair as changed'
         Assert-Equal $null (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'commit-repair: retry clears the active owner'
 
         $candidate11 = Join-Path $tmp 'candidate11'
@@ -430,6 +433,31 @@ try {
         Assert-True (-not [string]::IsNullOrWhiteSpace([string]$vj11.outputError)) 'output-path: error is structured in stdout'
         Assert-Match (Get-Content -LiteralPath $entryPath -Raw) 'VERIFIED' 'output-path: final entry remains VERIFIED'
         Assert-True ((Get-Content -LiteralPath $entryPath -Raw) -notmatch 'FAILED') 'output-path: final entry is not downgraded'
+
+        $copiedHome = Join-Path $tmp 'copied-home'
+        Copy-Item -LiteralPath $fixtureHome -Destination $copiedHome -Recurse -Force
+        $copiedRestore = Invoke-Script @($restoreScript, '-DshHome', $copiedHome, '-TxnId', $vj11.txnId)
+        Assert-Equal 2 $copiedRestore.code 'context: copied home restore is refused'
+        Assert-Match $copiedRestore.text 'another home' 'context: copied home refusal names the foreign path'
+        Assert-File (Join-Path $copiedHome 'profiles\demo\package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'context: copied live is untouched'
+
+        $s11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Confirm')
+        Assert-Equal 0 $s11.code 'rollback-repair: switch succeeds'
+        $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $r11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback')
+        } finally {
+            $entryLock.Dispose()
+        }
+        $rj11 = $r11.json | ConvertFrom-Json
+        Assert-Equal 2 $r11.code 'rollback-repair: entry failure returns failure after physical rollback'
+        Assert-Equal 'rolled-back' $rj11.phase 'rollback-repair: physical phase is rolled-back'
+        Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'rollback-repair: live was restored before entry failure'
+        $r11Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback')
+        $rj11Retry = $r11Retry.json | ConvertFrom-Json
+        Assert-Equal 0 $r11Retry.code 'rollback-repair: same Rollback retry succeeds'
+        Assert-True ([bool]$rj11Retry.changed) 'rollback-repair: retry reports the repaired entry'
+        Assert-Equal $null (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'rollback-repair: retry clears the active owner'
     } finally {
         $env:FAKE_BOOT_WRITE_SETTINGS = $savedPostcheckSettings
         $env:FAKE_BOOT_NO_MARKER = $savedPostcheckMarker

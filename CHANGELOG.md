@@ -4,6 +4,83 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.7] - 2026-10-25
+
+Quality-only release: the candidate that is promoted now carries a proof over its actual
+files, the persisted evidence is bound to its transaction, privacy redaction covers
+structured values, and every “success” path agrees with its exit code and journal.
+
+### Fixed
+
+- **The verified candidate now includes its code.** Transaction schema v4 adds
+  `candidate-content-v1`, a deterministic digest over every physical file under the staged
+  profile (including `node_modules`; reparse points are recorded, not followed). DryRun and
+  Confirm recompute it before touching live, so editing only plugin JavaScript after Verify
+  is refused.
+- **Evidence and paths are bound to the current transaction.** One validator checks report
+  schema, `txnId`, profile and readiness in both the finalizer and planner. Switch/Restore
+  reject a copied home whose transaction record still points at another installation.
+- **Structured credentials no longer survive redaction.** Sensitive dictionary/PSObject keys
+  such as `token`, `clientSecret` and `password` are replaced wholesale; quoted JSON keys and
+  user paths at end-of-text are covered. Tests now use real dummy secrets instead of
+  asserting against an input that was already redacted.
+- **Dump success requires YAML shape.** Exit 0 with empty, garbage or mapping output fails;
+  a non-empty top-level YAML sequence is required. The host serializer remains the authority
+  for YAML semantics; the gate only rejects the failure modes that could make an error shim
+  look healthy.
+- **Boot evidence cannot pass after the process exits.** Liveness is checked after the final
+  drain even when `SettleSeconds=0`. A process-start failure no longer masks the original
+  error while cleaning temp files.
+- **Scan/CLI truthfulness.** Zero scannable profiles exits 3 and journals `scan.end.ok=false`;
+  `state.attention` is cleared after corruption is repaired. Verify returns 1 for unexpected
+  errors while install/shape failures remain 2. Failed verification Markdown says `failed`,
+  not `pending`.
+- **Terminal retries repair their state.** Switch and Restore share an owner-aware terminal
+  finalizer; a repeated Rollback repairs entry/active ownership, and a Commit repair reports
+  `changed=true` when it actually writes.
+- **Journal sequence survives damaged tails.** Append reads the maximum valid historical
+  `seq` instead of trusting the last line, preventing duplicated or regressed audit IDs.
+- **Evidence retention is bounded.** After a successful scan, old snapshots (5 per profile),
+  report JSON/MD pairs (30) and scan baselines (30 per profile) are removed under the lock,
+  with every deletion journalled. Cleanup is suspended while any transaction is active or
+  corrupt, and malformed artifact names are left untouched.
+
+### Changed
+
+- Transaction schema is **v4**. rc.6 transactions must be finished or restored before
+  installing rc.7; they cannot be promoted because they lack a candidate-content proof.
+- `Add-JournalEntry` now derives the next sequence from all valid records.
+- The dump-gate contract is documented as “non-empty top-level YAML sequence”, not a second
+  YAML semantic parser.
+
+### Tests
+
+- 586 PowerShell assertions across 8 files, plus 15 Node tests.
+- New coverage includes candidate-code tamper refusal, foreign evidence and copied-home
+  refusal, structured/JSON/end-of-text redaction, three malformed dump shapes, post-probe
+  exit, no-profile exit/journal state, repaired attention state, retention limits and active
+  transaction suspension, default pnpm success E2E, Commit repair `changed`, and packed
+  artifact contents.
+
+### Verified
+
+- Final artifact `dsh-auto-upgrade-0.1.1-rc.7.tgz`: 22 files; its SHA-256 is recorded in the
+  delivery report outside the tarball so the changelog does not hash itself.
+- Web profile: rc.7 installed; 21/22 files byte-identical and `package.json` semantically
+  identical after pnpm key normalization. Deployed executor stamp
+  `0.1.1-rc.7 2acc2af…`; all 8 executor files matched source.
+- Web real-machine RPC `session-bb65752d-684d-4d77-b7ac-198d5ff443a6`: both skills present
+  (`dsh-auto-upgrade` model-invocable, apply not model-invocable); read-only scan
+  `20261025-230111-655-scan.md` returned `ok=true`, `gatesOk=true`, 6 pending, 1202 ms.
+  Report contained no real home, username or repository path. Retention left 30 report
+  groups and 5 web snapshots.
+- Desktop profile: rc.7 installed and then disabled (`include:auto-upgrade-skill=enabled:false`);
+  21/22 files matched with the same `package.json` normalization. No real Desktop transaction
+  was executed.
+- `plugin_check` reported only the pre-existing unrelated `dsh-excel-chat` compatibility
+  finding.
+- No `git push` or tag is part of this release until the producer explicitly approves it.
+
 ## [0.1.1-rc.6] - 2026-10-25
 
 Quality-only release: the existing single-plugin loop is made trustworthy under postcheck,

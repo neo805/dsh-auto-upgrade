@@ -19,6 +19,20 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 ## Accepted technical residue
 
+- **Early child processes can escape the job object.** The launcher is assigned to a Windows
+  Job Object after `Process.Start()`, so a child spawned in that short window is not covered.
+  The current regression proves cleanup after assignment; a suspended-process assignment is
+  deferred because it requires a native process-creation path.
+- **Gate output files grow until the child exits.** stdout/stderr are drained into temp files
+  with bounded reads but no bounded writer. A hostile or runaway child can consume disk during
+  the timeout window. A ring/truncated writer is deferred until the process-capture layer is
+  redesigned.
+- **Boot deadlines are wall-clock budgets.** Millisecond deadline/reporting uses `Get-Date`
+  and the HTTP probe rounds up to whole seconds; sub-second budgets are best-effort. Switching
+  to `Stopwatch` plus a millisecond cancellation token is deferred.
+- **Crash tests stage the filesystem rather than killing a real child.** Promotion/rollback
+  recovery branches are covered by deterministic fixture mutations; two process-kill cases
+  (after promote intent and after the first rollback rename) remain future fault injection.
 - **Transaction inventory is read more than once per entry update.** Owner lookup and a
   missing-state fallback can enumerate `tx/*.json` twice. Records are small and the command
   lock prevents races, so a single-pass inventory refactor is deferred until record counts or
@@ -56,6 +70,7 @@ or explicitly retired; it must not be silently dropped from a release report.
 ## Compatibility
 
 - `engines.dsh`: `>=0.2.0-rc.1 <0.3.0-0`.
-- Transaction schema: v3 (strict manifest + post-activation ownership fingerprints).
-- Candidate verification report schema: v3 (pending → final publication).
+- Transaction schema: v4 (strict manifest + post-activation ownership + candidate-content proof).
+  rc.6/v3 records cannot be promoted; finish or restore them before installing rc.7.
+- Candidate verification report schema: v3 (pending → final publication, now bound to txnId/profile).
 - No runtime npm dependencies and no `@deepseek-ai/*` import in the registrar.

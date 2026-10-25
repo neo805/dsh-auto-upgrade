@@ -45,6 +45,16 @@ try {
     Assert-True (-not $missing.ok) 'dump: missing executable is a structured gate failure'
     Assert-Match $missing.error 'not found' 'dump: missing executable explained'
 
+    $empty = With-Env @{ FAKE_DUMP_OUTPUT = 'empty' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
+    Assert-True (-not $empty.ok) 'dump: empty yaml is refused'
+    Assert-Match $empty.error 'no YAML' 'dump: empty output is named'
+    $garbage = With-Env @{ FAKE_DUMP_OUTPUT = 'garbage' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
+    Assert-True (-not $garbage.ok) 'dump: garbage is refused'
+    Assert-Match $garbage.error 'not a top-level YAML sequence' 'dump: garbage is named'
+    $mapping = With-Env @{ FAKE_DUMP_OUTPUT = 'mapping' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
+    Assert-True (-not $mapping.ok) 'dump: a mapping is not a sequence'
+    Assert-Match $mapping.error 'not a top-level YAML sequence' 'dump: mapping is named'
+
     # ------------------------------------------------------------ boot gate
     $boot = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0
     Assert-True $boot.ok "boot: ok ($($boot.error))"
@@ -63,6 +73,10 @@ try {
     $unauth = With-Env @{ FAKE_BOOT_401 = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
     Assert-True $unauth.ok 'boot: 401 remains alive'
     Assert-Equal 401 $unauth.status 'boot: 401 status recorded'
+
+    $exitAfter = With-Env @{ FAKE_BOOT_EXIT_AFTER_PROBE = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True (-not $exitAfter.ok) 'boot: exit after probe cannot pass with zero settle'
+    Assert-Match $exitAfter.error 'exited before' 'boot: post-probe exit is named'
 
     $hung = With-Env @{ FAKE_BOOT_MODE = 'hang' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 -SettleSeconds 0 }
     Assert-True (-not $hung.ok) 'boot: hang fails'

@@ -72,6 +72,10 @@ try {
     }
     $record = Read-TransactionRecord -Path $recordPath
     $null = Assert-AutoUpgradeProfileName -Profile ([string]$record.profile)
+    $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
+    if ($contextProblems.Count -gt 0) {
+        throw "transaction path context is invalid: $($contextProblems -join '; ')"
+    }
     $plan = Get-AutoUpgradeRecoveryPlan -Record $record
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $record.profile)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
@@ -103,16 +107,15 @@ try {
         $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
         if ($owner -eq $TxnId) {
             $restored = $record.phase -eq 'rolled-back'
-            $repairEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
+            $repairEntry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
                 -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
                 -ProductionState '生产面可用；入口在失败后已由幂等恢复补齐。' `
                 -RecoveryCommand $recoveryScan `
                 -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
                 -Now (Get-Date).ToString('o')
             if (-not $repairEntry.written) { throw "restore entry repair was skipped for '$($repairEntry.skippedFor)'" }
-            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
             Write-Result ([ordered]@{
-                    ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId
+                    ok = $true; changed = [bool]$repairEntry.changed; phase = $record.phase; txnId = $TxnId
                     message = 'terminal transaction entry and active owner repaired'
                 }) 0
         }
@@ -123,16 +126,15 @@ try {
     }
 
     $restored = $record.phase -eq 'rolled-back'
-    $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
+    $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
         -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
         -ProductionState '生产面可用；如需再次升级，重新跑 verify 生成新候选。' `
         -RecoveryCommand $recoveryScan `
         -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
     if (-not $entryResult.written) { throw "restore entry ownership moved to '$($entryResult.skippedFor)'" }
-    $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
 
-    Write-Result ([ordered]@{ ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId }) 0
+    Write-Result ([ordered]@{ ok = $true; changed = [bool]$entryResult.changed; phase = $record.phase; txnId = $TxnId }) 0
 } catch {
     $message = $_.Exception.Message
     $actualPhase = if ($null -ne $record) { [string]$record.phase } else { 'RESTORE' }

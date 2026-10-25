@@ -38,7 +38,6 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 $resolvedHome = Resolve-DshHome -Override $DshHome
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
-$entryPath = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
 $record = $null
 $lock = $null
 $actionStartPhase = $null
@@ -122,6 +121,10 @@ try {
     $actionStartPhase = [string]$record.phase
     $profileName = [string]$record.profile
     $null = Assert-AutoUpgradeProfileName -Profile $profileName
+    $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
+    if ($contextProblems.Count -gt 0) {
+        throw "transaction path context is invalid: $($contextProblems -join '; ')"
+    }
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $profileName)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
 
@@ -143,27 +146,45 @@ try {
     if ($mode -eq 'Rollback') {
         $plan = Get-AutoUpgradeRecoveryPlan -Record $record
         if ($plan.action -eq 'noop') {
+            $state = Get-AutoUpgradeState -DshHome $resolvedHome
+            $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+            if ($owner -ne $TxnId) {
+                Write-Result ([ordered]@{
+                        ok = $true; changed = $false; phase = $record.phase; txnId = $TxnId
+                        message = 'nothing to roll back; entry file left untouched'
+                    }) 0
+            }
+            $isAbort = $record.phase -eq 'aborted'
+            $repair = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+                -Phase "IDLE（$(if ($isAbort) { '已终止' } else { '已回滚' }) $TxnId）" `
+                -Summary "事务 $TxnId 已处理：$(if ($isAbort) { '候选已丢弃，生产未动' } else { '生产已恢复为切换前版本' })。" `
+                -ProductionState '生产面已恢复；候选/原版证据保留在 auto-upgrade 下。' `
+                -RecoveryCommand $recoveryScan `
+                -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now (Get-Date).ToString('o')
+            if (-not $repair.written) { throw "rollback entry repair was skipped for '$($repair.skippedFor)'" }
             Write-Result ([ordered]@{
-                    ok = $true; changed = $false; phase = $record.phase; txnId = $TxnId
-                    message = 'nothing to roll back; entry file left untouched'
+                    ok = $true; changed = [bool]$repair.changed; phase = $record.phase; txnId = $TxnId
+                    message = 'terminal rollback entry and active owner repaired'
                 }) 0
         }
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
         $isAbort = $record.phase -eq 'aborted'
-        $rollbackEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（$(if ($isAbort) { '已终止' } else { '已回滚' }) $TxnId）" `
+        $rollbackEntry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+            -Phase "IDLE（$(if ($isAbort) { '已终止' } else { '已回滚' }) $TxnId）" `
             -Summary "事务 $TxnId 已处理：$(if ($isAbort) { '候选已丢弃，生产未动' } else { '生产已恢复为切换前版本' })。" `
             -ProductionState '生产面已恢复；候选/原版证据保留在 auto-upgrade 下。' `
             -RecoveryCommand $recoveryScan `
             -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
             -Now (Get-Date).ToString('o')
         if (-not $rollbackEntry.written) { throw "rollback entry ownership moved to '$($rollbackEntry.skippedFor)'" }
-        $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
         Write-Result ([ordered]@{ ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId }) 0
     }
 
     if ($mode -eq 'Commit') {
         $completion = Complete-Transaction -Record $record -JournalPath $journalPath
-        $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已提交 $TxnId）" `
+        $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+            -Phase "IDLE（已提交 $TxnId）" `
             -Summary "事务 $TxnId 已提交；现役 profile 保持候选版本。" `
             -ProductionState '已提交：现役目录为已验收版本；原版仍保留在 quarantine/ 下。' `
             -RecoveryCommand $recoveryScan `
@@ -172,9 +193,10 @@ try {
         if (-not $completion.alreadyCommitted -and -not $entryResult.written) {
             throw "commit entry ownership moved to '$($entryResult.skippedFor)'"
         }
-        $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
         Write-Result ([ordered]@{
-                ok = $true; changed = (-not [bool]$completion.alreadyCommitted); phase = 'committed'; txnId = $TxnId
+                ok = $true
+                changed = ((-not [bool]$completion.alreadyCommitted) -or [bool]$entryResult.changed)
+                phase = 'committed'; txnId = $TxnId
                 alreadyCommitted = [bool]$completion.alreadyCommitted
                 entryUpdated = [bool]$entryResult.written
             }) 0

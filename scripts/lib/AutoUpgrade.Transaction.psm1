@@ -24,7 +24,8 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:PromotablePhases = @('verified')
 $script:TerminalPhases = @('committed', 'rolled-back', 'aborted')
-$script:CurrentSchemaVersion = 3
+$script:CurrentSchemaVersion = 4
+$script:CurrentReportSchemaVersion = 3
 
 function Add-Step {
     param($Record, [string]$Name, [hashtable]$Fields = @{})
@@ -47,6 +48,104 @@ function Get-RecordField {
     $prop = $Record.PSObject.Properties[$Name]
     if ($null -ne $prop) { return $prop.Value }
     return $null
+}
+
+function Get-AutoUpgradeVerificationEvidenceProblems {
+    <#
+    .SYNOPSIS  One validator shared by the finalizer and the promotion planner.
+    .DESCRIPTION  A matching file hash proves integrity, not ownership. The report must also
+                  name the same schema, transaction and profile before it can authorize this
+                  promotion.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$Report,
+        [switch]$BindOnly
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ($null -eq $Report) {
+        $problems.Add('verification report is empty or unparsable')
+        return $problems.ToArray()
+    }
+    $reportSchema = [string](Get-RecordField -Record $Report -Name 'schemaVersion')
+    if ($reportSchema -cne [string]$script:CurrentReportSchemaVersion) {
+        $problems.Add("verification report schema '$reportSchema' is not current")
+    }
+    foreach ($field in @('txnId', 'profile')) {
+        $actual = [string](Get-RecordField -Record $Report -Name $field)
+        $expected = [string](Get-RecordField -Record $Record -Name $field)
+        if ($actual -cne $expected) {
+            $problems.Add("verification report $field '$actual' does not match transaction '$expected'")
+        }
+    }
+    $gatePassed = Get-RecordField -Record $Report -Name 'gatePassed'
+    if ($null -eq $gatePassed -or -not [bool]$gatePassed) {
+        $problems.Add('verification report gatePassed is not true')
+    }
+    if ($BindOnly) {
+        # The initial finalizer binds identity and integrity; Update-... verifies the final
+        # readiness against the now-current transaction phase before promotion can proceed.
+        return $problems.ToArray()
+    }
+    foreach ($field in @('finalized', 'evidenceComplete', 'gatePassed')) {
+        $value = Get-RecordField -Record $Report -Name $field
+        if ($null -eq $value -or -not [bool]$value) {
+            $problems.Add("verification report $field is not true")
+        }
+    }
+    $reportReady = Get-RecordField -Record $Report -Name 'readyToPromote'
+    if ($null -eq $reportReady -or [bool]$reportReady -ne [bool]$Record.readyToPromote) {
+        $problems.Add('verification report readyToPromote disagrees with the transaction')
+    }
+    $reportLevel = [string](Get-RecordField -Record $Report -Name 'verificationLevel')
+    if ($reportLevel -cne [string]$Record.phase) {
+        $problems.Add("verification report level '$reportLevel' does not match phase '$($Record.phase)'")
+    }
+    return $problems.ToArray()
+}
+
+function Get-AutoUpgradeTransactionContextProblems {
+    <#
+    .SYNOPSIS  Reject a record whose absolute paths belong to another DSH home or data dir.
+    .DESCRIPTION  Copying or restoring a home keeps old absolute paths inside transaction JSON.
+                  Renaming those paths could roll back the wrong installation. All checks are
+                  lexical and make no filesystem change.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$DataDir
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $profile = [string](Get-RecordField -Record $Record -Name 'profile')
+    $txnId = [string](Get-RecordField -Record $Record -Name 'txnId')
+    try { $null = Assert-AutoUpgradeProfileName -Profile $profile } catch { return @($_.Exception.Message) }
+    if ([string]::IsNullOrWhiteSpace($txnId) -or $txnId -match '[\\/]' -or $txnId -in @('.', '..')) {
+        return @('invalid transaction id in record')
+    }
+    $homeFull = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
+    $dataFull = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\', '/')
+    $expected = [ordered]@{
+        livePath       = Join-Path $homeFull (Join-Path 'profiles' $profile)
+        candidatePath  = Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
+        quarantinePath = Join-Path $dataFull "quarantine\$txnId\original"
+        discardedPath  = Join-Path $dataFull "quarantine\$txnId\discarded"
+        recordPath     = Join-Path $dataFull "tx\$txnId.json"
+    }
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    foreach ($key in $expected.Keys) {
+        $actual = [string](Get-RecordField -Record $Record -Name $key)
+        if ([string]::IsNullOrWhiteSpace($actual)) {
+            $problems.Add("transaction $key is missing")
+            continue
+        }
+        $actualFull = [System.IO.Path]::GetFullPath($actual).TrimEnd('\', '/')
+        $expectedFull = [System.IO.Path]::GetFullPath($expected[$key]).TrimEnd('\', '/')
+        if (-not [string]::Equals($actualFull, $expectedFull, $comparison)) {
+            $problems.Add("transaction $key belongs to another home: $actualFull")
+        }
+    }
+    return $problems.ToArray()
 }
 
 function Get-VolumeIdentity {
@@ -152,14 +251,19 @@ function Get-AutoUpgradeFingerprintOwnership {
     .DESCRIPTION  A state pointer is never sufficient: only these raw-byte fingerprints can
                   prove that a directory still belongs to the transaction about to touch it.
     #>
-    param([Parameter(Mandatory = $true)]$Record)
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [switch]$IncludeCandidateContent
+    )
 
     $base = [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')
     $candidate = [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')
     $baseOwnership = [string](Get-RecordField -Record $Record -Name 'baseOwnershipFingerprint')
     $candidateOwnership = [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')
+    $candidateContent = [string](Get-RecordField -Record $Record -Name 'candidateContentFingerprint')
     $fullPresent = -not [string]::IsNullOrWhiteSpace($base) -and -not [string]::IsNullOrWhiteSpace($candidate)
     $ownershipPresent = -not [string]::IsNullOrWhiteSpace($baseOwnership) -and -not [string]::IsNullOrWhiteSpace($candidateOwnership)
+    $contentPresent = -not [string]::IsNullOrWhiteSpace($candidateContent)
     $present = $fullPresent -and $ownershipPresent
     $liveFp = $null
     $candidateFp = $null
@@ -167,6 +271,9 @@ function Get-AutoUpgradeFingerprintOwnership {
     $liveOwnership = $null
     $candidateOwnershipFp = $null
     $quarantineOwnership = $null
+    $candidateContentFp = $null
+    $candidateContentFileCount = $null
+    $candidateContentBytes = $null
     if (Test-Path -LiteralPath $Record.livePath -PathType Container) {
         $liveFp = Get-ProfileManifestFingerprint -ProfilePath $Record.livePath
         $liveOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.livePath
@@ -174,6 +281,12 @@ function Get-AutoUpgradeFingerprintOwnership {
     if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
         $candidateFp = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
         $candidateOwnershipFp = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
+        if ($IncludeCandidateContent) {
+            $content = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
+            $candidateContentFp = [string]$content.hash
+            $candidateContentFileCount = [int]$content.fileCount
+            $candidateContentBytes = [long]$content.totalBytes
+        }
     }
     if (Test-Path -LiteralPath $Record.quarantinePath -PathType Container) {
         $quarantineFp = Get-ProfileManifestFingerprint -ProfilePath $Record.quarantinePath
@@ -183,10 +296,14 @@ function Get-AutoUpgradeFingerprintOwnership {
         fingerprintsPresent          = $present
         fullFingerprintsPresent      = $fullPresent
         ownershipFingerprintsPresent = $ownershipPresent
+        contentFingerprintPresent    = $contentPresent
         base                         = $base
         candidate                    = $candidate
         baseOwnership                = $baseOwnership
         candidateOwnership           = $candidateOwnership
+        candidateContent             = $candidateContent
+        candidateContentFileCount    = $candidateContentFileCount
+        candidateContentBytes        = $candidateContentBytes
         live                         = $liveFp
         liveOwnership                = $liveOwnership
         quarantine                   = $quarantineFp
@@ -198,6 +315,7 @@ function Get-AutoUpgradeFingerprintOwnership {
         liveMatchesBaseOwnership     = ($ownershipPresent -and $null -ne $liveOwnership -and $liveOwnership -eq $baseOwnership)
         liveMatchesCandidateOwnership = ($ownershipPresent -and $null -ne $liveOwnership -and $liveOwnership -eq $candidateOwnership)
         candidateMatchesOwnership    = ($ownershipPresent -and $null -ne $candidateOwnershipFp -and $candidateOwnershipFp -eq $candidateOwnership)
+        candidateContentMatchesVerified = ($contentPresent -and $null -ne $candidateContentFp -and $candidateContentFp -eq $candidateContent)
         quarantineMatchesBaseOwnership = ($ownershipPresent -and $null -ne $quarantineOwnership -and $quarantineOwnership -eq $baseOwnership)
         distinctFingerprints         = ($fullPresent -and $base -ne $candidate)
     }
@@ -243,6 +361,9 @@ function New-AutoUpgradeTransaction {
         baseOwnershipFingerprint   = (Get-ProfileOwnershipFingerprint -ProfilePath $LivePath)
         candidateManifestFingerprint = $null
         candidateOwnershipFingerprint = $null
+        candidateContentFingerprint = $null
+        candidateContentFileCount  = 0
+        candidateContentBytes      = [long]0
         evidenceComplete           = $false
         readyToPromote             = $false
         verificationLevel          = 'pending'
@@ -274,6 +395,10 @@ function Set-AutoUpgradeCandidateFingerprint {
     param([Parameter(Mandatory = $true)]$Record)
     $Record.candidateManifestFingerprint = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
     $Record.candidateOwnershipFingerprint = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
+    $content = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
+    $Record.candidateContentFingerprint = [string]$content.hash
+    $Record.candidateContentFileCount = [int]$content.fileCount
+    $Record.candidateContentBytes = [long]$content.totalBytes
     Add-Step -Record $Record -Name 'candidate-fingerprint'
     Save-Record -Record $Record
     return $Record
@@ -297,7 +422,7 @@ function Complete-AutoUpgradeVerification {
     if ($Record.phase -notin @('staged', 'rehearsed')) {
         throw "verification: phase '$($Record.phase)' cannot be finalised"
     }
-    foreach ($field in @('baseManifestFingerprint', 'baseOwnershipFingerprint', 'candidateManifestFingerprint', 'candidateOwnershipFingerprint')) {
+    foreach ($field in @('baseManifestFingerprint', 'baseOwnershipFingerprint', 'candidateManifestFingerprint', 'candidateOwnershipFingerprint', 'candidateContentFingerprint')) {
         if ([string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name $field))) {
             throw "verification: transaction fingerprint '$field' is incomplete"
         }
@@ -310,6 +435,10 @@ function Complete-AutoUpgradeVerification {
     if ($currentOwnership -cne [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')) {
         throw 'verification: candidate ownership changed after its fingerprint was frozen'
     }
+    $currentContent = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
+    if ([string]$currentContent.hash -cne [string](Get-RecordField -Record $Record -Name 'candidateContentFingerprint')) {
+        throw 'verification: candidate content changed after its fingerprint was frozen'
+    }
     if ($ReadyToPromote -and $VerificationLevel -ne 'verified') {
         throw 'verification: only a verified transaction can be ready to promote'
     }
@@ -320,11 +449,13 @@ function Complete-AutoUpgradeVerification {
     if ($actualReportHash -cne $ReportHash) {
         throw 'verification: evidence report hash does not match'
     }
-    if ($ReadyToPromote) {
-        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
-        if (-not $ownership.distinctFingerprints) {
-            throw 'verification: base and candidate manifest fingerprints are identical'
-        }
+    $report = Get-JsonFile -Path $ReportPath
+    $reportProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report -BindOnly)
+    if ($reportProblems.Count -gt 0) {
+        throw "verification: evidence report is not valid for this transaction: $($reportProblems -join '; ')"
+    }
+    if ($ReadyToPromote -and [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint') -eq [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
+        throw 'verification: base and candidate manifest fingerprints are identical'
     }
     $Record.phase = $VerificationLevel
     $Record.verificationLevel = $VerificationLevel
@@ -368,13 +499,9 @@ function Update-AutoUpgradeVerificationEvidence {
         throw 'verification: final evidence report hash does not match'
     }
     $report = Get-JsonFile -Path $ReportPath
-    if ($null -eq $report -or
-        -not $report.Contains('finalized') -or -not [bool]$report['finalized'] -or
-        -not $report.Contains('evidenceComplete') -or -not [bool]$report['evidenceComplete'] -or
-        -not $report.Contains('gatePassed') -or -not [bool]$report['gatePassed'] -or
-        -not $report.Contains('readyToPromote') -or [bool]$report['readyToPromote'] -ne [bool]$Record.readyToPromote -or
-        -not $report.Contains('verificationLevel') -or [string]$report['verificationLevel'] -cne [string]$Record.verificationLevel) {
-        throw 'verification: final evidence report disagrees with the finalized transaction'
+    $reportProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report)
+    if ($reportProblems.Count -gt 0) {
+        throw "verification: final evidence report disagrees with the finalized transaction: $($reportProblems -join '; ')"
     }
     $Record.reportPath = $ReportPath
     $Record.reportHash = $ReportHash
@@ -431,13 +558,8 @@ function Get-AutoUpgradePromotePlan {
                 $errors.Add('verification report hash does not match')
             } else {
                 $report = Get-JsonFile -Path $reportPath
-                if ($null -eq $report -or
-                    -not $report.Contains('finalized') -or -not [bool]$report['finalized'] -or
-                    -not $report.Contains('evidenceComplete') -or -not [bool]$report['evidenceComplete'] -or
-                    -not $report.Contains('gatePassed') -or -not [bool]$report['gatePassed'] -or
-                    -not $report.Contains('readyToPromote') -or [bool]$report['readyToPromote'] -ne $readyToPromote -or
-                    -not $report.Contains('verificationLevel') -or [string]$report['verificationLevel'] -cne $phase) {
-                    $errors.Add('verification report is not the finalized evidence for this transaction')
+                foreach ($problem in @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report)) {
+                    $errors.Add($problem)
                 }
             }
         } catch {
@@ -449,11 +571,13 @@ function Get-AutoUpgradePromotePlan {
     if ($quarantineExists) { $errors.Add("quarantine target already exists at $($Record.quarantinePath)") }
     if ($liveExists -and $candidateExists -and $phaseOk) {
         try {
-            $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+            $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record -IncludeCandidateContent
             if (-not $ownership.fullFingerprintsPresent) {
                 $errors.Add('transaction manifest fingerprints are missing; re-run Verify instead of promoting')
             } elseif (-not $ownership.ownershipFingerprintsPresent) {
                 $errors.Add('transaction ownership fingerprints are missing; re-run Verify instead of promoting')
+            } elseif (-not $ownership.contentFingerprintPresent) {
+                $errors.Add('transaction candidate content fingerprint is missing; re-run Verify instead of promoting')
             } else {
                 if (-not $ownership.distinctFingerprints) {
                     $errors.Add('candidate and live manifest fingerprints are identical; transaction identity is ambiguous')
@@ -466,6 +590,9 @@ function Get-AutoUpgradePromotePlan {
                 }
                 if (-not $ownership.candidateMatchesOwnership) {
                     $errors.Add('candidate ownership changed after verification')
+                }
+                if (-not $ownership.candidateContentMatchesVerified) {
+                    $errors.Add('candidate content changed after verification')
                 }
             }
         } catch {
@@ -915,6 +1042,8 @@ Export-ModuleMember -Function @(
     'Update-AutoUpgradeVerificationEvidence'
     'Get-AutoUpgradeActiveTransactions'
     'Get-AutoUpgradeFingerprintOwnership'
+    'Get-AutoUpgradeVerificationEvidenceProblems'
+    'Get-AutoUpgradeTransactionContextProblems'
     'Get-AutoUpgradePromotePlan'
     'Invoke-Promote'
     'Get-AutoUpgradeRecoveryPlan'

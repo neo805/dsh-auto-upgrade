@@ -9,22 +9,20 @@ $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$fakePnpm = Join-Path $PSScriptRoot '..\fixtures\fake-pnpm-success.cmd'
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-rehearsal-' + [guid]::NewGuid().ToString('n'))
 $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'
-$candidate = Join-Path $tmp 'candidate'
-New-Item -ItemType Directory -Force -Path $profileDir, $candidate | Out-Null
+$pnpmLog = Join-Path $tmp 'pnpm-log.json'
+New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value "- insert: []" -Encoding utf8
-Set-Content -Path (Join-Path $candidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
-Set-Content -Path (Join-Path $candidate 'cordis.patch.yml') -Value "- insert: []" -Encoding utf8
-New-Item -ItemType Directory -Force -Path (Join-Path $candidate 'node_modules\demo-plugin') | Out-Null
-Set-Content -Path (Join-Path $candidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
 
 try {
-    # ------------------------------------------------------------ verify
-    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    # ------------------------------------------------------------ verify through the real install path
+    $env:FAKE_PNPM_LOG = $pnpmLog
+    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-PnpmCommand', $fakePnpm, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
     Assert-Equal 0 $v.code 'verify: exit 0'
     Assert-True $vj.ok 'verify: ok'
@@ -32,6 +30,12 @@ try {
     Assert-True ($null -ne $vj.txnId) 'verify: txn id returned'
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'verify: production untouched'
     Assert-True (Test-Path (Join-Path $fixtureHome "auto-upgrade\reports")) 'verify: report dir created'
+    $candidateProfile = Join-Path $fixtureHome "auto-upgrade\shadow\$($vj.txnId)\home\profiles\demo"
+    $installLog = Get-Content -LiteralPath $pnpmLog -Raw | ConvertFrom-Json
+    Assert-Equal ([System.IO.Path]::GetFullPath($candidateProfile)) ([System.IO.Path]::GetFullPath([string]$installLog.cwd)) 'install: pnpm ran in the candidate profile'
+    Assert-True (@($installLog.arguments) -contains 'install' -and @($installLog.arguments) -contains '--ignore-scripts' -and @($installLog.arguments) -contains '--prefer-offline') 'install: pnpm received the controlled arguments'
+    Assert-Equal '1.1.0' (Get-Content -LiteralPath (Join-Path $candidateProfile 'package.json') -Raw | ConvertFrom-Json).dependencies.'demo-plugin' 'install: candidate manifest was rewritten'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $candidateProfile 'node_modules\demo-plugin\package.json') -Raw) '"version":"1\.1\.0"' 'install: package was materialised in the candidate'
 
     # ------------------------------------------------------------ switch without confirm is refused
     $refused = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId)
@@ -43,7 +47,7 @@ try {
     $sj = $s.json | ConvertFrom-Json
     Assert-Equal 0 $s.code 'switch: exit 0'
     Assert-Equal 'promoted' $sj.phase 'switch: phase promoted'
-    Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' 'switch: live replaced'
+    Assert-Equal '1.1.0' (Get-Content -LiteralPath (Join-Path $profileDir 'package.json') -Raw | ConvertFrom-Json).dependencies.'demo-plugin' 'switch: live replaced by the installed candidate'
     $quarantine = Join-Path $fixtureHome "auto-upgrade\quarantine\$($vj.txnId)\original"
     Assert-File (Join-Path $quarantine 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'switch: original quarantined'
 
@@ -64,6 +68,7 @@ try {
     Assert-True (Test-Path $entry) 'entry: written'
     Assert-True ((Get-Content $entry -Raw) -match '已恢复') 'entry: reflects restore'
 } finally {
+    Remove-Item Env:FAKE_PNPM_LOG -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }
 

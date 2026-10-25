@@ -113,7 +113,27 @@ function Get-ShortHash {
 
 function Get-FileHashHex {
     param([Parameter(Mandatory = $true)][string]$Path)
-    return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try {
+        $digest = $sha.ComputeHash($stream)
+    } finally {
+        $sha.Dispose()
+        $stream.Dispose()
+    }
+    return [System.Convert]::ToHexString($digest).ToLowerInvariant()
+}
+
+function Test-AutoUpgradeSensitiveKey {
+    <# .SYNOPSIS True for credential-like object keys, including common camelCase names. #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Name)
+    $compact = ($Name.ToLowerInvariant() -replace '[-_\s]', '')
+    if ($compact -match '^(?:token|apikey|secret|password|passwd|cookie|authorization)$') { return $true }
+    if ($compact -match '^(?:access|refresh|id|auth|client|api)?token$') { return $true }
+    if ($compact -match '^(?:client|api|app|access)?secret$') { return $true }
+    if ($compact -match '^(?:db|user|admin|client)?password$') { return $true }
+    if ($compact -match '^(?:set)?cookie$' -or $compact -eq 'proxyauthorization') { return $true }
+    return $false
 }
 
 function ConvertTo-AutoUpgradeSafeText {
@@ -139,8 +159,8 @@ function ConvertTo-AutoUpgradeSafeText {
         $safe = [regex]::Replace($safe, [regex]::Escape($userHome.Replace('\', '/')), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
     # A username may contain spaces; stop at the next path separator and keep the suffix.
-    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/"''\r\n]+(?=[\\/])', '$HOME')
-    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/"''\r\n]+(?=/)', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/"''\r\n]+(?=[\\/"'']|$)', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/"''\r\n]+(?=/["'']|$)', '$HOME')
     # The no-space forms also cover a user directory at the end of the text.
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/\s"'']+', '$HOME')
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/\s"'']+', '$HOME')
@@ -152,6 +172,9 @@ function ConvertTo-AutoUpgradeSafeText {
 
     $safe = [regex]::Replace($safe, '(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@', '$1[REDACTED]@')
     $safe = [regex]::Replace($safe, '(?i)([?&](?:token|api[_-]?key|secret|password|passwd|cookie|authorization)=)[^&\s]+', '$1[REDACTED]')
+    # Quoted JSON keys need their own branch: the unquoted rule stops at the closing quote
+    # before the colon and would leave "token":"secret" untouched.
+    $safe = [regex]::Replace($safe, '(?i)("(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)"\s*:\s*)"(?:[^"\\]|\\.)*"', '$1"[REDACTED]"')
     $safe = [regex]::Replace($safe, '(?i)(\b(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)\b\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
     $safe = [regex]::Replace($safe, '(?i)(Bearer\s+)[A-Za-z0-9._~+/\-=]+', '$1[REDACTED]')
     return $safe
@@ -165,14 +188,23 @@ function ConvertTo-AutoUpgradeSafeValue {
     if ($Value -is [System.Collections.IDictionary]) {
         $copy = [ordered]@{}
         foreach ($key in $Value.Keys) {
-            $copy[[string]$key] = ConvertTo-AutoUpgradeSafeValue -Value $Value[$key] -DshHome $DshHome
+            $name = [string]$key
+            $copy[$name] = if (Test-AutoUpgradeSensitiveKey -Name $name) {
+                '[REDACTED]'
+            } else {
+                ConvertTo-AutoUpgradeSafeValue -Value $Value[$key] -DshHome $DshHome
+            }
         }
         return $copy
     }
     if ($Value -is [System.Management.Automation.PSCustomObject]) {
         $copy = [ordered]@{}
         foreach ($prop in $Value.PSObject.Properties) {
-            $copy[$prop.Name] = ConvertTo-AutoUpgradeSafeValue -Value $prop.Value -DshHome $DshHome
+            $copy[$prop.Name] = if (Test-AutoUpgradeSensitiveKey -Name $prop.Name) {
+                '[REDACTED]'
+            } else {
+                ConvertTo-AutoUpgradeSafeValue -Value $prop.Value -DshHome $DshHome
+            }
         }
         return $copy
     }
@@ -277,6 +309,74 @@ function Get-ProfileOwnershipFingerprint {
     #>
     param([Parameter(Mandatory = $true)][string]$ProfilePath)
     return (Get-ManifestFingerprint -ProfilePath $ProfilePath -Names $script:OwnershipFileNames -Algorithm 'ownership-v1')
+}
+
+function Get-ProfileContentFingerprint {
+    <#
+    .SYNOPSIS  Digest the physical content of a staged profile, including node_modules.
+    .DESCRIPTION  The candidate has not booted since its gates settled, so every byte under
+                  its profile directory is part of the artifact that would be promoted.
+                  Reparse points are recorded by target but never followed: pnpm junctions
+                  stay representable without escaping the candidate root or hashing twice.
+                  Runtime files are absent here by design; post-activation ownership still
+                  uses the narrower ownership-v1 fingerprint.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+
+    if (-not (Test-Path -LiteralPath $ProfilePath -PathType Container)) {
+        throw "content-fingerprint: profile directory not found: $ProfilePath"
+    }
+    $root = [System.IO.Path]::GetFullPath($ProfilePath).TrimEnd('\', '/')
+    $records = [System.Collections.Generic.List[object]]::new()
+    $pending = [System.Collections.Generic.Stack[string]]::new()
+    $pending.Push($root)
+    $fileCount = 0
+    $linkCount = 0
+    $totalBytes = [long]0
+    $ordinal = [System.StringComparer]::Ordinal
+
+    while ($pending.Count -gt 0) {
+        $dir = $pending.Pop()
+        $entries = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop | Sort-Object -Property Name)
+        foreach ($entry in $entries) {
+            $relative = [System.IO.Path]::GetRelativePath($root, $entry.FullName).Replace('\', '/')
+            $isReparse = (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
+            if ($isReparse) {
+                $target = try { [string]$entry.LinkTarget } catch { $null }
+                $records.Add([ordered]@{
+                        path   = $relative
+                        state  = if ($entry.PSIsContainer) { 'link-directory' } else { 'link-file' }
+                        target = $target
+                    })
+                $linkCount++
+                continue
+            }
+            if ($entry.PSIsContainer) {
+                $pending.Push($entry.FullName)
+                continue
+            }
+            $records.Add([ordered]@{
+                    path  = $relative
+                    state = 'file'
+                    size  = [long]$entry.Length
+                    hash  = Get-FileHashHex -Path $entry.FullName
+                })
+            $fileCount++
+            $totalBytes += [long]$entry.Length
+        }
+    }
+
+    $sorted = @($records | Sort-Object -Property { $_.path })
+    $document = [ordered]@{
+        algorithm = 'candidate-content-v1'
+        files     = $sorted
+    }
+    return [pscustomobject]@{
+        hash      = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64
+        fileCount = $fileCount
+        linkCount = $linkCount
+        totalBytes = $totalBytes
+    }
 }
 
 function Assert-AutoUpgradeProfileName {
@@ -708,16 +808,25 @@ function Add-JournalEntry {
     $seq = 1
     if (Test-Path -LiteralPath $Path) {
         $lines = [System.IO.File]::ReadAllLines($Path, $script:Utf8NoBom)
-        for ($i = $lines.Count - 1; $i -ge 0; $i--) {
-            if ([string]::IsNullOrWhiteSpace($lines[$i])) { continue }
+        $maxSeq = 0
+        $validSeq = $false
+        $nonEmpty = 0
+        foreach ($line in $lines) {
+            if ([string]::IsNullOrWhiteSpace($line)) { continue }
+            $nonEmpty++
             try {
-                $last = $lines[$i] | ConvertFrom-Json -AsHashtable
-                if ($last.Contains('seq') -and $null -ne $last['seq']) { $seq = [int]$last['seq'] + 1 }
-            } catch {
-                $seq = @($lines | Where-Object { -not [string]::IsNullOrWhiteSpace($_) }).Count + 1
-            }
-            break
+                $record = $line | ConvertFrom-Json -AsHashtable
+                if ($record.Contains('seq') -and $null -ne $record['seq']) {
+                    $candidate = 0
+                    if ([int]::TryParse([string]$record['seq'], [ref]$candidate) -and $candidate -gt $maxSeq) {
+                        $maxSeq = $candidate
+                        $validSeq = $true
+                    }
+                }
+            } catch { }
         }
+        # A torn or seq-less tail must not restart or duplicate the audit timeline.
+        $seq = if ($validSeq) { $maxSeq + 1 } elseif ($nonEmpty -gt 0) { $nonEmpty + 1 } else { 1 }
     }
 
     $journalDataDir = Split-Path -Parent $Path
@@ -1086,8 +1195,10 @@ Export-ModuleMember -Function @(
     'Write-AutoUpgradeCliJson'
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'
+    'Get-ProfileContentFingerprint'
     'ConvertTo-AutoUpgradeSafeText'
     'ConvertTo-AutoUpgradeSafeValue'
+    'Test-AutoUpgradeSensitiveKey'
     'Assert-AutoUpgradeProfileName'
     'Assert-AutoUpgradePackageName'
     'Assert-AutoUpgradePathWithin'

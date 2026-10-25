@@ -17,7 +17,8 @@ function Set-VerifiedFixture {
     $level = if ($Rehearsal) { 'rehearsed' } else { 'verified' }
     $ready = -not $Rehearsal
     $evidence = [ordered]@{
-        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        schemaVersion = 3; txnId = $Record.txnId; profile = $Record.profile
+        gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $ready; verificationLevel = $level
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidence) + "`n")
@@ -129,7 +130,8 @@ try {
     Assert-True ($null -ne $unsafeError) 'evidence: unfinalized promotion is refused'
     Assert-File (Join-Path $live 'package.json') '{"v":"old"}' 'evidence: refused promotion leaves live untouched'
     $mainEvidence = [ordered]@{
-        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        schemaVersion = 3; txnId = $txn.txnId; profile = $txn.profile
+        gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $mainEvidence) + "`n")

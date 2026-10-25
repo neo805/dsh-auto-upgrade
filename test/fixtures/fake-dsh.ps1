@@ -9,6 +9,9 @@ if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }
     if ($env:FAKE_DUMP_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_DUMP_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_DUMP_WARN) { [Console]::Error.WriteLine('patch: entry ghost-row not found') }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'empty') { exit 0 }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'garbage') { Write-Output 'this is not a yaml sequence'; exit 0 }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'mapping') { Write-Output 'id: fake-row'; exit 0 }
     Write-Output '- id: fake-row'
     Write-Output "  name: 'fake-bundle'"
     $code = if ($env:FAKE_DUMP_EXIT) { [int]$env:FAKE_DUMP_EXIT } else { 0 }
@@ -54,6 +57,11 @@ if ($Rest -contains '--port') {
             $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
             $stream.Write($bytes, 0, $bytes.Length)
             $stream.Flush()
+            if ($env:FAKE_BOOT_EXIT_AFTER_PROBE) {
+                Start-Sleep -Milliseconds 100
+                $listener.Stop()
+                exit 0
+            }
         } finally {
             $client.Close()
         }

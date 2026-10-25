@@ -36,8 +36,9 @@ committed documents.
 - **脚本执行**：确定性主干（扫描、快照、候选启动、A/B 比对、rename 切换、
   回滚）由会话之外的 PowerShell 脚本完成；破坏性动作不在进程内自助完成。
 
-**可删除性**是本项目的设计红线：删掉 bundle 行与 `$DSH_HOME/auto-upgrade/`
-即应完全消失，不留下任何需要手工清理的耦合。
+**可删除性**是本项目的设计红线：删掉 bundle 行、`$DSH_HOME/auto-upgrade/`，并在人工
+确认后删除 `$DSH_HOME/AUTO-UPGRADE-START-HERE.md`，即应完全消失。根入口文件是刻意保留的
+救援入口，不静默自动删除，但卸载步骤必须明确列出这第三个路径。
 
 **不做 UI 面板（永久）。** 不出面板、不出设置页；所有交互与配置经模型会话代办。
 这是出品人对本库所有插件的统一哲学，不是阶段性取舍。
@@ -115,8 +116,13 @@ committed documents.
      `dsh web: http://127.0.0.1:<port>/?token=…`。本机由
      `$DSH_HOME\DSH-Hidden-Launcher.vbs` 拉到 `$DSH_HOME/web-portable.stdout.log`。
      用 `WebRequestSession` GET 这条 URL 拿到 cookie，后续请求复用；没有 cookie 就是
-     `401`。需要重启时：停掉 `dsh web` 进程 → `wscript $DSH_HOME\DSH-Hidden-Launcher.vbs`
+     `401`。需要重启时：**先按完整命令行确认目标是 `dsh web --no-open` 的 Web profile
+     宿主，绝不能按监听端口或进程名猜测** → 停掉该进程 → `wscript $DSH_HOME\DSH-Hidden-Launcher.vbs`
      → 等日志出现新 URL。**token 不写进报告、不贴进对话。**
+   - **事故规则（2026-10-25）**：从当前会话里按端口 `Stop-Process` 曾误杀 Desktop host
+     （崩溃码 `4294967295`）。当前 Desktop 界面与 Web profile 服务是两个宿主；禁止对
+     `DeepSeek Harness.exe` / `dsh-desktop-host`、或无法用命令行证明属于 Web profile 的
+     进程执行停止动作。无法证明时交回出品人手工重启，不猜。
    - **调 RPC**：`POST /api/<endpoint>`，body **手写 JSON**：
      `{"type":"client-request","rpcId":"<uuid>","method":"<endpoint>","payload":{"args":{…}}}`
      ——`args` 里恰好一个 plain object（通常是 `request`）；响应看
@@ -136,7 +142,9 @@ committed documents.
      `dsh web`，Desktop 用 `plugin_manager` disable→enable 重挂载。
    - **通道确实不通时**：如实报告阻塞（原始错误 + 已试路径），把可复制的验收步骤交回
      出品人；不把"没测"说成"测过"。
-4. **安装到 Desktop + 出品人验收**：AI 负责安装与自查，出品人负责产品出口验收。
+4. **安装到 Desktop + 置于 disable 状态 + 出品人验收**：AI 负责安装与自查，随后在当前
+   Desktop profile 把本插件/技能行置为 `disabled`，避免带病插件拖垮宿主；出品人重启并完成
+   产品出口验收后再决定是否启用。启用动作同样受人工闸门约束。
 
 **Web 实机测试闸门（防止测试成本爆炸）**：
 
@@ -204,7 +212,7 @@ committed documents.
 6. `pnpm pack` 出 tarball。
 7. 安装到 **Web profile**：备份 → 安装 → 哈希比对。
 8. **Web 实机验证**（§4 第 3 级，受 30 分钟闸门约束）。
-9. 安装到 **Desktop profile**：备份 → 安装 → 哈希比对。
+9. 安装到 **Desktop profile**：备份 → 安装 → 将该 bundle 的技能行置为 `disabled` → 哈希比对。
 10. `git add -A && git commit`（提交信息说明改了什么、为什么）。**提交不以出品人验收
     为前提**：此时文件已装到 Desktop、证据已在报告里，先落本地历史，报告里才能带上
     commit 号，也避免本地变更积压。

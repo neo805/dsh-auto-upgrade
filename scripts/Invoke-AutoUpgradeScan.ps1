@@ -301,6 +301,24 @@ try {
     Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
     Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
 
+    try {
+        $retention = Invoke-AutoUpgradeRetention -DshHome $resolvedHome -JournalPath $journalPath
+    } catch {
+        $retention = [pscustomobject]@{ ok = $false; skipped = $null; deleted = 0; errors = @($_.Exception.Message) }
+    }
+    if (@($retention.errors).Count -gt 0) {
+        $pending.Add([ordered]@{
+                item       = 'artifact-retention'
+                why        = (@($retention.errors) -join '; ')
+                reasonKind = 'retention-failed'
+                options    = @('检查 auto-upgrade 下被占用的旧工件', '保持现状，稍后重扫')
+            })
+        $result['pending'] = @($pending)
+        $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
+        Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
+        Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
+    }
+
     $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
     $knownActive = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
     $activeRecord = $null
@@ -335,6 +353,7 @@ try {
         $activeId = [string]$activeRecord.txnId
         $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
                 phase             = [string]$activeRecord.phase
+                attention         = $null
                 activeTransaction = $activeId
                 lastScan          = $now
                 lastReport        = $reportRef
@@ -356,6 +375,7 @@ try {
     } else {
         $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
                 phase             = 'IDLE'
+                attention         = $null
                 activeTransaction = $null
                 lastScan          = $now
                 lastReport        = $reportRef
@@ -371,7 +391,7 @@ try {
             -Now $now
     }
 
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count })
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok ([bool]$result.ok) -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count; retentionDeleted = $retention.deleted })
 
     $summary = [ordered]@{
         ok                   = $result.ok
@@ -385,9 +405,11 @@ try {
         profiles             = @($profilesResult.Keys)
         pending              = @($pending).Count
         report               = $reportMd
+        retentionDeleted     = [int]$retention.deleted
+        retentionSkipped     = $retention.skipped
         durationMs           = $durationMs
     }
-    Write-ScanResult $summary 0
+    Write-ScanResult $summary $(if ($result.ok) { 0 } else { 3 })
 } catch {
     $message = $_.Exception.Message
     try { Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message } } catch { }

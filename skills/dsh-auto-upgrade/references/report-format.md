@@ -7,7 +7,7 @@
 ```text
 # 扫描报告 · <profile> · <ISO 时间>
 DSH 版本：<version>      git：<available|unavailable>
-闸门：dump-default exit=<n>，timedOut=<bool>，耗时 <ms>，警告 <m> 条
+闸门：dump-default exit=<n>，timedOut=<bool>，YAML 顶层序列=<ok|失败原因>，耗时 <ms>，警告 <m> 条
 
 ## 1. 插件状态
 | 插件 | 来源 | 现值 | 声明 | 闸门 | 结论 |
@@ -44,9 +44,14 @@ JSON 侧同一份数据，字段：
       ]
     }
   },
-  "pending": [ { "item": "...", "why": "...", "reasonKind": "...", "options": ["..."] } ]
+  "pending": [ { "item": "...", "why": "...", "reasonKind": "...", "options": ["..."] } ],
+  "retentionDeleted": 0,
+  "retentionSkipped": "active-or-corrupt-transaction|null"
 }
 ```
+
+`ok=false/status=no-profiles` 时进程退出码为 **3**，`scan.end.ok` 同样为 false；
+`gatesOk` 只描述跑过的闸门，不与“扫到了目标”混为一谈。
 
 ## 候选验证报告（`reports/<ts>-verify.json` / `.md`）
 
@@ -55,9 +60,12 @@ JSON 侧同一份数据，字段：
 后重写最终报告、把最终 hash 绑定回事务。提升时 Switch 同时校验：
 
 - 事务记录为 `verified`，`evidenceComplete=true`、`readyToPromote=true`；
-- 报告 hash 与事务记录一致；
+- 报告 hash 与事务记录一致，且报告自身的 `txnId`、`profile`、`schemaVersion` 与事务一致；
 - 报告自身 `gatePassed=true`、`finalized=true`、`evidenceComplete=true`、
-  `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致。
+  `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致；
+- 事务 schema v4 的 `candidate-content-v1` 在 DryRun/Confirm 时重算仍一致。报告
+  `candidate` 字段记录内容 hash、文件数与总字节数；它只约束提升前的候选，激活后的运行期
+  `settings.yaml` 由 ownership-v1 容纳。
 
 任一条件不满足都拒绝提升。失败报告固定 `verificationLevel=failed`，不得保留
 `verified` / `rehearsed`。切换后若运行 `-Postcheck`，其成功或失败证据由 Switch
@@ -77,7 +85,8 @@ CLI 返回，并受同一个事务锁保护。
 ## 令牌与隐私
 
 - 路径一律写成 `$DSH_HOME/...`，不写真实用户名。
-- `token|key|secret|password` 的值替换为 `[REDACTED]`。
+- 键名命中 token / api-key / secret / password / cookie / authorization（含 camelCase、
+  snake_case）时，结构化值整体替换为 `[REDACTED]`；文本与 JSON quoted-key 同样处理。
 - 报告里不出现凭据、cookie、账号、机器名。
 - 门禁证据只落 `ConvertTo-GateEvidence` 的白名单字段；原始 stdout/stderr 不落盘，
   因为启动行可能含 token，错误日志可能含本机路径。需要排查时只在交互输出中给有界尾行，

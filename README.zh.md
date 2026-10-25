@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.6`（DSH 基线 `0.2.1-rc.2`；本版收束 postcheck、阶段化事务所有权、证据最终化、执行器部署与门禁预算；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.1-rc.7`（DSH 基线 `0.2.1-rc.2`；本版收束候选内容证明、结构化脱敏、dump fail-closed、扫描/终态真实性、工件保留与默认安装测试；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -17,11 +17,13 @@
 | 能力 | 状态 |
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、结构校验、dump 闸门、隔离启动闸门、整门 deadline、安装超时 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、结构校验、YAML 形状 dump 闸门、隔离启动闸门、整门 deadline、安装超时 | ✅ |
+| 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
 | 切换后复验：`-Postcheck` 真正启动生产宿主，失败自动回滚；运行时 settings 不破坏后续 Commit | ✅ |
 | 失效即拒绝：Switch 每次只接受一个动作；DryRun 不写盘；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组报告与 30 份扫描基线；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -29,9 +31,10 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.1-rc.6` 由 **529 条 PowerShell 断言 + 14 个 Node 测试**覆盖，包含 postcheck 成功/失败
-闭环、阶段化所有权指纹、证据两段最终化、OutputPath 故障、进程 Job Object 清理、
-执行器目标自愈、stale quarantine 拒绝与报告/日志/state 脱敏；Desktop 尚未执行真实事务。
+`0.1.1-rc.7` 由 **586 条 PowerShell 断言 + 15 个 Node 测试**覆盖，包含候选内容篡改
+拒绝、外部报告与复制 Home 拒绝、结构化凭据脱敏、空/畸形 dump 拒绝、探测后进程退出、
+扫描退出码/状态真实性、有界保留、默认 pnpm 安装主路径、postcheck 成功/失败闭环与
+执行器部署；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -45,7 +48,7 @@
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.6.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.7.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -83,7 +86,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ## 闸门到底看什么
 
 - `dsh --profile <p> --dump-default-config`：只合成 bundle 层，用户 patch 层坏了也挡
-  不住它。看退出码，以及 `patch: entry … not found` 警告数。
+  不住它。非零退出即失败；退出 0 还必须产出非空、顶层为 YAML 序列的输出。
+  `patch: entry … not found` 警告会被计数，不会被忽略。
 - 每一条 `engines.dsh` 与 `@deepseek-ai/dsh-*` peer，都拿宿主实际发货的版本来比对。
   **磁盘上找不到的 peer 记为「不可解析」而不是失败**——客户端包被编进 Web 客户端，
   不存在不等于被移除。

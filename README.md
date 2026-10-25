@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.6` (DSH baseline `0.2.1-rc.2`; quality hardening for postcheck, phase-aware transaction ownership, evidence finalization, executor deployment and gate budgets; installation and real-machine verification recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.1-rc.7` (DSH baseline `0.2.1-rc.2`; quality release for candidate-content proof, structured redaction, fail-closed dump parsing, truthful scan/terminal state, retention and real-install test coverage; installation and real-machine verification recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -18,11 +18,13 @@ with a rollback that needs no network and no reinstall.
 | Area | State |
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), shape check, dump gate, isolated boot gate, whole-gate deadline, bounded install | ✅ |
+| Candidate build in an isolated home (own `node_modules`), shape check, YAML-shape dump gate, isolated boot gate, whole-gate deadline, bounded install | ✅ |
+| Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
 | Post-switch check: `-Postcheck` really boots the live host and rolls back on failure; runtime settings do not break later Commit | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
+| Bounded evidence retention: 5 snapshots per profile, 30 report pairs and 30 scan baselines; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -30,11 +32,12 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.1-rc.6` is covered by 529 PowerShell assertions and 14 Node tests, including the
-postcheck success/failure loop, phase-aware ownership fingerprints, two-stage evidence
-finalization, OutputPath failure, Job Object process cleanup, executor target repair,
-stale-quarantine refusal and report/journal/state redaction. The Desktop side is not
-covered by a real transaction yet.
+`0.1.1-rc.7` is covered by 586 PowerShell assertions and 15 Node tests, including
+candidate-content tamper rejection, foreign-report and copied-home refusal, structured
+secret redaction, empty/malformed dump refusal, post-probe process exit, scan exit/state
+truthfulness, bounded retention, the real default pnpm install path, the postcheck
+success/failure loop and executor deployment. The Desktop side is not covered by a real
+transaction yet.
 
 ## Requirements
 
@@ -48,7 +51,7 @@ covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.6.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.7.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -88,7 +91,8 @@ thing the version gate rejects on upgrade day.
 ## What the gates actually check
 
 - `dsh --profile <p> --dump-default-config` — the bundle layer only, so a broken user
-  patch layer cannot block it. Exit code plus `patch: entry … not found` warnings.
+  patch layer cannot block it. Non-zero exit fails; exit 0 must also produce a non-empty
+  top-level YAML sequence. `patch: entry … not found` warnings are counted, not ignored.
 - Every `engines.dsh` and every `@deepseek-ai/dsh-*` peer, resolved against the version
   the host actually ships. A peer that is not on disk is reported as *not resolvable*
   (client-side packages are bundled into the web client, so absence is not proof of

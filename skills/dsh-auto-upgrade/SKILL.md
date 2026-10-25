@@ -16,7 +16,7 @@ description: Read-only update scan and upgrade judgment for DeepSeek Harness and
 | 说法 | 怎么取 | 它代表什么 |
 |---|---|---|
 | 本机实际的 DSH | `dsh --version`，或读全局包 `package.json` | **唯一要紧的那个数** |
-| npm `latest` | `npm view @deepseek-ai/dsh dist-tags.latest` | 默认安装会拿到的版本；**子包的 latest 是冻结的** |
+| npm `latest` | `npm view @deepseek-ai/dsh dist-tags.latest` | 默认安装会拿到的版本；历史事故中子包 latest 曾冻结，**每次仍要用当前 registry 数据重验**，不要把历史观察当现态 |
 | npm `alpha` / `next` | 同上 | 两条发布线，互不覆盖 |
 | master tag | GitHub tags | 源码线；不等于 npm 的任何一个 |
 
@@ -44,8 +44,9 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 3. **G2 安全** —— 来源、安装期脚本、能力扩张、危险默认值。
 4. **G3 功能** —— 判断 / 重叠 / 消失 / 冲突四件事，各有独立证据。
 5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
-6. **G5 候选验证** —— 当前 `0.1.x` 实装的是候选形状检查 + dump 闸门 + 隔离 boot 闸门；
-   工具级 A/B 探针矩阵仍属 M2。报告不得把现有闸门写成“已通过工具级 A/B”。
+6. **G5 候选验证** —— 当前 `0.1.x` 实装的是候选形状检查 + 候选内容指纹 + dump 闸门 +
+   隔离 boot 闸门；工具级 A/B 探针矩阵仍属 **M1 未完成范围，出品人已决定暂停**。
+   报告不得把现有闸门写成“已通过工具级 A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 

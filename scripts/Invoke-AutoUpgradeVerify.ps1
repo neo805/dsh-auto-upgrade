@@ -63,6 +63,7 @@ $txnId = $null
 $snapshot = $null
 $lock = $null
 $verificationFinalized = $false
+$expectedFailureCode = 1
 $report = $null
 $jsonPath = $null
 
@@ -264,6 +265,7 @@ try {
         $manifestObj['dependencies'][$Plugin] = $Spec
         Write-TextAtomic -Path $manifest -Text ((ConvertTo-Json -InputObject $manifestObj -Depth 20) + "`n")
 
+        $expectedFailureCode = 2
         $pnpm = Resolve-PnpmInvocation -Override $PnpmCommand
         try {
             $installRun = Invoke-ProcessWithTimeout -FilePath $pnpm.FilePath -Arguments $pnpm.Arguments `
@@ -288,10 +290,12 @@ try {
         }
     }
 
+    $expectedFailureCode = 2
     $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
         -ExpectedPlugin $Plugin -ExpectedSpec $Spec
     $txn.target = $shape.target
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
+    $expectedFailureCode = 1
 
     $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome
     $bootGate = $null
@@ -334,7 +338,12 @@ try {
         readyToPromote    = $false
         evidenceComplete  = $false
         snapshot          = [ordered]@{ id = $snapshot.id; path = $snapshot.path }
-        candidate         = $candidateProfile
+        candidate         = [ordered]@{
+            path              = $candidateProfile
+            contentFingerprint = [string]$txn.candidateContentFingerprint
+            fileCount         = [int]$txn.candidateContentFileCount
+            totalBytes        = [long]$txn.candidateContentBytes
+        }
         gates             = [ordered]@{
             dump = ConvertTo-GateEvidence -Gate $dumpGate
             boot = if ($bootGate) { ConvertTo-GateEvidence -Gate $bootGate } else {
@@ -365,7 +374,7 @@ try {
 
 - 事务：``$txnId``
 - 结论：$conclusion
-- 验证级别：pending
+- 验证级别：$achievedLevel
 - 快照：``$($snapshot.id)``
 
 ## 闸门
@@ -515,7 +524,7 @@ $nextLine
         $failure.next = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
     }
     if ($entryError) { $failure.entryError = $entryError }
-    Write-Result $failure $(if ($txnId) { 2 } else { 1 })
+    Write-Result $failure $(if ($txnId) { $expectedFailureCode } else { 1 })
 } finally {
     Exit-AutoUpgradeLock -Lock $lock
 }

@@ -42,6 +42,48 @@ function New-GateReport {
     }
 }
 
+function Test-YamlTopLevelSequence {
+    <#
+    .SYNOPSIS  Validate the dump's top-level YAML shape without inventing a second YAML parser.
+    .DESCRIPTION  The host serializer owns YAML semantics; this gate catches the failure mode
+                  that matters: empty output, a scalar/mapping, or garbage that is not a
+                  non-empty top-level sequence. Nested continuation lines are accepted.
+    #>
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrWhiteSpace($Text)) {
+        return [pscustomobject]@{ ok = $false; reason = 'dump gate produced no YAML'; itemCount = 0 }
+    }
+    $lines = @($Text -split "`n")
+    $items = 0
+    $seenContent = $false
+    foreach ($rawLine in $lines) {
+        $line = $rawLine.TrimEnd("`r")
+        if ($line.Trim().Length -eq 0) { continue }
+        if ($line.TrimStart().StartsWith('#')) { continue }
+        if ($line -match '^\s*\t') {
+            return [pscustomobject]@{ ok = $false; reason = 'dump output contains a tab indentation'; itemCount = $items }
+        }
+        if ($line -eq '---') {
+            if ($seenContent) { return [pscustomobject]@{ ok = $false; reason = 'dump output has a second document'; itemCount = $items } }
+            continue
+        }
+        if ($line -match '^-\s' -or $line -eq '-') {
+            $seenContent = $true
+            $items++
+            continue
+        }
+        if ($line -match '^\s+\S') {
+            if (-not $seenContent) { return [pscustomobject]@{ ok = $false; reason = 'dump output starts with an indented mapping'; itemCount = $items } }
+            continue
+        }
+        return [pscustomobject]@{ ok = $false; reason = "dump output is not a top-level YAML sequence (line: $($line.Substring(0, [Math]::Min(40, $line.Length))))"; itemCount = $items }
+    }
+    if ($items -eq 0) {
+        return [pscustomobject]@{ ok = $false; reason = 'dump output contains no YAML sequence items'; itemCount = 0 }
+    }
+    return [pscustomobject]@{ ok = $true; reason = $null; itemCount = $items }
+}
+
 function ConvertTo-GateEvidence {
     <#
     .SYNOPSIS  Persistable, privacy-safe projection of a gate report (no raw stdout/stderr).
@@ -217,6 +259,7 @@ function Start-ManagedProcess {
     $stderrStream = $null
     $stdoutTask = $null
     $stderrTask = $null
+    $startedProcess = $false
     try {
         $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
         $startInfo.FileName = $FilePath
@@ -235,6 +278,7 @@ function Start-ManagedProcess {
         $proc = [System.Diagnostics.Process]::new()
         $proc.StartInfo = $startInfo
         if (-not $proc.Start()) { throw 'process failed to start' }
+        $startedProcess = $true
 
         $job = New-AutoUpgradeJobObject
         try {
@@ -261,18 +305,22 @@ function Start-ManagedProcess {
             StderrTask   = $stderrTask
         }
     } catch {
-        if ($null -ne $proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch { } }
+        if ($startedProcess -and $null -ne $proc) {
+            try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { }
+        }
         if ($null -ne $job) { $job.Dispose() }
         foreach ($stream in @($stdoutStream, $stderrStream)) {
             if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
         }
-        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+        foreach ($path in @($stdout, $stderr)) {
+            if (-not [string]::IsNullOrWhiteSpace($path)) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
+        }
         throw
     }
 }
 
 function Close-ManagedProcess {
-    param([Parameter(Mandatory = $true)]$Managed, [switch]$Force)
+    param([Parameter(Mandatory = $true)]$Managed)
     if ($null -ne $Managed.Process -and -not $Managed.Process.HasExited) {
         try { $Managed.Process.Kill($true) } catch { }
         try { $null = $Managed.Process.WaitForExit(5000) } catch { }
@@ -350,6 +398,34 @@ function Get-TailLines {
     return (($Text -split "`n" | Select-Object -Last $Count) -join "`n")
 }
 
+function Read-BootLogState {
+    <#
+    .SYNOPSIS  Incrementally drain both child streams into one bounded log state.
+    .DESCRIPTION  One implementation is used by URL discovery, the settle window and the
+                  final drain, so fatal detection and UTF-8 chunk carry cannot drift apart.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Managed,
+        [Parameter(Mandatory = $true)][hashtable]$State
+    )
+    foreach ($streamName in @('Stdout', 'Stderr')) {
+        $path = if ($streamName -eq 'Stdout') { $Managed.StdoutPath } else { $Managed.StderrPath }
+        $offsetKey = "${streamName}Offset"
+        $tailKey = "${streamName}Tail"
+        $carryKey = "${streamName}Carry"
+        $offset = [long]$State[$offsetKey]
+        $chunk = Read-NewTextFileChunk -Path $path -Offset ([ref]$offset)
+        $State[$offsetKey] = $offset
+        if ([string]::IsNullOrEmpty($chunk)) { continue }
+        $State[$tailKey] = Add-BoundedTail -Existing ([string]$State[$tailKey]) -Chunk $chunk
+        $scan = [string]$State[$carryKey] + $chunk
+        if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') {
+            $State['Fatal'] = $Matches[1]
+        }
+        $State[$carryKey] = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+    }
+}
+
 function Invoke-ProcessWithTimeout {
     <#
     .SYNOPSIS  Run a command with per-process environment and kill its job on timeout/exit.
@@ -370,7 +446,7 @@ function Invoke-ProcessWithTimeout {
         $timedOut = $false
         if (-not $managed.Process.WaitForExit($TimeoutMs)) {
             $timedOut = $true
-            Close-ManagedProcess -Managed $managed -Force
+            Close-ManagedProcess -Managed $managed
         } else {
             $managed.Process.WaitForExit()
             # Closing the job kills any child the launcher left behind before output closes.
@@ -390,7 +466,7 @@ function Invoke-ProcessWithTimeout {
         }
     } finally {
         if ($null -ne $managed) {
-            Close-ManagedProcess -Managed $managed -Force
+            Close-ManagedProcess -Managed $managed
             Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue
         }
     }
@@ -438,10 +514,11 @@ function Invoke-DumpGate {
         if ($first) { $report.note = $first.Trim() }
         return $report
     }
-    if ($null -eq $run.stdout -or [string]::IsNullOrWhiteSpace([string]$run.stdout)) {
-        # Let an empty but successful dump be judged by the caller; keep the historical
-        # exit-code contract rather than inventing a new hard failure here.
-        $report.note = 'dump gate produced no stdout'
+    $shape = Test-YamlTopLevelSequence -Text ([string]$run.stdout)
+    if (-not $shape.ok) {
+        $report.error = $shape.reason
+        $report.note = $shape.reason
+        return $report
     }
     $report.ok = $true
     return $report
@@ -463,13 +540,12 @@ function Invoke-BootGate {
     $started = Get-Date
     $deadline = $started.AddMilliseconds($TimeoutMs)
     $managed = $null
-    $stdoutTail = ''
-    $stderrTail = ''
-    $stdoutCarry = ''
-    $stderrCarry = ''
-    $stdoutOffset = [long]0
-    $stderrOffset = [long]0
-    $fatalSeen = $null
+    $log = @{
+        StdoutOffset = [long]0; StderrOffset = [long]0
+        StdoutTail   = ''; StderrTail = ''
+        StdoutCarry  = ''; StderrCarry = ''
+        Fatal        = $null
+    }
     try {
         try {
             $exe = Resolve-DshCommand -DshCommand $DshCommand
@@ -488,21 +564,8 @@ function Invoke-BootGate {
         $url = $null
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 250
-            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
-            if ($chunk) {
-                $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
-                $scan = $stdoutCarry + $chunk
-                if ($scan -match 'dsh web:\s*(http://127\.0\.0\.1:\d+)') { $url = $Matches[1] }
-                $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-            }
-            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
-            if ($errChunk) {
-                $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
-                $scan = $stderrCarry + $errChunk
-                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-                $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-            }
+            Read-BootLogState -Managed $managed -State $log
+            if ($log.StdoutCarry -match 'dsh web:\s*(http://127\.0\.0\.1:\d+)') { $url = $Matches[1] }
             if ($url) { break }
             if ($managed.Process.HasExited) { break }
         }
@@ -547,44 +610,27 @@ function Invoke-BootGate {
                 $report.error = 'boot exited during the settle window'
                 return $report
             }
-            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
-            if ($chunk) {
-                $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
-                $scan = $stdoutCarry + $chunk
-                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-                $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-            }
-            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
-            if ($errChunk) {
-                $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
-                $scan = $stderrCarry + $errChunk
-                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-                $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-            }
+            Read-BootLogState -Managed $managed -State $log
             Start-Sleep -Milliseconds 250
         }
 
         # Drain bytes written after the last poll without re-reading the whole log.
-        while ($true) {
-            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
-            if (-not $chunk) { break }
-            $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
-            $scan = $stdoutCarry + $chunk
-            if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-            $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+        do {
+            $before = "$($log.StdoutOffset)|$($log.StderrOffset)"
+            Read-BootLogState -Managed $managed -State $log
+            $after = "$($log.StdoutOffset)|$($log.StderrOffset)"
+        } while ($before -ne $after)
+
+        # SettleSeconds=0 is a supported input, so liveness cannot rely on that loop.
+        if (-not $managed.Process.HasExited) { $null = $managed.Process.WaitForExit(200) }
+        if ($managed.Process.HasExited) {
+            $report.error = 'boot exited before its evidence could settle'
+            return $report
         }
-        while ($true) {
-            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
-            if (-not $errChunk) { break }
-            $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
-            $scan = $stderrCarry + $errChunk
-            if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
-            $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-        }
-        $report.stdoutTail = Get-TailLines -Text $stdoutTail -Count 5
-        $report.stderrTail = Get-TailLines -Text $stderrTail -Count 5
-        if ($fatalSeen) {
-            $report.error = "fatal activation log: $fatalSeen"
+        $report.stdoutTail = Get-TailLines -Text ([string]$log.StdoutTail) -Count 5
+        $report.stderrTail = Get-TailLines -Text ([string]$log.StderrTail) -Count 5
+        if ($log.Fatal) {
+            $report.error = "fatal activation log: $($log.Fatal)"
             return $report
         }
         if ($report.status -eq 200 -and -not $report.marker) {
@@ -596,7 +642,7 @@ function Invoke-BootGate {
     } finally {
         $report.durationMs = [int]((Get-Date) - $started).TotalMilliseconds
         if ($null -ne $managed) {
-            Close-ManagedProcess -Managed $managed -Force
+            Close-ManagedProcess -Managed $managed
             if ([string]::IsNullOrEmpty($report.stdoutTail)) { $report.stdoutTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StdoutPath) -Count 5 }
             if ([string]::IsNullOrEmpty($report.stderrTail)) { $report.stderrTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StderrPath) -Count 5 }
             Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue

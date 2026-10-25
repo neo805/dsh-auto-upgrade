@@ -15,7 +15,8 @@ description: User-invoked only. Promote, post-check or roll back a staged DSH up
    Switch 的 `-DryRun` 必须返回 `canExecute=true`。路径由事务记录给出，通常在
    `$DSH_HOME/auto-upgrade/shadow/<txnId>/home/profiles/<profile>/`。
 2. `-NoBoot` 产生的 `rehearsed` 不是候选：它只能用于排练，Switch 会拒绝提升。
-3. 存在可校验的快照：`$DSH_HOME/auto-upgrade/snapshots/<profile>.<ts>-<hash>/manifest.json`。
+3. 快照只是审计证据，不是切换硬门：确认 `snapshots/<profile>.<ts>-<hash>/manifest.json`
+   可校验；真正的回滚权威是提升后的 `quarantine/<txnId>/original`，本版不做快照自动 replay。
 4. 没有并发事务：`locks/upgrade.lock` 可获取。锁忙时脚本返回 exit 3，不重试、不绕过。
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
@@ -26,10 +27,11 @@ description: User-invoked only. Promote, post-check or roll back a staged DSH up
 # 1) 预演：只打印将要发生的 rename，不动文件
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 
-# 2) 真实切换（只允许 rename；切换期间不得出现任何安装命令）
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+# 2) 真实切换并跑现役启动探针（只允许 rename；切换期间不得出现安装命令）
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 
-# 3) 复验失败或你想退回
+# 3) 探针通过后提交；若要退回则运行 Restore
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
@@ -49,5 +51,5 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 
 同 `dsh-auto-upgrade` 的三段式，但第 2 段要写**真实可复核的闸门证据**（不是声明 diff）：
 dump/boot 的结论、耗时与错误，候选形状检查。当前尚未实现工具级 A/B 探针矩阵，不得
-把 dump+boot 表述成“已通过工具级 A/B”。失败时写失败门、原始错误、已回滚到哪个快照、
-校验哈希。
+把 dump+boot 表述成“已通过工具级 A/B”。失败时写失败门、原始错误、实际反向 rename
+后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成已自动还原。

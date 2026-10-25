@@ -286,15 +286,15 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 配套约束：
 
 - 提升前断言 staging 与 `profiles/` **同卷**（不同卷直接拒绝，不做跨卷「rename」）。
-- 实现里所有 rename 用 `[System.IO.Directory]::Move`（同卷原子）；跨卷场景回退为
-  「复制 → 校验哈希 → 删除源」，并把这个回退写进 journal。
+- 实现里所有 rename 用 `[System.IO.Directory]::Move`（同卷原子）；跨卷直接拒绝提升，
+  **不**用「复制 → 删除源」伪装原子切换。
 - 回滚只做反向 rename，不依赖网络、不依赖旧版本可获取。
 
 ### 3.5 门禁实现（G1/G5）
 
 | 门 | 命令 | 判据 | 超时 |
 |---|---|---|---|
-| G1-a 静态（bundle 层） | `dsh --profile <p> --dump-default-config` | 退出 0 且 stdout 可解析为 YAML 数组 | 30 s |
+| G1-a 静态（bundle 层） | `dsh --profile <p> --dump-default-config` | 退出 0 且 stdout 为非空、顶层 YAML 序列（宿主序列化器负责 YAML 语义；空/垃圾/映射拒绝） | 30 s |
 | G1-b 静态（用户层） | `dsh --profile <p> --dump-config` | 退出 0；记录 `patch: entry <id> not found` 警告数 | 30 s |
 | G5-a 候选启动 | 隔离 `DSH_HOME` + `dsh web --port 0 --no-open` | stdout 出现 `dsh web: http://127.0.0.1:<port>`；HTTP 200 且正文含 `__DSH_BOOT__`；SIGTERM 后退出 0；stderr 无 `fatal load failure` / `did not activate` | 45 s（可配） |
 | G5-b A/B 探针 | 同一矩阵对 A/B | 差异分四类（回归/官方吸收/警告/既有失败），只有「回归」否决 | 每探针 60 s |
@@ -312,7 +312,8 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
   `node_modules`/`.git`/`.pnpm`；单文件 >1 MiB 只记哈希不存内容。
 - 快照 ID：`<profile>.<yyyyMMddHHmmss>-<hash8>`（hash 由清单内容算）。
 - 还原：先逐文件校验哈希，再写；哈希不符即中止并报告，不写半套。
-- 保留：最近 5 份快照、30 份报告；清理动作入 journal。
+- 保留（rc.7 已实现）：每 profile 最近 5 份快照、30 组报告 JSON/MD 与 30 份 baseline；
+  清理在扫描锁内、报告发布后执行，活动/损坏事务时暂停，删除动作入 journal。
 
 ### 3.7 审计与报告
 
@@ -506,6 +507,28 @@ Desktop 实机安装与出品人验收仍未执行。另补充 §1.7 的 `dsh-un
 - 已知残留：事务 inventory 可单次读取、快照 hash/copy TOCTOU、journal O(file size)、
   online 并发与 Snapshot replay 继续留在 `ROADMAP.md`；rc.4/rc.5 在途事务需先收敛再装 rc.6。
 
+**进度（2026-10-25）**：`0.1.1-rc.7` 完成 R7-1~R7-6 质量收束，不新增产品面。
+
+- R7-1：事务 schema v4 增加 `candidate-content-v1`，覆盖候选 profile 的物理文件（含
+  `node_modules`，reparse point 只记目标不跟随）；证据 validator 统一核对 schema/txnId/
+  profile/readiness；Switch/Restore 校验事务路径属于当前 Home/DataDir。
+- R7-2：SafeValue 按敏感键遮蔽，SafeText 覆盖 JSON quoted-key 与文本末尾带空格外来路径；
+  两条空脱敏断言改为真实 dummy secret。
+- R7-3：dump 闸门要求非空、顶层 YAML 序列；`SettleSeconds=0` 也做最终存活检查；
+  `Process.Start` 未成功时清理不再二次抛错；Boot 日志读取抽成共享有界状态机。
+- R7-4：no-profiles 改为 exit 3，scan.end 记录实际 ok，attention 修复后清空；Switch/
+  Restore 共享终态 finalizer，Commit 修复的 changed 与真实写盘一致；Verify 意外异常回 1，
+  失败 Markdown 写 failed。
+- R7-5：每 profile 保留 5 快照、30 组报告与 30 baseline，删除入 journal；活动/损坏事务
+  暂停清理。journal 追加从全部有效记录取 max(seq)+1。
+- R7-6：Rehearsal 改为默认 pnpm 成功安装 E2E；contract 测试检查真实 tarball；人工
+  runbook 补 `-Postcheck`/Commit，快照降级为证据，A/B 明确仍属暂停的 M1。
+- 测试：**586 条 PowerShell 断言（8 文件）+ 15 个 Node 测试**（本地全量结果）。
+- 安装/实机：最终包 SHA-256 `EEFB20F5…`；Web 21/22 字节一致、package.json 语义一致，
+  RPC `session-bb65752d-…` 只读扫描 `20261025-230111-655-scan.md` 为 `ok=true`、
+  `gatesOk=true`、6 pending、1202 ms；Desktop 安装后已 disable。无真实 Desktop 事务，
+  出品人验收与 push/tag 仍未执行。
+
 ---
 
 ## 7. M0 任务清单（可直接开工）
@@ -559,7 +582,8 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
 
 仍待决定：
 
-- M2（工具级 A/B 探针矩阵 + 双端编排）的优先级与起步时间。
+- 工具级 A/B 探针矩阵仍属 **M1 未完成范围**（出品人已决定 rc.6 暂停）；M2 是本体单端，
+  M3 才是双端编排。恢复 A/B 的优先级与起步时间仍待出品人决定。
 
 ---
 

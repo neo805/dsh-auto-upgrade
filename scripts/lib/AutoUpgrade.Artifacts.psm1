@@ -372,6 +372,127 @@ function Set-AutoUpgradeEntryFile {
     return [pscustomobject]@{ written = $true; skippedFor = $null; owner = $TxnId; corruptPaths = @() }
 }
 
+function Complete-AutoUpgradeTerminalState {
+    <# .SYNOPSIS Owner-aware entry rewrite plus active-pointer cleanup for a terminal txn. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$Summary,
+        [Parameter(Mandatory = $true)][string]$ProductionState,
+        [Parameter(Mandatory = $true)][string]$RecoveryCommand,
+        [Parameter(Mandatory = $true)][string]$Evidence,
+        [Parameter(Mandatory = $true)][string]$Now
+    )
+    $entry = Set-AutoUpgradeEntryFile -DshHome $DshHome -TxnId $TxnId -Phase $Phase `
+        -Summary $Summary -ProductionState $ProductionState -RecoveryCommand $RecoveryCommand `
+        -Evidence $Evidence -Now $Now
+    $cleared = Clear-AutoUpgradeActiveTransaction -DshHome $DshHome -TxnId $TxnId
+    return [pscustomobject]@{
+        written = [bool]$entry.written
+        skippedFor = $entry.skippedFor
+        cleared = [bool]$cleared
+        changed = ([bool]$entry.written -or [bool]$cleared)
+    }
+}
+
+function Invoke-AutoUpgradeRetention {
+    <#
+    .SYNOPSIS  Keep the newest bounded evidence and journal every deletion.
+    .DESCRIPTION  Runs only after a scan report is published and never while a transaction is
+                  non-terminal or corrupt. Snapshots are grouped per profile; report JSON/MD
+                  pairs, verification reports and scan baselines are bounded independently.
+                  Unknown or malformed artifact names are left untouched.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [ValidateRange(1, 1000)][int]$SnapshotLimit = 5,
+        [ValidateRange(1, 10000)][int]$ReportLimit = 30,
+        [ValidateRange(1, 10000)][int]$BaselineLimit = 30
+    )
+
+    $dataDir = Join-Path $DshHome 'auto-upgrade'
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
+    $terminal = @('committed', 'rolled-back', 'aborted')
+    $active = @($inventory.records | Where-Object { [string]$_.phase -notin $terminal })
+    if (@($inventory.corruptPaths).Count -gt 0 -or $active.Count -gt 0) {
+        return [pscustomobject]@{
+            ok = $true; skipped = 'active-or-corrupt-transaction'
+            deleted = 0; errors = @()
+        }
+    }
+
+    $deleted = 0
+    $errors = [System.Collections.Generic.List[string]]::new()
+    $remove = {
+        param([string]$Path, [string]$Root, [string]$Kind)
+        try {
+            $safePath = Assert-AutoUpgradePathWithin -Path $Path -Root $Root
+            Add-JournalEntry -Path $JournalPath -Phase 'RETENTION' -Target $Kind -Op 'retention.delete' -Ok $true -Detail @{ path = $safePath }
+            Remove-Item -LiteralPath $safePath -Force -Recurse -ErrorAction Stop
+            $script:RetentionDeleted++
+        } catch {
+            $errors.Add("${Kind}: $($_.Exception.Message)")
+        }
+    }
+    $script:RetentionDeleted = 0
+
+    # Snapshot directories are grouped by the profile recorded inside manifest.json.
+    $snapshotRoot = Join-Path $dataDir 'snapshots'
+    if (Test-Path -LiteralPath $snapshotRoot -PathType Container) {
+        $snapshots = [System.Collections.Generic.List[object]]::new()
+        foreach ($dir in @(Get-ChildItem -LiteralPath $snapshotRoot -Directory)) {
+            $manifestPath = Join-Path $dir.FullName 'manifest.json'
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
+            try {
+                $manifest = Get-JsonFile -Path $manifestPath
+                if ($null -eq $manifest -or -not $manifest.Contains('profile') -or -not $manifest.Contains('createdAt')) { continue }
+                $snapshots.Add([pscustomobject]@{ Path = $dir.FullName; Profile = [string]$manifest['profile']; CreatedAt = [string]$manifest['createdAt'] })
+            } catch { }
+        }
+        foreach ($profileGroup in @($snapshots | Group-Object Profile)) {
+            foreach ($old in @($profileGroup.Group | Sort-Object CreatedAt -Descending | Select-Object -Skip $SnapshotLimit)) {
+                & $remove $old.Path $snapshotRoot 'snapshot'
+            }
+        }
+    }
+
+    # A report event owns a JSON/Markdown pair. Group by filename stem so one half can never
+    # outlive the other and a half-written event is ignored.
+    $reportsDir = Join-Path $dataDir 'reports'
+    if (Test-Path -LiteralPath $reportsDir -PathType Container) {
+        $groups = @(Get-ChildItem -LiteralPath $reportsDir -File |
+                Where-Object { $_.Name -match '^\d{8}-\d{6}(?:-\d{3})?-(?:scan|verify)\.(?:json|md)$' } |
+                Group-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) } |
+                Sort-Object Name -Descending)
+        foreach ($group in @($groups | Select-Object -Skip $ReportLimit)) {
+            foreach ($file in $group.Group) { & $remove $file.FullName $reportsDir 'report' }
+        }
+    }
+
+    $baselineDir = Join-Path $dataDir 'baseline'
+    if (Test-Path -LiteralPath $baselineDir -PathType Container) {
+        $baselines = @(Get-ChildItem -LiteralPath $baselineDir -File -Filter '*.json' | ForEach-Object {
+                if ($_.Name -match '^(?<profile>.+)-(?<stamp>\d{8}-\d{6}(?:-\d{3})?)\.json$') {
+                    [pscustomobject]@{ Path = $_.FullName; Profile = $Matches['profile']; Stamp = $Matches['stamp'] }
+                }
+            })
+        foreach ($profileGroup in @($baselines | Group-Object Profile)) {
+            foreach ($old in @($profileGroup.Group | Sort-Object Stamp -Descending | Select-Object -Skip $BaselineLimit)) {
+                & $remove $old.Path $baselineDir 'baseline'
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        ok      = ($errors.Count -eq 0)
+        skipped = $null
+        deleted = [int]$script:RetentionDeleted
+        errors  = $errors.ToArray()
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-ProfileManifestFileNames'
     'Get-AutoUpgradeState'
@@ -384,4 +505,6 @@ Export-ModuleMember -Function @(
     'Format-AutoUpgradeCommand'
     'Format-AutoUpgradeEntryText'
     'Set-AutoUpgradeEntryFile'
+    'Complete-AutoUpgradeTerminalState'
+    'Invoke-AutoUpgradeRetention'
 )
