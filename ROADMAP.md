@@ -23,13 +23,17 @@ or explicitly retired; it must not be silently dropped from a release report.
   Job Object after `Process.Start()`, so a child spawned in that short window is not covered.
   The current regression proves cleanup after assignment; a suspended-process assignment is
   deferred because it requires a native process-creation path.
-- **Gate output files grow until the child exits.** stdout/stderr are drained into temp files
-  with bounded reads but no bounded writer. A hostile or runaway child can consume disk during
-  the timeout window. A ring/truncated writer is deferred until the process-capture layer is
-  redesigned.
-- **Boot deadlines are wall-clock budgets.** Millisecond deadline/reporting uses `Get-Date`
-  and the HTTP probe rounds up to whole seconds; sub-second budgets are best-effort. Switching
-  to `Stopwatch` plus a millisecond cancellation token is deferred.
+- **Sub-second boot budgets remain best-effort.** URL discovery, settle and cleanup use a
+  monotonic Stopwatch and bounded capture, but `Invoke-WebRequest` still rounds its timeout to
+  whole seconds and the process-tree kill waits up to one second. A run may therefore overshoot
+  the nominal gate budget by a small bounded amount; deadlining and cleanup are no longer
+  unbounded.
+- **Gate children inherit the parent environment.** Only `DSH_HOME` and the telemetry flag are
+  overridden. An environment allowlist is deferred because a legitimate host may depend on
+  user-level settings; gate tests explicitly control the fixture variables they use.
+- **Overlong unbroken output lines fail the capture.** A single stdout/stderr line above 1 MiB
+  is treated as a capture failure rather than buffered without bound. Valid YAML dumps with
+  very long individual scalar lines above that limit are not supported by the gate.
 - **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
   host starts and answers; it does not prove the normal host restarted, tool-level function,
   A/B equivalence or Desktop/Electron health.
@@ -66,10 +70,28 @@ or explicitly retired; it must not be silently dropped from a release report.
   layouts fail visibly; they are not silently rewritten.
 - **Online scan remains sequential.** Each unique npm package can consume its 8 s request
   timeout; there is no overall online budget or bounded concurrency. Offline is the default.
-- **Journal append is O(file size).** `Add-JournalEntry` reads the file to derive `seq`.
-  Current journals are small; a tail-read/cache is deferred until measurements justify it.
+- **Single journal append remains O(file size).** `Add-JournalEntry` reads the file once to
+  derive `seq`. Retention now collects results and uses `Add-JournalEntries`, so a batch pays
+  one read plus one append instead of rereading the journal per deletion. A general tail-read or
+  cache for ordinary single appends remains deferred until measurements justify it.
+- **Single-sided report files are deliberately retained.** Retention bounds only complete
+  JSON/Markdown pairs; an orphan half is left untouched rather than guessed at or deleted.
+  Such residue is expected to be rare and must still be reviewed manually if it accumulates.
+- **A failed transaction may need the explicit `-CloseFailed` exit.** When live cannot be
+  proven to be the base, no automatic rollback is safe. After human inspection,
+  `Restore-AutoUpgrade.ps1 -CloseFailed` records `aborted` without touching live; it refuses
+  when live is missing or a candidate remains.
+- **An unwritable journal cannot be bypassed.** Retention reports `ok=false` plus an
+  `unjournaled` count after deletions when the journal cannot be appended; there is no second
+  durable audit sink. This must be treated as a human-visible degradation.
 - **Snapshot restores are not automated.** Snapshots are hash manifests plus small-file
   copies. Rollback relies on directory renames/quarantine, not snapshot replay.
+- **Revert-specific crash injection is not complete.** The generic transaction suites cover
+  upgrade promote/rollback kill windows, while T2-specific two-rename and rolling-back
+  interruptions still rely on the shared transaction paths and happy/failure-path tests.
+- **Candidate reparse points lack a direct fixture.** Content fingerprinting records link
+  targets without following them, but the focused suite does not yet create a Windows junction
+  or symlink with external content.
 - **Windows only.** Path/volume and process-tree handling are implemented and tested on
   Windows + PowerShell 7.
 
@@ -81,5 +103,12 @@ or explicitly retired; it must not be silently dropped from a release report.
   attestations means Postcheck `notRun`; a v4 promoted record can attach new health evidence,
   but no record may bypass the Commit gate.
 - Candidate verification report schema: v3 (pending → final publication bound to
-  txnId/profile; revert reports add `mode=revert` / `sourceTxnId`).
+  txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
+  the transaction's `revertOf` and `revertSource.sourceTxnId`).
+- Postcheck attestations: schema v1. Authorization flags (`gatePassed`, `finalized`,
+  `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw `gate.ok`/`gate.marker`) must be
+  real JSON booleans; string or numeric spellings are rejected.
+- Recovery CLI: a `failed` transaction without a provable base requires the explicit
+  `Restore-AutoUpgrade.ps1 -CloseFailed` decision; it refuses when live is missing or a
+  candidate remains.
 - No runtime npm dependencies and no `@deepseek-ai/*` import in the registrar.

@@ -80,7 +80,9 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
         }
     }
     $gatePassed = Get-RecordField -Record $Report -Name 'gatePassed'
-    if ($null -eq $gatePassed -or -not [bool]$gatePassed) {
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $gatePassed)) {
+        $problems.Add('verification report gatePassed is not a JSON boolean')
+    } elseif (-not [bool]$gatePassed) {
         $problems.Add('verification report gatePassed is not true')
     }
     if ($BindOnly) {
@@ -88,19 +90,54 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
         # readiness against the now-current transaction phase before promotion can proceed.
         return $problems.ToArray()
     }
-    foreach ($field in @('finalized', 'evidenceComplete', 'gatePassed')) {
+    foreach ($field in @('finalized', 'evidenceComplete')) {
         $value = Get-RecordField -Record $Report -Name $field
-        if ($null -eq $value -or -not [bool]$value) {
+        if (-not (Test-AutoUpgradeJsonBoolean -Value $value)) {
+            $problems.Add("verification report $field is not a JSON boolean")
+        } elseif (-not [bool]$value) {
             $problems.Add("verification report $field is not true")
         }
     }
     $reportReady = Get-RecordField -Record $Report -Name 'readyToPromote'
-    if ($null -eq $reportReady -or [bool]$reportReady -ne [bool]$Record.readyToPromote) {
+    $recordReady = Get-RecordField -Record $Record -Name 'readyToPromote'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $reportReady)) {
+        $problems.Add('verification report readyToPromote is not a JSON boolean')
+    }
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $recordReady)) {
+        $problems.Add('transaction readyToPromote is not a JSON boolean')
+    }
+    if ((Test-AutoUpgradeJsonBoolean -Value $reportReady) -and (Test-AutoUpgradeJsonBoolean -Value $recordReady) -and
+        [bool]$reportReady -ne [bool]$recordReady) {
         $problems.Add('verification report readyToPromote disagrees with the transaction')
     }
     $reportLevel = [string](Get-RecordField -Record $Report -Name 'verificationLevel')
     if ($reportLevel -cne [string]$Record.phase) {
         $problems.Add("verification report level '$reportLevel' does not match phase '$($Record.phase)'")
+    }
+
+    $kind = [string](Get-RecordField -Record $Record -Name 'kind')
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
+    if ($kind -eq 'revert') {
+        $revertOf = [string](Get-RecordField -Record $Record -Name 'revertOf')
+        $revertSource = Get-RecordField -Record $Record -Name 'revertSource'
+        $sourceTxnId = if ($null -ne $revertSource) { [string](Get-RecordField -Record $revertSource -Name 'sourceTxnId') } else { '' }
+        if ([string]::IsNullOrWhiteSpace($revertOf)) {
+            $problems.Add('revert transaction does not name revertOf')
+        } elseif ([string]::IsNullOrWhiteSpace($sourceTxnId)) {
+            $problems.Add('revert transaction has no revertSource.sourceTxnId')
+        } elseif ($sourceTxnId -cne $revertOf) {
+            $problems.Add("revert transaction revertSource.sourceTxnId '$sourceTxnId' does not match revertOf '$revertOf'")
+        }
+        $reportMode = [string](Get-RecordField -Record $Report -Name 'mode')
+        if ($reportMode -cne 'revert') {
+            $problems.Add("verification report mode '$reportMode' is not 'revert' for a revert transaction")
+        }
+        foreach ($field in @('sourceTxnId', 'revertOf')) {
+            $value = [string](Get-RecordField -Record $Report -Name $field)
+            if ($value -cne $revertOf) {
+                $problems.Add("verification report $field '$value' does not match revertOf '$revertOf'")
+            }
+        }
     }
     return $problems.ToArray()
 }
@@ -458,25 +495,37 @@ function New-AutoUpgradeRevertTransaction {
     $record = New-AutoUpgradeTransaction -DataDir $DataDir -Profile ([string]$SourceRecord.profile) `
         -LivePath ([string]$SourceRecord.livePath) -CandidatePath ([string]$SourceRecord.quarantinePath) `
         -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId)
-    $record = Set-AutoUpgradeCandidateFingerprint -Record $record
-    $record.revertSource = [ordered]@{
-        sourceTxnId                       = [string]$SourceRecord.txnId
-        sourceRecordPath                  = [string]$SourceRecord.recordPath
-        sourceBaseManifestFingerprint     = [string]$SourceRecord.baseManifestFingerprint
-        sourceBaseOwnershipFingerprint    = [string]$SourceRecord.baseOwnershipFingerprint
-        sourceCandidateManifestFingerprint = [string]$SourceRecord.candidateManifestFingerprint
-        sourceCandidateOwnershipFingerprint = [string]$SourceRecord.candidateOwnershipFingerprint
-        sourceContentFingerprint          = [string]$record.candidateContentFingerprint
-        sourceFileCount                   = [int]$record.candidateContentFileCount
-        sourceBytes                       = [long]$record.candidateContentBytes
-        sourceQuarantinePath              = [string]$SourceRecord.quarantinePath
-        sourceLivePath                     = [string]$SourceRecord.livePath
-        validatedAt                        = $Now
+    try {
+        $record = Set-AutoUpgradeCandidateFingerprint -Record $record
+        $record.revertSource = [ordered]@{
+            sourceTxnId                       = [string]$SourceRecord.txnId
+            sourceRecordPath                  = [string]$SourceRecord.recordPath
+            sourceBaseManifestFingerprint     = [string]$SourceRecord.baseManifestFingerprint
+            sourceBaseOwnershipFingerprint    = [string]$SourceRecord.baseOwnershipFingerprint
+            sourceCandidateManifestFingerprint = [string]$SourceRecord.candidateManifestFingerprint
+            sourceCandidateOwnershipFingerprint = [string]$SourceRecord.candidateOwnershipFingerprint
+            sourceContentFingerprint          = [string]$record.candidateContentFingerprint
+            sourceFileCount                   = [int]$record.candidateContentFileCount
+            sourceBytes                       = [long]$record.candidateContentBytes
+            sourceQuarantinePath              = [string]$SourceRecord.quarantinePath
+            sourceLivePath                     = [string]$SourceRecord.livePath
+            validatedAt                        = $Now
+        }
+        $record.target = $SourceRecord.target
+        Add-Step -Record $record -Name 'revert-source'
+        Save-Record -Record $record
+        return $record
+    } catch {
+        # The record was already persisted by New-AutoUpgradeTransaction. Never leave a
+        # half-built revert record active: close it as aborted before surfacing the error.
+        try {
+            $record.phase = 'aborted'
+            $record.error = "revert transaction construction failed: $($_.Exception.Message)"
+            Add-Step -Record $record -Name 'revert-construction-failed'
+            Save-Record -Record $record
+        } catch { }
+        throw "revert transaction '$($record.txnId)' construction failed and was aborted: $($_.Exception.Message)"
     }
-    $record.target = $SourceRecord.target
-    Add-Step -Record $record -Name 'revert-source'
-    Save-Record -Record $record
-    return $record
 }
 
 function Set-AutoUpgradePhase {
@@ -697,8 +746,12 @@ function Get-AutoUpgradePromotePlan {
     $phase = [string]$Record.phase
     $phaseOk = $script:PromotablePhases -contains $phase
     $schemaVersion = [int](Get-RecordField -Record $Record -Name 'schemaVersion')
-    $evidenceComplete = [bool](Get-RecordField -Record $Record -Name 'evidenceComplete')
-    $readyToPromote = [bool](Get-RecordField -Record $Record -Name 'readyToPromote')
+    $evidenceValue = Get-RecordField -Record $Record -Name 'evidenceComplete'
+    $readyValue = Get-RecordField -Record $Record -Name 'readyToPromote'
+    $evidenceCompleteValid = Test-AutoUpgradeJsonBoolean -Value $evidenceValue
+    $readyToPromoteValid = Test-AutoUpgradeJsonBoolean -Value $readyValue
+    $evidenceComplete = $evidenceCompleteValid -and [bool]$evidenceValue
+    $readyToPromote = $readyToPromoteValid -and [bool]$readyValue
     $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')
     $reportHash = [string](Get-RecordField -Record $Record -Name 'reportHash')
     $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container
@@ -711,8 +764,10 @@ function Get-AutoUpgradePromotePlan {
     }
     if ($schemaVersion -ne $script:CurrentSchemaVersion) { $errors.Add("schemaVersion '$schemaVersion' is not current") }
     if (-not $phaseOk) { $errors.Add("phase '$phase' is not promotable (need 'verified')") }
-    if (-not $evidenceComplete) { $errors.Add('verification evidence has not been finalized (evidenceComplete)') }
-    if (-not $readyToPromote) { $errors.Add('verification is not ready to promote (readyToPromote)') }
+    if (-not $evidenceCompleteValid) { $errors.Add('transaction evidenceComplete is not a JSON boolean') }
+    elseif (-not $evidenceComplete) { $errors.Add('verification evidence has not been finalized (evidenceComplete)') }
+    if (-not $readyToPromoteValid) { $errors.Add('transaction readyToPromote is not a JSON boolean') }
+    elseif (-not $readyToPromote) { $errors.Add('verification is not ready to promote (readyToPromote)') }
     if ([string]::IsNullOrWhiteSpace($reportPath)) {
         $errors.Add('verification report path is missing')
     } elseif (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
@@ -800,13 +855,20 @@ function Invoke-Promote {
     if (-not $plan.canExecute) {
         $planError = ($plan.errors -join '; ')
         if ($plan.phase -eq 'verified' -and -not $plan.candidateExists) {
-            # Nothing was moved: close the transaction as rolled-back so the record never
-            # stays "verified" when there is no candidate left to promote.
-            $Record.phase = 'rolled-back'
-            $Record.error = "candidate missing at $($Record.candidatePath)"
-            Add-Step -Record $Record -Name 'promote-precondition-failed'
+            # A missing candidate proves no promotion happened; it does not prove production
+            # is healthy. Only close as aborted when the planner can also prove live is the
+            # verified base and no quarantine/discard evidence exists.
+            $recovery = Get-AutoUpgradeRecoveryPlan -Record $Record
+            $abortable = $recovery.action -eq 'close-aborted'
+            $Record.phase = if ($abortable) { 'aborted' } else { 'failed' }
+            $Record.error = "candidate missing at $($Record.candidatePath); recovery=$($recovery.action): $($recovery.reason); plan=$planError"
+            Add-Step -Record $Record -Name 'promote-precondition-failed' -Fields @{
+                candidateExists = $false
+                recoveryAction  = $recovery.action
+            }
             Save-Record -Record $Record
-            Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'promote.precondition-failed' -Ok $false -Detail @{ error = $Record.error }
+            $op = if ($abortable) { 'promote.precondition-aborted' } else { 'promote.precondition-failed' }
+            Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op $op -Ok $false -Detail @{ error = $Record.error }
             throw "promote: $($Record.error)"
         }
         if ($plan.phase -eq 'verified' -and -not $plan.liveExists) {
@@ -1019,7 +1081,13 @@ function Get-AutoUpgradeRecoveryPlan {
     if ($phase -eq 'promoted') {
         return [pscustomobject]@{ action = 'manual'; reason = 'transaction claims promoted but quarantine is missing' }
     }
-    return [pscustomobject]@{ action = 'close-aborted'; reason = 'nothing was promoted and no candidate remains' }
+    if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+        return [pscustomobject]@{ action = 'manual'; reason = 'candidate is missing and live has no complete ownership proof' }
+    }
+    if (-not $ownership.liveMatchesBase) {
+        return [pscustomobject]@{ action = 'manual'; reason = 'candidate is missing and live no longer matches the verified base' }
+    }
+    return [pscustomobject]@{ action = 'close-aborted'; reason = 'nothing was promoted, no candidate remains, and live is the verified base' }
 }
 
 function Invoke-RollbackTransaction {
@@ -1028,12 +1096,29 @@ function Invoke-RollbackTransaction {
     #>
     param(
         [Parameter(Mandatory = $true)]$Record,
-        [Parameter(Mandatory = $true)][string]$JournalPath
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [switch]$CloseFailed
     )
 
     $plan = Get-AutoUpgradeRecoveryPlan -Record $Record
+    if ($CloseFailed) {
+        # Explicit human escape hatch for a failed transaction whose live directory cannot be
+        # proven equal to the base. It never touches live; it only records the terminal decision.
+        if ([string]$Record.phase -cne 'failed') { throw "close-failed: phase '$($Record.phase)' is not failed" }
+        if ($plan.action -ne 'manual') { throw "close-failed: recovery action '$($plan.action)' is not manual" }
+        if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) { throw 'close-failed: a candidate directory still exists; use normal Restore' }
+        if (-not (Test-Path -LiteralPath $Record.livePath -PathType Container)) { throw 'close-failed: live is missing; manual recovery is required' }
+        $Record.phase = 'aborted'
+        $priorError = [string](Get-RecordField -Record $Record -Name 'error')
+        $Record.error = (@($priorError, 'closed as aborted after explicit -CloseFailed; live was neither verified nor modified') |
+                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join '; '
+        Add-Step -Record $Record -Name 'close-failed' -Fields @{ live = [string]$Record.livePath }
+        Save-Record -Record $Record
+        Add-JournalEntry -Path $JournalPath -Phase 'aborted' -Target $Record.txnId -Op 'rollback.close-failed' -Ok $false -Detail @{ reason = $plan.reason }
+        return
+    }
     switch ($plan.action) {
-        'committed' { throw 'rollback: transaction is committed; restore from the snapshot instead' }
+        'committed' { throw 'rollback: transaction is committed; use Invoke-AutoUpgradeRevert.ps1 for an independent reverse transaction' }
         'manual' { throw "rollback: $($plan.reason); live profile left untouched" }
         'noop' { return }
         'abort' {

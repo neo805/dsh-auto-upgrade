@@ -17,10 +17,12 @@ function Resolve-WorkflowReportPath {
 }
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
 $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
+$transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
 $hangPnpm = Join-Path $PSScriptRoot '..\fixtures\fake-pnpm-hang.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
+Import-Module $transactionModule -Force
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-workflow-' + [guid]::NewGuid().ToString('n'))
 $fixtureHome = Join-Path $tmp 'home'
@@ -125,6 +127,9 @@ try {
     # ------------------------------------------------------------ confirm -> commit -> entry
     $s1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm')
     Assert-Equal 0 $s1.code 'workflow: switch exit 0'
+    $s1j = $s1.json | ConvertFrom-Json
+    Assert-Match $s1j.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Postcheck' 'switch-next: promoted candidate points to standalone Postcheck'
+    Assert-True ($s1j.next -notmatch '-Commit') 'switch-next: Commit is not offered before health evidence'
     $entry = Get-Content $entryPath -Raw
     Assert-Match $entry '已切换' 'entry: switch writes promoted state'
     $scanAfterSwitch = Invoke-Script @($scanScript, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub)
@@ -146,6 +151,27 @@ try {
     Assert-Equal 0 $scanAfterTerminal.code 'scan-terminal: scan succeeds after commit'
     $entryAfterTerminal = Get-Content $entryPath -Raw
     Assert-Match $entryAfterTerminal 'IDLE（只读扫描完成）' 'scan-terminal: terminal scan restores idle entry'
+
+    # ------------------------------------------------------------ failed DryRun never rewrites recovery state
+    $foreignHome = Join-Path $tmp 'foreign-home'
+    $foreignTx = Join-Path $foreignHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $foreignTx | Out-Null
+    Copy-Item -LiteralPath $record1Path -Destination (Join-Path $foreignTx "$($vj1.txnId).json")
+    $foreignEntry = Join-Path $foreignHome 'AUTO-UPGRADE-START-HERE.md'
+    Set-Content -LiteralPath $foreignEntry -Value 'preserve-me-dry-run' -Encoding utf8
+    $foreignRecordHash = (Get-FileHash -LiteralPath (Join-Path $foreignTx "$($vj1.txnId).json") -Algorithm SHA256).Hash
+    $failedSwitchDry = Invoke-Script @($switchScript, '-DshHome', $foreignHome, '-TxnId', $vj1.txnId, '-DryRun')
+    Assert-Equal 2 $failedSwitchDry.code 'dry-run-contract: invalid context fails'
+    Assert-Equal 'preserve-me-dry-run' (Get-Content -LiteralPath $foreignEntry -Raw).Trim() 'dry-run-contract: failed Switch DryRun leaves entry untouched'
+    Assert-Equal $foreignRecordHash (Get-FileHash -LiteralPath (Join-Path $foreignTx "$($vj1.txnId).json") -Algorithm SHA256).Hash 'dry-run-contract: failed Switch DryRun leaves transaction untouched'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $foreignHome 'auto-upgrade\state.json'))) 'dry-run-contract: failed Switch DryRun writes no state'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $foreignHome 'auto-upgrade\journal.jsonl'))) 'dry-run-contract: failed Switch DryRun writes no journal'
+
+    Set-Content -LiteralPath $foreignEntry -Value 'preserve-me-restore' -Encoding utf8
+    $failedRestoreDry = Invoke-Script @($restoreScript, '-DshHome', $foreignHome, '-TxnId', $vj1.txnId, '-DryRun')
+    Assert-Equal 2 $failedRestoreDry.code 'dry-run-contract: invalid-context Restore DryRun fails'
+    Assert-Equal 'preserve-me-restore' (Get-Content -LiteralPath $foreignEntry -Raw).Trim() 'dry-run-contract: failed Restore DryRun leaves entry untouched'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $foreignHome 'auto-upgrade\state.json'))) 'dry-run-contract: failed Restore DryRun writes no state'
 
     # ------------------------------------------------------------ second transaction -> rollback command
     $v2 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.2.0', '-SkipInstall', '-CandidatePath', $candidate2, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
@@ -470,6 +496,49 @@ try {
         Assert-Equal 0 $r11Retry.code 'rollback-repair: same Rollback retry succeeds'
         Assert-True ([bool]$rj11Retry.changed) 'rollback-repair: retry reports the repaired entry'
         Assert-Equal $null (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'rollback-repair: retry clears the active owner'
+
+        $candidate12 = Join-Path $tmp 'candidate12'
+        New-Item -ItemType Directory -Force -Path (Join-Path $candidate12 'node_modules\demo-plugin') | Out-Null
+        Set-Content -Path (Join-Path $candidate12 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.12.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $candidate12 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.12.0"}' -Encoding utf8
+        $v12 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.12.0', '-SkipInstall', '-CandidatePath', $candidate12, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $vj12 = $v12.json | ConvertFrom-Json
+        Assert-Equal 0 $v12.code 'postcheck-entry: verify succeeds'
+        $s12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Confirm')
+        Assert-Equal 0 $s12.code 'postcheck-entry: promotion succeeds'
+        $postcheckEntryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $p12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Postcheck', '-DshCommand', $stub)
+        } finally {
+            $postcheckEntryLock.Dispose()
+        }
+        $pj12 = $p12.json | ConvertFrom-Json
+        Assert-Equal 2 $p12.code 'postcheck-entry: entry failure is reported after health evidence'
+        Assert-Equal 'promoted' $pj12.phase 'postcheck-entry: phase remains promoted'
+        Assert-True ([bool]$pj12.changed) 'postcheck-entry: persisted attestation is reported as changed'
+        Assert-Match $pj12.next 'Restore-AutoUpgrade\.ps1' 'postcheck-entry: recovery guidance is preserved'
+
+        $closeHome = Join-Path $tmp 'close-failed-home'
+        $closeLive = Join-Path $closeHome 'profiles\demo'
+        $closeData = Join-Path $closeHome 'auto-upgrade'
+        $closeCandidate = Join-Path $closeData 'shadow\close-1\home\profiles\demo'
+        New-Item -ItemType Directory -Force -Path $closeLive, $closeCandidate | Out-Null
+        Set-Content -Path (Join-Path $closeLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $closeCandidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
+        $closeTxn = New-AutoUpgradeTransaction -DataDir $closeData -Profile 'demo' -LivePath $closeLive -CandidatePath $closeCandidate -Now '2026-10-26T06:00:00+08:00' -TxnId 'close-1'
+        $closeTxn.phase = 'failed'
+        Write-TextAtomic -Path $closeTxn.recordPath -Text ((ConvertTo-CanonicalJson -Value $closeTxn) + "`n")
+        $null = Set-AutoUpgradeActiveTransaction -DshHome $closeHome -TxnId $closeTxn.txnId
+        Remove-Item -LiteralPath $closeCandidate -Recurse -Force
+        Set-Content -Path (Join-Path $closeLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"externally-replaced"}}' -Encoding utf8
+        $closeRun = Invoke-Script @($restoreScript, '-DshHome', $closeHome, '-TxnId', $closeTxn.txnId, '-CloseFailed')
+        Assert-Equal 0 $closeRun.code ('failed-close-cli: explicit close succeeds :: ' + $closeRun.text)
+        $closeJson = $closeRun.json | ConvertFrom-Json
+        Assert-Equal 'aborted' $closeJson.phase 'failed-close-cli: terminal phase is aborted'
+        $closePersisted = Get-Content -LiteralPath $closeTxn.recordPath -Raw | ConvertFrom-Json
+        Assert-Equal 'aborted' $closePersisted.phase 'failed-close-cli: phase is persisted'
+        Assert-Equal $null (Get-AutoUpgradeState -DshHome $closeHome).activeTransaction 'failed-close-cli: active owner is cleared'
+        Assert-File (Join-Path $closeLive 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"externally-replaced"}}' 'failed-close-cli: external live is untouched'
     } finally {
         $env:FAKE_BOOT_WRITE_SETTINGS = $savedPostcheckSettings
         $env:FAKE_BOOT_NO_MARKER = $savedPostcheckMarker

@@ -105,6 +105,11 @@ $snapshotRoot = Join-Path $dataDir 'snapshots'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $lockPath = Join-Path $dataDir 'locks\upgrade.lock'
 $lock = $null
+$result = $null
+$reportJson = $null
+$reportMd = $null
+$reportPublished = $false
+$actualPhase = 'SCANNING'
 
 try {
     New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRoot | Out-Null
@@ -300,8 +305,11 @@ try {
         profiles           = $profilesResult
         pending            = @($pending)
         evidenceRoot       = '$DSH_HOME/auto-upgrade'
+        retentionDeleted   = 0
+        retentionSkipped   = $null
         durationMs         = $durationMs
     }
+    $actualPhase = [string]$result.phase
 
     $reportJson = Join-Path $reportsDir "$stamp-scan.json"
     $reportMd = Join-Path $reportsDir "$stamp-scan.md"
@@ -309,6 +317,7 @@ try {
     $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
     Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
     Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
+    $reportPublished = $true
 
     try {
         $retention = Invoke-AutoUpgradeRetention -DshHome $resolvedHome -JournalPath $journalPath
@@ -322,11 +331,18 @@ try {
                 reasonKind = 'retention-failed'
                 options    = @('检查 auto-upgrade 下被占用的旧工件', '保持现状，稍后重扫')
             })
-        $result['pending'] = @($pending)
-        $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
-        Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
-        Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
     }
+    $result['pending'] = @($pending)
+    $result['retentionDeleted'] = [int]$retention.deleted
+    $result['retentionSkipped'] = $retention.skipped
+    if (@($retention.errors).Count -gt 0) {
+        $result['retentionErrors'] = @($retention.errors)
+    } else {
+        $result.Remove('retentionErrors')
+    }
+    $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
+    Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
+    Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
 
     $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
     $knownActive = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
@@ -434,11 +450,22 @@ try {
     Write-ScanResult $summary $(if ($result.ok) { 0 } else { 3 })
 } catch {
     $message = $_.Exception.Message
-    try { Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message } } catch { }
+    $failurePhase = if ($null -ne $result) { [string]$result.phase } else { 'SCANNING' }
+    try { Add-JournalEntry -Path $journalPath -Phase $failurePhase -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message } } catch { }
     $failure = [ordered]@{
         ok    = $false
-        phase = 'SCANNING'
+        phase = $failurePhase
         error = ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome
+    }
+    if ($null -ne $result) {
+        $failure.status = [string]$result.status
+        $failure.gatesOk = [bool]$result.gatesOk
+        $failure.retentionDeleted = [int]$result.retentionDeleted
+        $failure.retentionSkipped = $result.retentionSkipped
+    }
+    if ($reportPublished) {
+        $failure.report = $reportMd
+        $failure.reportJson = $reportJson
     }
     Write-ScanResult $failure 1
 } finally {

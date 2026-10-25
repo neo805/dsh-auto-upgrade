@@ -136,6 +136,16 @@ function Test-AutoUpgradeSensitiveKey {
     return $false
 }
 
+function Test-AutoUpgradeJsonBoolean {
+    <#
+    .SYNOPSIS  True only for a real JSON boolean, never for its string or numeric spelling.
+    .DESCRIPTION  Authorization flags are a schema contract. PowerShell truthiness would treat
+                  the string 'false' and the number 1 as true, so callers must type-check first.
+    #>
+    param([AllowNull()]$Value)
+    return ($Value -is [bool])
+}
+
 function ConvertTo-AutoUpgradeSafeText {
     <#
     .SYNOPSIS  Redact machine paths and credential values before reports/logs are persisted.
@@ -171,11 +181,35 @@ function ConvertTo-AutoUpgradeSafeText {
     }
 
     $safe = [regex]::Replace($safe, '(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@', '$1[REDACTED]@')
-    $safe = [regex]::Replace($safe, '(?i)([?&](?:token|api[_-]?key|secret|password|passwd|cookie|authorization)=)[^&\s]+', '$1[REDACTED]')
-    # Quoted JSON keys need their own branch: the unquoted rule stops at the closing quote
-    # before the colon and would leave "token":"secret" untouched.
-    $safe = [regex]::Replace($safe, '(?i)("(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)"\s*:\s*)"(?:[^"\\]|\\.)*"', '$1"[REDACTED]"')
-    $safe = [regex]::Replace($safe, '(?i)(\b(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)\b\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
+    # Structured and textual projections share one credential-key definition. JSON keys are
+    # handled first so the assignment rule below cannot leave quoted fragments behind.
+    $redactJsonValue = {
+        param($match)
+        $key = [regex]::Match($match.Value, '^"(?<key>[^"]+)"').Groups['key'].Value
+        if (Test-AutoUpgradeSensitiveKey -Name $key) {
+            return '"' + $key + '":"[REDACTED]"'
+        }
+        return $match.Value
+    }
+    $safe = [regex]::Replace($safe, '(?i)"(?<key>[A-Za-z0-9_.-]+)"\s*:\s*"(?:[^"\\]|\\.)*"', $redactJsonValue)
+    $redactQueryValue = {
+        param($match)
+        $key = $match.Groups['key'].Value
+        if (Test-AutoUpgradeSensitiveKey -Name $key) {
+            return $key + '=[REDACTED]'
+        }
+        return $match.Value
+    }
+    $safe = [regex]::Replace($safe, '(?<=[?&])(?<key>[A-Za-z0-9_.-]+)=(?<value>[^&#\s]*)', $redactQueryValue)
+    $redactAssignmentValue = {
+        param($match)
+        $key = $match.Groups['key'].Value
+        if (Test-AutoUpgradeSensitiveKey -Name $key) {
+            return $key + $match.Groups['sep'].Value + '[REDACTED]'
+        }
+        return $match.Value
+    }
+    $safe = [regex]::Replace($safe, '(?<![\w"&?-])(?<key>[A-Za-z0-9_.-]+)(?<sep>\s*[:=]\s*)(?<value>(?!//)"(?:[^"\\]|\\.)*"|(?!//)''[^'']*''|(?!//)[^\s,;]+)', $redactAssignmentValue)
     $safe = [regex]::Replace($safe, '(?i)(Bearer\s+)[A-Za-z0-9._~+/\-=]+', '$1[REDACTED]')
     return $safe
 }
@@ -333,7 +367,6 @@ function Get-ProfileContentFingerprint {
     $fileCount = 0
     $linkCount = 0
     $totalBytes = [long]0
-    $ordinal = [System.StringComparer]::Ordinal
 
     while ($pending.Count -gt 0) {
         $dir = $pending.Pop()
@@ -792,19 +825,8 @@ function Get-AutoUpgradeTransactionInventory {
     }
 }
 
-function Add-JournalEntry {
-    <#
-    .SYNOPSIS  Append one JSONL record; seq is derived from the last line.
-    #>
-    param(
-        [Parameter(Mandatory = $true)][string]$Path,
-        [Parameter(Mandatory = $true)][string]$Phase,
-        [Parameter(Mandatory = $true)][string]$Target,
-        [Parameter(Mandatory = $true)][string]$Op,
-        [bool]$Ok = $true,
-        [AllowNull()]$Detail = $null
-    )
-
+function Get-NextJournalSequence {
+    param([Parameter(Mandatory = $true)][string]$Path)
     $seq = 1
     if (Test-Path -LiteralPath $Path) {
         $lines = [System.IO.File]::ReadAllLines($Path, $script:Utf8NoBom)
@@ -828,27 +850,68 @@ function Add-JournalEntry {
         # A torn or seq-less tail must not restart or duplicate the audit timeline.
         $seq = if ($validSeq) { $maxSeq + 1 } elseif ($nonEmpty -gt 0) { $nonEmpty + 1 } else { 1 }
     }
+    return $seq
+}
 
+function Add-JournalEntries {
+    <#
+    .SYNOPSIS  Append several JSONL records with one sequence read and one file append.
+    .DESCRIPTION  Retention can delete many artifacts in one operation. Re-reading the whole
+                  journal for each deletion would turn O(J) per append into O(D*J + D^2).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Entries
+    )
+    if ($Entries.Count -eq 0) { return @() }
+
+    $seq = Get-NextJournalSequence -Path $Path
     $journalDataDir = Split-Path -Parent $Path
     $journalHome = if ((Split-Path -Leaf $journalDataDir) -eq 'auto-upgrade') { Split-Path -Parent $journalDataDir } else { $null }
-    $entry = [ordered]@{
-        seq    = $seq
-        at     = (Get-Date).ToString('o')
-        phase  = $Phase
-        target = ConvertTo-AutoUpgradeSafeText -Text $Target -DshHome $journalHome
-        op     = $Op
-        ok     = [bool]$Ok
-    }
-    if ($null -ne $Detail) {
-        $entry.detail = ConvertTo-AutoUpgradeSafeValue -Value $Detail -DshHome $journalHome
+    $builder = [System.Text.StringBuilder]::new()
+    $written = [System.Collections.Generic.List[object]]::new()
+    foreach ($spec in $Entries) {
+        if ($spec -isnot [System.Collections.IDictionary] -or
+            -not $spec.Contains('Phase') -or -not $spec.Contains('Target') -or -not $spec.Contains('Op')) {
+            throw 'journal batch entry is missing Phase/Target/Op'
+        }
+        $entry = [ordered]@{
+            seq    = $seq
+            at     = (Get-Date).ToString('o')
+            phase  = [string]$spec['Phase']
+            target = ConvertTo-AutoUpgradeSafeText -Text ([string]$spec['Target']) -DshHome $journalHome
+            op     = [string]$spec['Op']
+            ok     = if ($spec.Contains('Ok')) { [bool]$spec['Ok'] } else { $true }
+        }
+        if ($spec.Contains('Detail') -and $null -ne $spec['Detail']) {
+            $entry.detail = ConvertTo-AutoUpgradeSafeValue -Value $spec['Detail'] -DshHome $journalHome
+        }
+        $null = $builder.Append((ConvertTo-CanonicalJson -Value $entry)).Append("`n")
+        $written.Add($entry)
+        $seq++
     }
 
     $parent = Split-Path -Parent $Path
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
         New-Item -ItemType Directory -Force -Path $parent | Out-Null
     }
-    $line = (ConvertTo-CanonicalJson -Value $entry) + "`n"
-    [System.IO.File]::AppendAllText($Path, $line, $script:Utf8NoBom)
+    [System.IO.File]::AppendAllText($Path, $builder.ToString(), $script:Utf8NoBom)
+    return $written.ToArray()
+}
+
+function Add-JournalEntry {
+    <# .SYNOPSIS Append one JSONL record through the shared batch writer. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Phase,
+        [Parameter(Mandatory = $true)][string]$Target,
+        [Parameter(Mandatory = $true)][string]$Op,
+        [bool]$Ok = $true,
+        [AllowNull()]$Detail = $null
+    )
+    $null = Add-JournalEntries -Path $Path -Entries @(
+        [ordered]@{ Phase = $Phase; Target = $Target; Op = $Op; Ok = $Ok; Detail = $Detail }
+    )
 }
 
 function Read-Journal {
@@ -867,6 +930,9 @@ function Read-Journal {
         try {
             $obj = $line | ConvertFrom-Json -AsHashtable
             if (-not $obj.Contains('seq') -or -not $obj.Contains('op')) { $corrupted++; continue }
+            $sequence = 0
+            if (-not [int]::TryParse([string]$obj['seq'], [ref]$sequence)) { $corrupted++; continue }
+            $obj['seq'] = $sequence
             $entries.Add($obj)
         } catch {
             $corrupted++
@@ -1199,6 +1265,7 @@ Export-ModuleMember -Function @(
     'ConvertTo-AutoUpgradeSafeText'
     'ConvertTo-AutoUpgradeSafeValue'
     'Test-AutoUpgradeSensitiveKey'
+    'Test-AutoUpgradeJsonBoolean'
     'Assert-AutoUpgradeProfileName'
     'Assert-AutoUpgradePackageName'
     'Assert-AutoUpgradePathWithin'
@@ -1208,6 +1275,7 @@ Export-ModuleMember -Function @(
     'Get-PluginSpecKind'
     'Get-AutoUpgradeTransactionInventory'
     'Add-JournalEntry'
+    'Add-JournalEntries'
     'Read-Journal'
     'Enter-AutoUpgradeLock'
     'Exit-AutoUpgradeLock'

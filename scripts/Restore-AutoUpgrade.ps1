@@ -9,6 +9,9 @@
     or roll back an activated candidate. Every invocation, including -DryRun, holds the
     same lock as verify/switch so the preview cannot race a real mutation.
 
+    -CloseFailed is the deliberate human escape for a `failed` transaction whose live
+    directory cannot be proven to be the base: it records aborted and never modifies live.
+
     A transaction that is already rolled-back or aborted is a no-op and does not rewrite
     the global entry file, so restoring an old transaction cannot hide a newer active one.
 #>
@@ -16,7 +19,8 @@
 param(
     [string]$DshHome,
     [string]$TxnId,
-    [switch]$DryRun
+    [switch]$DryRun,
+    [switch]$CloseFailed
 )
 
 $ErrorActionPreference = 'Stop'
@@ -30,13 +34,14 @@ $journalPath = Join-Path $dataDir 'journal.jsonl'
 $txDir = Join-Path $dataDir 'tx'
 $record = $null
 $lock = $null
-$mutationStarted = $false
+$stateChanged = $false
+$actionStartPhase = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
-    Write-Output (ConvertTo-Json -InputObject $safe -Compress -Depth 8)
-    exit $Code
+    $result = Write-AutoUpgradeCliJson -Value $Value -DshHome $resolvedHome -Code $Code
+    Write-Output $result.Json
+    exit $result.Code
 }
 
 if (-not [string]::IsNullOrWhiteSpace($TxnId) -and ($TxnId -match '[\\/]' -or $TxnId -in @('.', '..'))) {
@@ -71,6 +76,7 @@ try {
         Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = "transaction '$TxnId' not found" }) 1
     }
     $record = Read-TransactionRecord -Path $recordPath
+    $actionStartPhase = [string]$record.phase
     $null = Assert-AutoUpgradeProfileName -Profile ([string]$record.profile)
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
     if ($contextProblems.Count -gt 0) {
@@ -90,7 +96,8 @@ try {
     if ($plan.action -eq 'committed') {
         Write-Result ([ordered]@{
                 ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
-                error = 'transaction is committed; restore from the snapshot instead'
+                error = 'transaction is committed; use Invoke-AutoUpgradeRevert.ps1 to create an independent revert transaction'
+                next = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeRevert.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun'))
             }) 2
     }
 
@@ -107,10 +114,14 @@ try {
         }
     }
 
-    if ($plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')) {
-        $mutationStarted = $true
+    $mutatingPlan = $plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')
+    if ($CloseFailed) {
+        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
+        $stateChanged = $true
+    } else {
+        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+        if ($mutatingPlan) { $stateChanged = $true }
     }
-    Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
 
     if ($plan.action -eq 'noop') {
         # A previous rollback may have restored the profile but failed to persist its
@@ -127,8 +138,9 @@ try {
                 -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
                 -Now (Get-Date).ToString('o')
             if (-not $repairEntry.written) { throw "restore entry repair was skipped for '$($repairEntry.skippedFor)'" }
+            $stateChanged = [bool]$repairEntry.changed
             Write-Result ([ordered]@{
-                    ok = $true; changed = [bool]$repairEntry.changed; phase = $record.phase; txnId = $TxnId
+                    ok = $true; changed = [bool]$stateChanged; phase = $record.phase; txnId = $TxnId
                     message = 'terminal transaction entry and active owner repaired'
                 }) 0
         }
@@ -146,8 +158,9 @@ try {
         -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
     if (-not $entryResult.written) { throw "restore entry ownership moved to '$($entryResult.skippedFor)'" }
+    $stateChanged = $stateChanged -or [bool]$entryResult.changed
 
-    Write-Result ([ordered]@{ ok = $true; changed = [bool]$entryResult.changed; phase = $record.phase; txnId = $TxnId }) 0
+    Write-Result ([ordered]@{ ok = $true; changed = [bool]$stateChanged; phase = $record.phase; txnId = $TxnId }) 0
 } catch {
     $message = $_.Exception.Message
     $actualPhase = if ($null -ne $record) { [string]$record.phase } else { 'RESTORE' }
@@ -159,18 +172,22 @@ try {
         } catch { }
     }
     $entryError = $null
-    if ($null -ne $record) {
+    $failureEntryWritten = $false
+    if (-not $DryRun -and $null -ne $record) {
         try {
-            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "FAILED（$TxnId · $actualPhase）" `
+            $entry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "FAILED（$TxnId · $actualPhase）" `
                 -Summary "恢复操作失败：$message" `
                 -ProductionState "事务实际阶段为 $actualPhase；先读 tx/journal 判断现场，不要手工删除目录。" `
                 -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun')) `
                 -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
                 -Now (Get-Date).ToString('o')
+            $failureEntryWritten = [bool]$entry.written
         } catch { $entryError = $_.Exception.Message }
     }
+    $phaseChanged = $null -ne $actionStartPhase -and $actualPhase -ne $actionStartPhase
     $failure = [ordered]@{
-        ok = $false; changed = [bool]$mutationStarted; phase = $actualPhase; txnId = $TxnId; error = $message
+        ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged)
+        phase = $actualPhase; txnId = $TxnId; error = $message
     }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure 2

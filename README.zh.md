@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.1`（DSH 基线 `0.2.1-rc.2`；本版新增 transaction manifest 单活动生命周期、Postcheck attestation / Commit 健康硬门、Committed 后独立 Revert，并补齐真实进程 kill 与变异回归；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.2`（DSH 基线 `0.2.1-rc.2`；纯质量收束：恢复终态真实性、证据绑定、凭据脱敏、全流门禁 capture、CLI 失败契约、retention/journal 行为；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -17,15 +17,15 @@
 | 能力 | 状态 |
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、结构校验、YAML 形状 dump 闸门、隔离启动闸门、整门 deadline、安装超时 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、结构校验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
 | 切换后复验：`-Postcheck` 启动 live 宿主并写出机器 attestation；失败自动回滚，Commit 必须有匹配的 passed 证据 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
-| 失效即拒绝：Switch 每次只接受一个动作；DryRun 不写盘；锁忙返回 `status=locked` | ✅ |
+| 失效即拒绝：Switch 每次只接受一个动作；成功或失败的 DryRun 都不改业务状态；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组报告与 30 份扫描基线，孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -33,10 +33,11 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.1` 由 **755 条 PowerShell 断言（13 个文件）+ 15 个 Node 测试**覆盖，包含
+`0.1.2-rc.2` 由 **893 条 PowerShell 断言（13 个文件）+ 15 个 Node 测试**覆盖，包含
 单活动生命周期与旧 owner 拒绝、Postcheck attestation/哈希/身份篡改拒绝、v4 兼容、
 独立 Revert 与失败恢复、真实子进程在 promote/rollback/Postcheck 窗口被杀后的恢复、
-三条删守卫变异检查、候选内容篡改拒绝、结构化凭据脱敏、有界保留与执行器部署；
+四条删守卫变异检查、候选内容篡改拒绝、严格 JSON 授权布尔、全流 dump capture、
+有界日志排空、复合凭据脱敏、真实恢复终态、有界保留与执行器部署；
 Desktop 尚未执行真实事务。
 
 ## 前置条件
@@ -51,7 +52,7 @@ Desktop 尚未执行真实事务。
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.2.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -99,18 +100,23 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 ## 闸门到底看什么
 
 - `dsh --profile <p> --dump-default-config`：只合成 bundle 层，用户 patch 层坏了也挡
-  不住它。非零退出即失败；退出 0 还必须产出非空、顶层为 YAML 序列的输出。
-  `patch: entry … not found` 警告会被计数，不会被忽略。
+  不住它。非零退出即失败；退出 0 还必须在**完整输出流**上产出非空、顶层为 YAML 序列的
+  内容，不能只验保留的尾部。`patch: entry … not found` 警告在全文计数，不会被忽略。
 - 每一条 `engines.dsh` 与 `@deepseek-ai/dsh-*` peer，都拿宿主实际发货的版本来比对。
   **磁盘上找不到的 peer 记为「不可解析」而不是失败**——客户端包被编进 Web 客户端，
   不存在不等于被移除。
-- 在 `--port 0` 上做隔离启动：解析启动行里的 URL、探活、把 `401` 当存活（Web 面靠
-  cookie 鉴权）、杀掉整个进程树、超时即失败。
+- 在 `--port 0` 上做隔离启动：用启动行打印的**完整 URL**（含一次性 token）在内存中探活；
+  带 token 时要求 HTTP 200 且出现 `__DSH_BOOT__`，无 token 的降级探针才保留 `401` 存活
+  语义。证据 URL 不保留 query token。日志增量读取、内存有界，整门有时间上限和清理预算。
 - **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
   peer 无法解析、宿主版本未知同样是 `unknown`，但各有 kind 并进入待决队列，不再被
   “无风险”文案掩盖。
 - `-NoBoot` 只用于排练：产生 `rehearsed`，永远不可提升；真实候选必须同时具备 dump +
   boot 证据和写完的报告。
+- failed 事务若无法证明 live 仍是原 base，普通 Restore 会拒绝触碰生产。人工核验后可运行
+  `Restore-AutoUpgrade.ps1 -CloseFailed`，只把事务收敛为 `aborted`，不修改 live。
+  CLI 的 `changed` 表示所有已持久化变化（record/attestation/entry 等），不只代表生产
+  rename 是否发生。
 
 ## 安全与降级
 

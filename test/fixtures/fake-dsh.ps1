@@ -5,6 +5,32 @@ param(
 # Deterministic stand-in for `dsh`, used by the gate tests.
 # Behaviour is driven by environment variables so tests stay hermetic.
 
+function Send-FakeBootResponse {
+    param($Client)
+    $stream = $Client.GetStream()
+    $reader = [System.IO.StreamReader]::new($stream)
+    $requestLine = $reader.ReadLine()
+    while ($true) {
+        $line = $reader.ReadLine()
+        if ($null -eq $line -or $line -eq '') { break }
+    }
+    if ($env:FAKE_BOOT_PROBE_HANG) {
+        Start-Sleep -Seconds 600
+        return $false
+    }
+    if ($env:FAKE_BOOT_RESPONSE_DELAY_MS) { Start-Sleep -Milliseconds ([int]$env:FAKE_BOOT_RESPONSE_DELAY_MS) }
+    $hasToken = $requestLine -match '[?&]token=fake(?:\s|&|$)'
+    $tokenRejected = $env:FAKE_BOOT_REQUIRE_TOKEN -and -not $hasToken
+    $unauthorized = $env:FAKE_BOOT_401 -or $tokenRejected
+    $status = if ($unauthorized) { '401 Unauthorized' } else { '200 OK' }
+    $body = if ($env:FAKE_BOOT_NO_MARKER -or $unauthorized) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
+    $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+    $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
+    $stream.Write($bytes, 0, $bytes.Length)
+    $stream.Flush()
+    return [bool]$env:FAKE_BOOT_EXIT_AFTER_PROBE
+}
+
 if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }
     if ($env:FAKE_DUMP_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_DUMP_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
@@ -12,6 +38,15 @@ if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_OUTPUT -eq 'empty') { exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'garbage') { Write-Output 'this is not a yaml sequence'; exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'mapping') { Write-Output 'id: fake-row'; exit 0 }
+    if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX -or $env:FAKE_DUMP_LARGE_WARNING) {
+        if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX) { [Console]::Out.WriteLine('not a yaml sequence before the retained tail') }
+        if ($env:FAKE_DUMP_LARGE_WARNING) { [Console]::Out.WriteLine('# patch: entry ghost-row not found') }
+        [Console]::Out.WriteLine('- id: filler')
+        $payload = '  payload: ' + ('x' * 917504)
+        for ($i = 0; $i -lt 20; $i++) { [Console]::Out.WriteLine($payload) }
+        [Console]::Out.Flush()
+        exit 0
+    }
     Write-Output '- id: fake-row'
     Write-Output "  name: 'fake-bundle'"
     $code = if ($env:FAKE_DUMP_EXIT) { [int]$env:FAKE_DUMP_EXIT } else { 0 }
@@ -37,33 +72,25 @@ if ($Rest -contains '--port') {
         [Console]::Error.WriteLine('fatal load failure: fake plugin did not activate')
         [Console]::Error.Flush()
     }
+    if ($env:FAKE_BOOT_LOG_STORM_MS) {
+        $client = $listener.AcceptTcpClient()
+        try { $shouldExit = Send-FakeBootResponse -Client $client } finally { $client.Close() }
+        if ($shouldExit) { $listener.Stop(); exit 0 }
+        $storm = [System.Diagnostics.Stopwatch]::StartNew()
+        while ($storm.ElapsedMilliseconds -lt [int]$env:FAKE_BOOT_LOG_STORM_MS) {
+            [Console]::Out.WriteLine('boot log storm: candidate is still writing output')
+            [Console]::Out.Flush()
+        }
+        Start-Sleep -Seconds 600
+        exit 0
+    }
     while ($true) {
         $client = $listener.AcceptTcpClient()
-        try {
-            $stream = $client.GetStream()
-            $reader = [System.IO.StreamReader]::new($stream)
-            $null = $reader.ReadLine()
-            while ($true) {
-                $line = $reader.ReadLine()
-                if ($null -eq $line -or $line -eq '') { break }
-            }
-            if ($env:FAKE_BOOT_PROBE_HANG) {
-                Start-Sleep -Seconds 600
-                continue
-            }
-            $status = if ($env:FAKE_BOOT_401) { '401 Unauthorized' } else { '200 OK' }
-            $body = if ($env:FAKE_BOOT_NO_MARKER -or $env:FAKE_BOOT_401) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
-            $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
-            $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
-            $stream.Write($bytes, 0, $bytes.Length)
-            $stream.Flush()
-            if ($env:FAKE_BOOT_EXIT_AFTER_PROBE) {
-                Start-Sleep -Milliseconds 100
-                $listener.Stop()
-                exit 0
-            }
-        } finally {
-            $client.Close()
+        try { $shouldExit = Send-FakeBootResponse -Client $client } finally { $client.Close() }
+        if ($shouldExit) {
+            Start-Sleep -Milliseconds 100
+            $listener.Stop()
+            exit 0
         }
     }
 }

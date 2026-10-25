@@ -53,6 +53,23 @@ $structuredJson = ConvertTo-CanonicalJson -Value $structuredSecret
 Assert-True ($structuredJson -notmatch 'top-secret|nested-secret|list-secret|json-secret') 'redaction: structured credential values are removed'
 Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'clientSecret')) 'redaction: camelCase credential key is recognised'
 Assert-True (-not [bool](Test-AutoUpgradeSensitiveKey -Name 'tokenCount')) 'redaction: ordinary key is not over-redacted'
+$compositeSecretCases = @(
+    @{ Text = '{"accessToken":"dummy-access-token"}'; Secret = 'dummy-access-token'; Name = 'quoted accessToken' }
+    @{ Text = '{"clientSecret":"dummy-client-secret"}'; Secret = 'dummy-client-secret'; Name = 'quoted clientSecret' }
+    @{ Text = '{"refresh_token":"dummy-refresh-token"}'; Secret = 'dummy-refresh-token'; Name = 'quoted refresh_token' }
+    @{ Text = 'accessToken=dummy-assignment-token'; Secret = 'dummy-assignment-token'; Name = 'assigned accessToken' }
+    @{ Text = 'https://example.invalid/?access_token=dummy-query-token&x=1'; Secret = 'dummy-query-token'; Name = 'query access_token' }
+    @{ Text = 'client_secret: dummy-colon-secret'; Secret = 'dummy-colon-secret'; Name = 'colon client_secret' }
+)
+foreach ($case in $compositeSecretCases) {
+    $safeText = ConvertTo-AutoUpgradeSafeText -Text $case.Text
+    Assert-True ($safeText -notmatch [regex]::Escape($case.Secret)) "redaction: $($case.Name) value is removed"
+    Assert-Match $safeText '\[REDACTED\]' "redaction: $($case.Name) leaves a marker"
+}
+$ordinaryText = ConvertTo-AutoUpgradeSafeText -Text 'tokenCount=42'
+Assert-Match $ordinaryText '42' 'redaction: ordinary tokenCount text is preserved'
+$queryTail = ConvertTo-AutoUpgradeSafeText -Text 'https://example.invalid/?access_token=dummy-query-token&x=1'
+Assert-Match $queryTail '&x=1' 'redaction: unrelated query parameters survive'
 
 # ---------------------------------------------------------------- hashing
 Assert-Equal 'e3b0c442' (Get-ShortHash -Text '' -Length 8) 'hash: empty string sha256 prefix'
@@ -163,12 +180,40 @@ try {
     $afterSparse = Read-Journal -Path $sparseJournal
     Assert-Equal 11 $afterSparse.entries[-1].seq 'journal: append follows the highest historical seq'
 
+    $nonNumericJournal = Join-Path $tmp 'nonseq.jsonl'
+    Set-Content -LiteralPath $nonNumericJournal -Value @('{"seq":1,"op":"ok"}', '{"seq":"abc","op":"bad"}') -Encoding utf8
+    $nonNumericError = $null
+    try { $nonNumericRead = Read-Journal -Path $nonNumericJournal } catch { $nonNumericError = $_.Exception.Message }
+    Assert-Equal $null $nonNumericError 'journal: non-numeric seq is not fatal'
+    if ($null -eq $nonNumericError) {
+        Assert-Equal 1 $nonNumericRead.entries.Count 'journal: valid rows survive a bad seq'
+        Assert-Equal 1 $nonNumericRead.corrupted 'journal: non-numeric seq is counted as corruption'
+    }
+
+    $batchJournal = Join-Path $tmp 'batch.jsonl'
+    $batchError = $null
+    try {
+        $null = Add-JournalEntries -Path $batchJournal -Entries @(
+            [ordered]@{ Phase = 'RETENTION'; Target = 'snapshot'; Op = 'retention.delete'; Ok = $true; Detail = @{ n = 1 } }
+            [ordered]@{ Phase = 'RETENTION'; Target = 'snapshot'; Op = 'retention.delete'; Ok = $false; Detail = @{ n = 2 } }
+            [ordered]@{ Phase = 'RETENTION'; Target = 'snapshot'; Op = 'retention.delete'; Ok = $true; Detail = @{ n = 3 } }
+        )
+    } catch { $batchError = $_.Exception.Message }
+    Assert-Equal $null $batchError 'journal: batch append is available'
+    if ($null -eq $batchError) {
+        $batchRead = Read-Journal -Path $batchJournal
+        Assert-Equal 3 $batchRead.entries.Count 'journal: batch writes every entry'
+        Assert-Equal 1 $batchRead.entries[0].seq 'journal: batch starts at one'
+        Assert-Equal 3 $batchRead.entries[2].seq 'journal: batch assigns contiguous seq values'
+        Assert-Equal $false $batchRead.entries[1].ok 'journal: batch preserves result status'
+    }
+
     $secureHome = Join-Path $tmp 'secure-home'
     $secureJournal = Join-Path $secureHome 'auto-upgrade\journal.jsonl'
     Add-JournalEntry -Path $secureJournal -Phase 'CANDIDATE' -Target 'web' -Op 'test.secret' -Ok $false `
-        -Detail @{ error = "token=top-secret under $secureHome\shadow" }
+        -Detail @{ error = "password=journal-dummy-secret under $secureHome\shadow" }
     $secureText = Get-Content -LiteralPath $secureJournal -Raw
-    Assert-True ($secureText -notmatch 'top-secret') 'journal: credential values are redacted'
+    Assert-True ($secureText -notmatch 'journal-dummy-secret') 'journal: credential values are redacted'
     Assert-Match $secureText '\[REDACTED\]' 'journal: redaction marker is persisted'
     Assert-True ($secureText -notmatch [regex]::Escape($secureHome)) 'journal: DSH_HOME is replaced'
     Assert-Match $secureText '\$DSH_HOME' 'journal: placeholder is persisted'

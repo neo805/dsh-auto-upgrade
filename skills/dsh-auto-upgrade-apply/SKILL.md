@@ -31,6 +31,7 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 
 # 2) 真实切换并写出 Postcheck attestation（只允许 rename；切换期间不得出现安装命令）
+#    未带 -Postcheck 时，成功输出的 next 会指向独立复验，而不是直接 Commit。
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 
 # 2b) 若第 2 步未带 -Postcheck，可在 promoted 状态独立复验；失败会回滚
@@ -51,6 +52,23 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnI
 `Invoke-AutoUpgradeRevert.ps1 -Confirm` **只创建并验证 T2，不提升生产**。T1 保持
 committed 历史不改写；旧版目录作为 T2 candidate 源，当前新版会在 T2 提升后进入其
 quarantine。T2 也必须过 Postcheck 才能 Commit。
+
+**DryRun 零业务写入**：成功或异常的 Switch/Restore DryRun 都不改写入口文件、事务记录、
+journal 或 state；Restore DryRun 只获取既有的事务锁。失败时必须直接报告结构化错误，
+不要把 DryRun 失败当成已经发生生产变更。已 committed 的事务不能由 Restore 回退；
+按输出指引使用 `Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun` 创建独立 T2。
+
+**failed 现场的人工出口**：候选缺失且 live 无法证明为原 base 时，事务会停在 `failed`，
+普通 Restore 会拒绝以免覆盖未知生产。人工核验 live 后，若确认只需关闭失败事务并保留
+现役目录，可显式运行：
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -CloseFailed
+```
+
+该动作只把事务收敛为 `aborted` 并清 active/entry，**绝不修改 live**；live 缺失或候选仍
+存在时它仍会拒绝。`changed` 表示任何已持久化变化（record/attestation/entry 等），
+不专指生产目录是否发生 rename。
 
 ## 切换的铁律
 

@@ -55,6 +55,18 @@ try {
     Assert-True (-not $mapping.ok) 'dump: a mapping is not a sequence'
     Assert-Match $mapping.error 'not a top-level YAML sequence' 'dump: mapping is named'
 
+    $largeWarning = With-Env @{ FAKE_DUMP_LARGE_WARNING = '1' } {
+        Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 60000
+    }
+    Assert-True $largeWarning.ok 'dump-large: a complete sequence beyond the old tail window passes'
+    Assert-Equal 1 $largeWarning.warnings 'dump-large: warnings before the tail are counted'
+
+    $largeInvalid = With-Env @{ FAKE_DUMP_LARGE_INVALID_PREFIX = '1' } {
+        Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 60000
+    }
+    Assert-True (-not $largeInvalid.ok) 'dump-large: invalid prefix cannot hide behind a valid tail'
+    Assert-Match $largeInvalid.error 'top-level YAML sequence' 'dump-large: invalid prefix is named'
+
     # ------------------------------------------------------------ boot gate
     $boot = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0
     Assert-True $boot.ok "boot: ok ($($boot.error))"
@@ -74,6 +86,22 @@ try {
     Assert-True $unauth.ok 'boot: 401 remains alive'
     Assert-Equal 401 $unauth.status 'boot: 401 status recorded'
 
+    $tokenBoot = With-Env @{ FAKE_BOOT_REQUIRE_TOKEN = '1' } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0
+    }
+    Assert-True $tokenBoot.ok 'boot-token: printed token is used for the probe'
+    Assert-Equal 200 $tokenBoot.status 'boot-token: token probe reaches the authenticated page'
+    Assert-True $tokenBoot.marker 'boot-token: authenticated page carries the boot marker'
+    Assert-True ($tokenBoot.url -notmatch '\?|token=') 'boot-token: evidence URL omits the token'
+
+    $stormWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    $storm = With-Env @{ FAKE_BOOT_LOG_STORM_MS = '8000' } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 -SettleSeconds 0
+    }
+    $stormWatch.Stop()
+    Assert-True $storm.ok 'boot-storm: continuously logging host still yields a result'
+    Assert-True ($stormWatch.ElapsedMilliseconds -lt 6000) "boot-storm: final drain respects its budget ($($stormWatch.ElapsedMilliseconds) ms)"
+
     $exitAfter = With-Env @{ FAKE_BOOT_EXIT_AFTER_PROBE = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
     Assert-True (-not $exitAfter.ok) 'boot: exit after probe cannot pass with zero settle'
     Assert-Match $exitAfter.error 'exited before' 'boot: post-probe exit is named'
@@ -90,6 +118,12 @@ try {
     Assert-True (-not $probeHang.ok) 'boot-budget: hanging probe fails the whole gate'
     Assert-True $probeHang.timedOut 'boot-budget: probe overrun is a timeout'
     Assert-True ($probeHang.durationMs -lt 5000) "boot-budget: whole gate respects the budget ($($probeHang.durationMs) ms)"
+
+    $probeLate = With-Env @{ FAKE_BOOT_RESPONSE_DELAY_MS = '1800' } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 -ProbeTimeoutSeconds 10 -SettleSeconds 0
+    }
+    Assert-True (-not $probeLate.ok) 'boot-budget: successful response after the deadline cannot pass'
+    Assert-True $probeLate.timedOut 'boot-budget: late successful response is recorded as timeout'
 
     # ------------------------------------------------------------ process-tree cleanup and environment isolation
     $parent = Join-Path $PSScriptRoot '..\fixtures\fake-orphan-parent.ps1'

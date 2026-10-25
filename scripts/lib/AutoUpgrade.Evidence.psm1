@@ -17,6 +17,18 @@ $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
 $script:PostcheckScene = 'live-candidate'
 
+function Get-EvidenceField {
+    param([AllowNull()]$Value, [string]$Name)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.Contains($Name)) { return $Value[$Name] }
+        return $null
+    }
+    $property = $Value.PSObject.Properties[$Name]
+    if ($null -ne $property) { return $property.Value }
+    return $null
+}
+
 function Get-AutoUpgradeAttestationRoot {
     param([Parameter(Mandatory = $true)][string]$DshHome)
     return (Join-Path (Join-Path $DshHome 'auto-upgrade') 'attestations')
@@ -81,7 +93,7 @@ function Write-AutoUpgradePostcheckAttestation {
     $baseName = "$($Record.txnId)-$stamp-postcheck"
     $rawPath = Join-Path $txDir "$baseName-raw.json"
     $rawDocument = [ordered]@{
-        schemaVersion    = 1
+        schemaVersion    = $script:AttestationSchemaVersion
         kind             = 'postcheck-raw'
         txnId            = [string]$Record.txnId
         profile          = [string]$Record.profile
@@ -193,8 +205,14 @@ function Test-AutoUpgradePostcheckEvidence {
     if ([string]$document.type -cne 'postcheck') {
         $problems.Add("postcheck attestation type '$($document.type)' is not postcheck")
     }
-    if ([string]$document.result.status -cne 'passed' -or -not [bool]$document.result.gateOk) {
-        $problems.Add('postcheck attestation result is not a pass')
+    $gateOkValue = $document.result.gateOk
+    if ([string]$document.result.status -cne 'passed') {
+        $problems.Add('postcheck attestation result status is not passed')
+    }
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $gateOkValue)) {
+        $problems.Add('postcheck attestation result.gateOk is not a JSON boolean')
+    } elseif (-not [bool]$gateOkValue) {
+        $problems.Add('postcheck attestation result.gateOk is not true')
     }
     if ([string]$document.probeSuite.id -cne $script:PostcheckSuiteId) {
         $problems.Add("postcheck suite '$($document.probeSuite.id)' is not $($script:PostcheckSuiteId)")
@@ -210,6 +228,62 @@ function Test-AutoUpgradePostcheckEvidence {
             $problems.Add('postcheck raw evidence is missing')
         } elseif ((Get-FileHashHex -Path $rawPath) -cne [string]$document.rawEvidenceHash) {
             $problems.Add('postcheck raw evidence hash does not match')
+        } else {
+            try {
+                $raw = Get-JsonFile -Path $rawPath
+                if ($null -eq $raw) { throw 'raw evidence document is empty' }
+                if ([int](Get-EvidenceField -Value $raw -Name 'schemaVersion') -ne $script:AttestationSchemaVersion) {
+                    $problems.Add('postcheck raw evidence schema is not current')
+                }
+                if ([string](Get-EvidenceField -Value $raw -Name 'kind') -cne 'postcheck-raw') {
+                    $problems.Add('postcheck raw evidence kind is not postcheck-raw')
+                }
+                foreach ($field in @('txnId', 'profile')) {
+                    $rawValue = [string](Get-EvidenceField -Value $raw -Name $field)
+                    $mainValue = [string](Get-EvidenceField -Value $document -Name $field)
+                    if ($rawValue -cne $mainValue) {
+                        $problems.Add("postcheck raw evidence $field '$rawValue' does not match '$mainValue'")
+                    }
+                }
+                $rawScene = [string](Get-EvidenceField -Value $raw -Name 'scene')
+                if ($rawScene -cne [string]$document.scene) {
+                    $problems.Add("postcheck raw evidence scene '$rawScene' does not match '$($document.scene)'")
+                }
+                $rawIdentity = Get-EvidenceField -Value $raw -Name 'artifactIdentity'
+                foreach ($field in @('liveManifest', 'liveOwnership', 'livePath')) {
+                    $rawValue = [string](Get-EvidenceField -Value $rawIdentity -Name $field)
+                    $mainValue = [string](Get-EvidenceField -Value $document.artifactIdentity -Name $field)
+                    if ([string]::IsNullOrWhiteSpace($rawValue) -or $rawValue -cne $mainValue) {
+                        $problems.Add("postcheck raw evidence artifactIdentity.$field does not match the attestation")
+                    }
+                }
+                $rawGate = Get-EvidenceField -Value $raw -Name 'gate'
+                $rawGateOk = Get-EvidenceField -Value $rawGate -Name 'ok'
+                if (-not (Test-AutoUpgradeJsonBoolean -Value $rawGateOk)) {
+                    $problems.Add('postcheck raw evidence gate.ok is not a JSON boolean')
+                } elseif (-not [bool]$rawGateOk) {
+                    $problems.Add('postcheck raw evidence gate.ok is not true while the attestation passed')
+                }
+                if ([string](Get-EvidenceField -Value $rawGate -Name 'status') -cne [string]$document.result.httpStatus) {
+                    $problems.Add('postcheck raw evidence gate status does not match the attestation result')
+                }
+                $rawMarker = Get-EvidenceField -Value $rawGate -Name 'marker'
+                if (-not (Test-AutoUpgradeJsonBoolean -Value $rawMarker)) {
+                    $problems.Add('postcheck raw evidence gate.marker is not a JSON boolean')
+                } elseif ([bool]$rawMarker -ne [bool]$document.result.marker) {
+                    $problems.Add('postcheck raw evidence gate marker does not match the attestation result')
+                }
+                $rawHost = Get-EvidenceField -Value $raw -Name 'hostDescriptor'
+                foreach ($field in @('executable', 'version')) {
+                    $rawValue = [string](Get-EvidenceField -Value $rawHost -Name $field)
+                    $mainValue = [string](Get-EvidenceField -Value $document.hostDescriptor -Name $field)
+                    if ($rawValue -cne $mainValue) {
+                        $problems.Add("postcheck raw evidence hostDescriptor.$field does not match the attestation")
+                    }
+                }
+            } catch {
+                $problems.Add("postcheck raw evidence is unreadable or invalid: $($_.Exception.Message)")
+            }
         }
     }
     if (-not (Test-Path -LiteralPath ([string]$Record.livePath) -PathType Container)) {

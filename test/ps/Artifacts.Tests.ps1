@@ -149,6 +149,78 @@ try {
     Assert-True (@(Get-ChildItem -LiteralPath $reportRoot -File).Count -eq 60) 'retention: active transaction deletes nothing'
     Assert-True (Test-Path -LiteralPath (Join-Path $attestationRoot 'blocked-orphan')) 'retention: active transaction also blocks attestation cleanup'
 
+    # A failed deletion must be journalled as a failure, not as a success before the attempt.
+    $failureHome = Join-Path $tmp 'retention-failure-home'
+    $failureData = Join-Path $failureHome 'auto-upgrade'
+    $failureSnapshots = Join-Path $failureData 'snapshots'
+    New-Item -ItemType Directory -Force -Path $failureSnapshots | Out-Null
+    $failureTimes = @('2026-01-01T00:00:00+08:00', '2026-01-02T00:00:00+08:00', '2026-01-03T00:00:00+08:00', '2026-01-04T00:00:00+08:00', '2026-01-05T00:00:00+08:00', '2026-01-06T00:00:00+08:00')
+    $lockedSnapshot = $null
+    for ($i = 0; $i -lt $failureTimes.Count; $i++) {
+        $created = $failureTimes[$i]
+        $dir = Join-Path $failureSnapshots ("demo.$([datetimeoffset]::Parse($created).ToString('yyyyMMddHHmmss'))-abcdef12")
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $created; files = @() }) -Compress) + "`n") -Encoding utf8
+        if ($i -eq 0) { $lockedSnapshot = $dir }
+    }
+    $blocker = Join-Path $lockedSnapshot 'locked.bin'
+    Set-Content -LiteralPath $blocker -Value 'locked' -Encoding utf8
+    $blockHandle = [System.IO.File]::Open($blocker, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::None)
+    try {
+        $failureJournal = Join-Path $failureData 'journal.jsonl'
+        $failureRetention = Invoke-AutoUpgradeRetention -DshHome $failureHome -JournalPath $failureJournal -SnapshotLimit 5
+    } finally {
+        $blockHandle.Dispose()
+    }
+    Assert-True (-not $failureRetention.ok) 'retention-failure: locked snapshot reports an error'
+    Assert-True (@($failureRetention.errors).Count -gt 0) 'retention-failure: failed deletion is listed'
+    $failureEntries = @(Get-Content -LiteralPath $failureJournal | ForEach-Object { $_ | ConvertFrom-Json })
+    $failedDelete = @($failureEntries | Where-Object { $_.op -eq 'retention.delete' -and -not [bool]$_.ok })
+    Assert-True ($failedDelete.Count -ge 1) 'retention-failure: journal records the failed deletion result'
+
+    # If the journal itself cannot be written, deleted paths must be surfaced, not cleared silently.
+    $journalFailHome = Join-Path $tmp 'retention-journal-fail-home'
+    $journalFailData = Join-Path $journalFailHome 'auto-upgrade'
+    $journalFailSnapshots = Join-Path $journalFailData 'snapshots'
+    New-Item -ItemType Directory -Force -Path $journalFailSnapshots | Out-Null
+    for ($i = 0; $i -lt 6; $i++) {
+        $created = ([datetimeoffset]'2026-02-01T00:00:00+08:00').AddMinutes(-$i)
+        $dir = Join-Path $journalFailSnapshots ("demo.$($created.ToString('yyyyMMddHHmmss'))-abcdef12")
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $created.ToString('o'); files = @() }) -Compress) + "`n") -Encoding utf8
+    }
+    $journalDirectory = Join-Path $journalFailData 'journal.jsonl'
+    New-Item -ItemType Directory -Force -Path $journalDirectory | Out-Null
+    $journalFail = Invoke-AutoUpgradeRetention -DshHome $journalFailHome -JournalPath $journalDirectory -SnapshotLimit 5
+    Assert-True (-not $journalFail.ok) 'retention-journal: unwritable journal fails the operation'
+    Assert-True ([int]$journalFail.unjournaled -ge 1) 'retention-journal: deleted-but-unrecorded count is returned'
+    Assert-Match (@($journalFail.errors) -join ';') 'journal|unjournaled' 'retention-journal: unrecorded deletions are named'
+
+    # A single-sided report must not consume a retention slot or evict a complete pair.
+    $pairHome = Join-Path $tmp 'retention-pair-home'
+    $pairReports = Join-Path $pairHome 'auto-upgrade\reports'
+    New-Item -ItemType Directory -Force -Path $pairReports | Out-Null
+    Set-Content -LiteralPath (Join-Path $pairReports '20260101-000000-scan.json') -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $pairReports '20250101-000000-scan.json') -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $pairReports '20250101-000000-scan.md') -Value '# old' -Encoding utf8
+    $pairRetention = Invoke-AutoUpgradeRetention -DshHome $pairHome -JournalPath (Join-Path $pairHome 'auto-upgrade\journal.jsonl') -ReportLimit 1
+    Assert-True (Test-Path -LiteralPath (Join-Path $pairReports '20250101-000000-scan.json')) 'retention-pair: complete older pair survives an orphan slot'
+    Assert-True (Test-Path -LiteralPath (Join-Path $pairReports '20250101-000000-scan.md')) 'retention-pair: complete older markdown survives'
+    Assert-True (Test-Path -LiteralPath (Join-Path $pairReports '20260101-000000-scan.json')) 'retention-pair: orphan is left untouched'
+
+    # Revert reports are verification reports and must share the same bound.
+    $revertHome = Join-Path $tmp 'retention-revert-home'
+    $revertReports = Join-Path $revertHome 'auto-upgrade\reports'
+    New-Item -ItemType Directory -Force -Path $revertReports | Out-Null
+    foreach ($stem in @('20260101-000000-revert', '20250101-000000-revert')) {
+        Set-Content -LiteralPath (Join-Path $revertReports "$stem.json") -Value '{}' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $revertReports "$stem.md") -Value '# revert' -Encoding utf8
+    }
+    $null = Invoke-AutoUpgradeRetention -DshHome $revertHome -JournalPath (Join-Path $revertHome 'auto-upgrade\journal.jsonl') -ReportLimit 1
+    Assert-True (Test-Path -LiteralPath (Join-Path $revertReports '20260101-000000-revert.json')) 'retention-revert: newest revert report is kept'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.json'))) 'retention-revert: older revert JSON is bounded'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.md'))) 'retention-revert: older revert Markdown is bounded'
+
     # ------------------------------------------------------------ entry file
     Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'IDLE' -Summary 'sum' -ProductionState 'untouched' `
         -RecoveryCommand 'pwsh -File restore.ps1' -Evidence '- journal' -Now '2026-10-18T21:00:00+08:00'
@@ -162,13 +234,13 @@ try {
     Assert-True ($entry -notmatch [regex]::Escape($fixtureHome)) 'entry: absolute home path must not leak'
 
     $null = Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'FAILED' `
-        -Summary "error at $fixtureHome\profiles\web token=top-secret" `
+        -Summary "error at $fixtureHome\profiles\web password=entry-dummy-secret" `
         -ProductionState 'untouched file:C:\Users\Sample\private.tgz' `
         -RecoveryCommand 'pwsh -File restore.ps1' -Evidence '- journal' -Now '2026-10-18T21:00:00+08:00'
     $sensitiveEntry = Get-Content $entryPath -Raw
     Assert-True ($sensitiveEntry -notmatch [regex]::Escape($fixtureHome)) 'entry-redaction: custom DSH_HOME is replaced'
     Assert-True ($sensitiveEntry -notmatch 'Sample') 'entry-redaction: foreign user directory is replaced'
-    Assert-True ($sensitiveEntry -notmatch 'top-secret') 'entry-redaction: credentials are replaced'
+    Assert-True ($sensitiveEntry -notmatch 'entry-dummy-secret') 'entry-redaction: credentials are replaced'
     Assert-Match $sensitiveEntry '\[REDACTED\]' 'entry-redaction: replacement marker is visible'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

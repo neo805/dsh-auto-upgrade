@@ -682,6 +682,25 @@ A/A₀ 保真门与 A₀/B₀ 工具级 A/B 仍属后续 M1 工作，本阶段�
 外部健康 attestation 的产品化、本体升级、双端编排和自更新。阶段出口是上述五项全部有证据；若真实 Web
 验证受阻，必须报告原始错误和未验范围，不得退回“单元测试很多所以可验收”。
 
+### 6.2 R8 质量收束（`0.1.2-rc.2`，施工中）
+
+R8 不新增产品面，只修复上一轮审查确认的正确性、证据与效率问题。所有缺陷先落红灯测试；
+事务 schema v5、验证报告 v3、attestation v1 的字段形状不变，但授权布尔、revert 来源和 raw
+证据的校验更严格。
+
+| # | 已落地技术路线 | 验收 |
+|---|---|---|
+| R8.0 | 根级调试目录加入 `.gitignore`，交付前检查暂存差异中的本机路径与凭据 | 调试目录不再进入 `git add -A` 候选；未删除既有本机证据 |
+| R8.1 | 移除 candidate-missing 直接写 `rolled-back` 的特判，要求 live 为已证明的 base 才可关闭为 aborted，无法证明的 failed 现场用显式 `Restore -CloseFailed` 收敛且不碰 live；授权布尔改为严格 JSON boolean；revert 报告绑定 mode/source；raw attestation 解析并交叉核对身份与结果 | 四类候选缺失现场不误写终态且 failed 有受控出口；字符串/数字布尔、错误来源、跨事务 raw 均拒绝；合法 v4 补证据路径保持可用 |
+| R8.2 | 结构化键检查与文本 quoted JSON、赋值、query 共用同一敏感键定义；journal/entry 测试改用真实 dummy secret；新增删守卫变异 | 复合凭据不进入 journal/report/entry；普通 `tokenCount` 不被误伤；移除键守卫时 Core 测试必红 |
+| R8.3 | 门禁 capture 改为管道增量解码、有界 tail 和全流 dump 形状状态机；使用 Stopwatch、单次有界 drain、幂等 cleanup；完整 token URL 仅在内存探针中使用，证据 URL 去 query | 持续日志与慢关闭有明确上限；>16 MiB 的完整 dump 不因尾部截断误判；有 token 要求 200+marker，无 token 才保留 401 alive |
+| R8.4 | 失败 DryRun 不写入口/事务/状态；Revert 最终化后保留可接管 T2 并返回真实 changed/next；修正 Postcheck/Commit/Restore 引导；Scan 晚期错误返回已发布 phase/report；入口输出复用共享 JSON 投影；Verify 报告模板合并 | DryRun 零业务写入；T2 收尾失败可恢复；`changed` 反映实际持久化；Scan 报告始终带 retention 字段；旧 next/恢复指引不再指向不可执行路径 |
+| R8.5 | retention 删除后才记结果，仅淘汰完整 JSON/MD 对并覆盖 scan/verify/revert；删除结果按类别批量追加 journal，一次读取 seq、一次 append；journal 自身写失败时返回 `unjournaled`，回放拒绝非数字 seq | 删除失败有 `ok=false`；单边报告不占名额；revert 报告有界；批量 seq 连续；已删未记事件不会静默清空；单次 append 的 O(file) 残留继续记录在 ROADMAP |
+| R8.6 | 版本、CHANGELOG、双语 README、ROADMAP、计划与 skill runbook 同步；跑完整测试、打包、plugin_check、Web 安装/实机与 Desktop disabled 安装 | 测试数字更新；安装文件哈希一致；Web 实机证据留存；真实切换须出品人逐项批准，push/tag 另行批准 |
+
+acceptance 仍以 [COLLABORATION.md](../COLLABORATION.md) §4 的四级阶梯为准；R8 不宣称 A/B
+或 M1 完成，也不把 `boot-web-v1` Postcheck 表述为工具级 A/B。
+
 ---
 
 ## 7. M0 任务清单（可直接开工）
@@ -710,7 +729,7 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
 | R1 | 注册器写法与上游 provider 契约不符 | skill 不出现，整个 L2 失效 | M0 第一件事就实机验证 `skill` 可见；契约形状以官方 badge 为准 |
 | R2 | PowerShell JSON 序列化不稳定（键序、数字格式） | planHash 不稳定，误判「计划变了」 | 自研 `ConvertTo-CanonicalJson`（有序字典 + 固定数字格式），单测覆盖 |
 | R3 | rename 被 Windows 文件锁阻塞（EPERM 族） | 切换失败或半途 | 先停进程、重试用尽即回滚；失败路径已由 txn 补偿覆盖 |
-| R4 | 跨卷 profile（用户把 `$DSH_HOME` 放别的盘） | rename 不原子 | 同卷断言 + 复制回退（写 journal），不假装原子 |
+| R4 | 跨卷 profile（用户把 `$DSH_HOME` 放别的盘） | rename 不原子 | 同卷断言；跨卷直接拒绝提升，不用复制回退伪装原子 |
 | R5 | 与 doctor 抢启动缝 | 两端互相踩 | 只改目录不改启动器；检测到它接管即走对齐分支 |
 | R6 | 上游 0.3 改 skill provider 契约 | 注册器失效 | 零 import + 契约最小化；失败降级为「skill 不可见但脚本仍可跑」 |
 | R7 | 快照体积失控 | 磁盘与耗时 | 清单白名单 + 1 MiB 上限 + 保留 5 份 |
@@ -744,6 +763,30 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
 
 - 工具级 A/B 探针矩阵仍属 **M1 未完成范围**（出品人已决定 rc.6 暂停）；M2 是本体单端，
   M3 才是双端编排。恢复 A/B 的优先级与起步时间仍待出品人决定。
+
+---
+
+## 9.1 R8 施工与验证记录（2026-10-26）
+
+- **版本**：`0.1.2-rc.2`，纯质量收束；未重开 A/B，未改 M2 本体，未做双端编排。
+- **测试**：Node 15/15；PowerShell 13/13 文件、893/893 断言，退出码 0。
+- **候选 tarball**（Web 实机所用代码）：24 个文件，SHA-256
+  `0EBE23A522C6A708BB225E8626F6B4EE3E6F3BE0D51F235B548D5644C8F50B93`。
+- **最终文档版 tarball**：24 个文件，SHA-256
+  `DC293CC18E51B8314B0C775225F6C55A84742BD2EA37E582674977E034E299A0`；
+  Web 与 Desktop 均按 24/24 文件哈希比对一致。最终包只比候选包多 CHANGELOG 的已验证记录。
+- **Web 备份**：`$DSH_HOME/auto-upgrade/install-backups/20261026-072202-web/`。
+- **Web 实机**：`session-9ff38b8c-275c-4b8b-bb6b-c540d4cc502a`；
+  `dsh-auto-upgrade` modelInvocable=true，`dsh-auto-upgrade-apply`=false；
+  只读扫描报告 `reports/20261026-073700-317-scan.{json,md}`：
+  `ok=true`、`status=completed`、`phase=SCANNED`、`gatesOk=true`，
+  dump gate exit 0/0 warnings/444 ms，snapshot `web.20261026-073700-6380561f`（6 files），
+  journal 新增 16 条，state `IDLE`、无 active transaction。
+- **Desktop**：同一最终 tarball 已安装，`dsh-auto-upgrade` rc2、24/24 哈希一致；bundle 行
+  `auto-upgrade-skill` 已写 `disabled: true`。
+- **未执行**：真实 Web Verify/Switch/Commit/Revert 事务、Desktop 真实事务、push/tag。
+  这些均停在出品人逐项批准闸门前。
+- **既有噪声**：`plugin_check` 仅报告 `dsh-excel-chat` 的既有依赖范围问题；本插件无上报。
 
 ---
 

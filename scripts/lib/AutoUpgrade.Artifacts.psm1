@@ -425,15 +425,34 @@ function Invoke-AutoUpgradeRetention {
 
     $deleted = 0
     $errors = [System.Collections.Generic.List[string]]::new()
+    $journalEntries = [System.Collections.Generic.List[object]]::new()
     $remove = {
         param([string]$Path, [string]$Root, [string]$Kind)
         try {
             $safePath = Assert-AutoUpgradePathWithin -Path $Path -Root $Root
-            Add-JournalEntry -Path $JournalPath -Phase 'RETENTION' -Target $Kind -Op 'retention.delete' -Ok $true -Detail @{ path = $safePath }
             Remove-Item -LiteralPath $safePath -Force -Recurse -ErrorAction Stop
             $script:RetentionDeleted++
+            $journalEntries.Add([ordered]@{
+                    Phase = 'RETENTION'; Target = $Kind; Op = 'retention.delete'; Ok = $true; Detail = @{ path = $safePath }
+                })
         } catch {
-            $errors.Add("${Kind}: $($_.Exception.Message)")
+            $message = $_.Exception.Message
+            $errors.Add("${Kind}: $message")
+            $journalEntries.Add([ordered]@{
+                    Phase = 'RETENTION'; Target = $Kind; Op = 'retention.delete'; Ok = $false
+                    Detail = @{ path = $Path; error = $message }
+                })
+        }
+    }
+    $journalState = @{ Failed = $false }
+    $flushJournal = {
+        if ($journalEntries.Count -eq 0 -or $journalState.Failed) { return }
+        try {
+            $null = Add-JournalEntries -Path $JournalPath -Entries $journalEntries.ToArray()
+            $journalEntries.Clear()
+        } catch {
+            $journalState.Failed = $true
+            $errors.Add("journal: $($_.Exception.Message)")
         }
     }
     $script:RetentionDeleted = 0
@@ -457,19 +476,26 @@ function Invoke-AutoUpgradeRetention {
             }
         }
     }
+    & $flushJournal
 
     # A report event owns a JSON/Markdown pair. Group by filename stem so one half can never
     # outlive the other and a half-written event is ignored.
     $reportsDir = Join-Path $dataDir 'reports'
     if (Test-Path -LiteralPath $reportsDir -PathType Container) {
         $groups = @(Get-ChildItem -LiteralPath $reportsDir -File |
-                Where-Object { $_.Name -match '^\d{8}-\d{6}(?:-\d{3})?-(?:scan|verify)\.(?:json|md)$' } |
+                Where-Object { $_.Name -match '^\d{8}-\d{6}(?:-\d{3})?-(?:scan|verify|revert)\.(?:json|md)$' } |
                 Group-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) } |
+                Where-Object {
+                    $jsonCount = @($_.Group | Where-Object { $_.Extension -eq '.json' }).Count
+                    $mdCount = @($_.Group | Where-Object { $_.Extension -eq '.md' }).Count
+                    ($jsonCount -eq 1 -and $mdCount -eq 1)
+                } |
                 Sort-Object Name -Descending)
         foreach ($group in @($groups | Select-Object -Skip $ReportLimit)) {
             foreach ($file in $group.Group) { & $remove $file.FullName $reportsDir 'report' }
         }
     }
+    & $flushJournal
 
     $baselineDir = Join-Path $dataDir 'baseline'
     if (Test-Path -LiteralPath $baselineDir -PathType Container) {
@@ -484,6 +510,7 @@ function Invoke-AutoUpgradeRetention {
             }
         }
     }
+    & $flushJournal
 
     # Attestations belong to a transaction record. A directory whose record no longer
 # exists is orphaned evidence and is removed only in this no-active/no-corrupt window.
@@ -500,12 +527,18 @@ function Invoke-AutoUpgradeRetention {
             & $remove $dir.FullName $attestationRoot 'attestation'
         }
     }
+    & $flushJournal
+    $unjournaled = $journalEntries.Count
+    if ($unjournaled -gt 0) {
+        $errors.Add("journal: $unjournaled deletion event(s) were completed but could not be recorded")
+    }
 
     return [pscustomobject]@{
-        ok      = ($errors.Count -eq 0)
-        skipped = $null
-        deleted = [int]$script:RetentionDeleted
-        errors  = $errors.ToArray()
+        ok          = ($errors.Count -eq 0)
+        skipped     = $null
+        deleted     = [int]$script:RetentionDeleted
+        unjournaled = [int]$unjournaled
+        errors      = $errors.ToArray()
     }
 }
 

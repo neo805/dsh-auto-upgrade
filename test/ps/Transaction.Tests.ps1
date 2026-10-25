@@ -217,6 +217,72 @@ try {
     Assert-True (Test-Path -LiteralPath $txn2c.quarantinePath) 'external-live: original evidence remains in quarantine'
     Remove-Variable txn2cError -Scope Script -ErrorAction SilentlyContinue
 
+    # ------------------------------------------------------------ missing candidate never claims a rollback
+    $live2d = Join-Path $tmp 'home2d\profiles\demo2d'
+    $cand2d = Join-Path $data 'shadow\demo2d-1\profiles\demo2d'
+    New-Item -ItemType Directory -Force -Path $live2d, $cand2d | Out-Null
+    Set-Content -Path (Join-Path $live2d 'package.json') -Value '{"v":"orig2d"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand2d 'package.json') -Value '{"v":"candidate2d"}' -Encoding utf8
+    $txn2d = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2d' -LivePath $live2d -CandidatePath $cand2d -Now '2026-10-18T23:07:30+08:00'
+    $txn2d = Set-VerifiedFixture -Record $txn2d
+    Remove-Item -LiteralPath $cand2d -Recurse -Force
+    $missingCandidateError = $null
+    try { Invoke-Promote -Record $txn2d -JournalPath $journal } catch { $missingCandidateError = $_.Exception.Message }
+    Assert-True ($null -ne $missingCandidateError) 'missing-candidate: promotion is refused'
+    Assert-Equal 'aborted' $txn2d.phase 'missing-candidate: untouched live is aborted, not rolled-back'
+    Assert-File (Join-Path $live2d 'package.json') '{"v":"orig2d"}' 'missing-candidate: live is untouched'
+    Assert-True (-not (Test-Path -LiteralPath $txn2d.quarantinePath)) 'missing-candidate: no quarantine is invented'
+
+    $live2e = Join-Path $tmp 'home2e\profiles\demo2e'
+    $cand2e = Join-Path $data 'shadow\demo2e-1\profiles\demo2e'
+    New-Item -ItemType Directory -Force -Path $live2e, $cand2e | Out-Null
+    Set-Content -Path (Join-Path $live2e 'package.json') -Value '{"v":"orig2e"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand2e 'package.json') -Value '{"v":"candidate2e"}' -Encoding utf8
+    $txn2e = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2e' -LivePath $live2e -CandidatePath $cand2e -Now '2026-10-18T23:07:40+08:00'
+    $txn2e = Set-VerifiedFixture -Record $txn2e
+    Remove-Item -LiteralPath $cand2e -Recurse -Force
+    Remove-Item -LiteralPath $live2e -Recurse -Force
+    $bothMissingError = $null
+    try { Invoke-Promote -Record $txn2e -JournalPath $journal } catch { $bothMissingError = $_.Exception.Message }
+    Assert-True ($null -ne $bothMissingError) 'both-missing: promotion is refused'
+    Assert-Equal 'failed' $txn2e.phase 'both-missing: live absence is not a successful rollback'
+    Assert-True (-not (Test-Path -LiteralPath $live2e)) 'both-missing: no live directory is invented'
+
+    $live2f = Join-Path $tmp 'home2f\profiles\demo2f'
+    $cand2f = Join-Path $data 'shadow\demo2f-1\profiles\demo2f'
+    New-Item -ItemType Directory -Force -Path $live2f, $cand2f | Out-Null
+    Set-Content -Path (Join-Path $live2f 'package.json') -Value '{"v":"orig2f"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand2f 'package.json') -Value '{"v":"candidate2f"}' -Encoding utf8
+    $txn2f = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2f' -LivePath $live2f -CandidatePath $cand2f -Now '2026-10-18T23:07:50+08:00'
+    $txn2f = Set-VerifiedFixture -Record $txn2f
+    Remove-Item -LiteralPath $cand2f -Recurse -Force
+    New-Item -ItemType Directory -Force -Path $txn2f.quarantinePath | Out-Null
+    $quarantineWithMissingCandidate = $null
+    try { Invoke-Promote -Record $txn2f -JournalPath $journal } catch { $quarantineWithMissingCandidate = $_.Exception.Message }
+    Assert-True ($null -ne $quarantineWithMissingCandidate) 'missing-candidate-quarantine: promotion is refused'
+    Assert-Equal 'failed' $txn2f.phase 'missing-candidate-quarantine: ambiguous evidence stays failed'
+    Assert-File (Join-Path $live2f 'package.json') '{"v":"orig2f"}' 'missing-candidate-quarantine: live is untouched'
+
+    $live2g = Join-Path $tmp 'home2g\profiles\demo2g'
+    $cand2g = Join-Path $data 'shadow\demo2g-1\profiles\demo2g'
+    New-Item -ItemType Directory -Force -Path $live2g, $cand2g | Out-Null
+    Set-Content -Path (Join-Path $live2g 'package.json') -Value '{"v":"orig2g"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand2g 'package.json') -Value '{"v":"candidate2g"}' -Encoding utf8
+    $txn2g = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo2g' -LivePath $live2g -CandidatePath $cand2g -Now '2026-10-18T23:08:00+08:00'
+    $txn2g = Set-VerifiedFixture -Record $txn2g
+    Set-Content -Path (Join-Path $live2g 'package.json') -Value '{"v":"externally-replaced"}' -Encoding utf8
+    Remove-Item -LiteralPath $cand2g -Recurse -Force
+    $replacedLiveError = $null
+    try { Invoke-Promote -Record $txn2g -JournalPath $journal } catch { $replacedLiveError = $_.Exception.Message }
+    Assert-True ($null -ne $replacedLiveError) 'missing-candidate-stale-live: promotion is refused'
+    Assert-Equal 'failed' $txn2g.phase 'missing-candidate-stale-live: replaced live is not rolled-back'
+    Assert-File (Join-Path $live2g 'package.json') '{"v":"externally-replaced"}' 'missing-candidate-stale-live: external live is preserved'
+    $closeFailedError = $null
+    try { Invoke-RollbackTransaction -Record $txn2g -JournalPath $journal -CloseFailed } catch { $closeFailedError = $_.Exception.Message }
+    Assert-Equal $null $closeFailedError 'failed-close: explicit close supports the failed candidate-missing scene'
+    Assert-Equal 'aborted' $txn2g.phase 'failed-close: explicit close reaches a terminal phase'
+    Assert-File (Join-Path $live2g 'package.json') '{"v":"externally-replaced"}' 'failed-close: explicit close never touches live'
+
     # ------------------------------------------------------------ abort before promote
     $live3 = Join-Path $tmp 'home3\profiles\demo3'
     $cand3 = Join-Path $data 'shadow\demo3-1\profiles\demo3'

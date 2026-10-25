@@ -31,12 +31,13 @@ $reportsDir = Join-Path $dataDir 'reports'
 $txn = $null
 $lock = $null
 $finalized = $false
+$stateChanged = $false
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
-    Write-Output (ConvertTo-Json -InputObject $safe -Compress -Depth 8)
-    exit $Code
+    $result = Write-AutoUpgradeCliJson -Value $Value -DshHome $resolvedHome -Code $Code
+    Write-Output $result.Json
+    exit $result.Code
 }
 
 if ([string]::IsNullOrWhiteSpace($TxnId) -or $TxnId -match '[\\/]' -or $TxnId -in @('.', '..')) {
@@ -92,6 +93,7 @@ try {
     $stamp = $started.ToString('yyyyMMdd-HHmmss-fff')
     New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
     $txn = New-AutoUpgradeRevertTransaction -DataDir $dataDir -DshHome $resolvedHome -SourceRecord $source -Now $now -StateOwner $stateOwner
+    $stateChanged = $true
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
 
     $plugin = if ($source.target -and $source.target.Contains('plugin')) { [string]$source.target['plugin'] } else { $null }
@@ -144,27 +146,47 @@ try {
             next = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txn.txnId, '-DryRun'))
         }) 0
 } catch {
-    $message = $_.Exception.Message
+    $message = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message -DshHome $resolvedHome
     $entryError = $null
-    if ($null -ne $txn -and -not $finalized) {
+    $nextCommand = $null
+    if ($null -ne $txn) {
         try {
-            if ([string]$txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {
-                $txn = Set-AutoUpgradePhase -Record $txn -Phase 'aborted' -JournalPath $journalPath
+            $persisted = Read-TransactionRecord -Path ([string]$txn.recordPath)
+            $txn = $persisted
+        } catch { }
+        try {
+            if (-not $finalized) {
+                if ([string]$txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {
+                    $txn = Set-AutoUpgradePhase -Record $txn -Phase 'aborted' -JournalPath $journalPath
+                }
+                $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId ([string]$txn.txnId)
+                $nextCommand = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', [string]$txn.profile)
+                $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId ([string]$txn.txnId) -Phase "FAILED（$($txn.txnId) · revert）" `
+                    -Summary "独立回退事务创建失败：$message" `
+                    -ProductionState '生产未提升；源 committed 事务与 quarantine 保持不变。' `
+                    -RecoveryCommand $nextCommand `
+                    -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$($txn.txnId).json") `
+                    -Now (Get-Date).ToString('o')
+            } else {
+                # A finalized T2 is valuable evidence, not an aborted draft. Keep it, make
+                # its owner explicit, and repair the entry without ever aborting the record.
+                $null = Set-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId ([string]$txn.txnId)
+                $nextCommand = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', [string]$txn.txnId, '-DryRun')
+                $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId ([string]$txn.txnId) -Phase "FAILED（$($txn.txnId) · $($txn.phase)）" `
+                    -Summary "独立回退事务已最终化，但收尾失败：$message" `
+                    -ProductionState '生产未提升；T2 已 verified，源 committed 事务和 quarantine 保持不变。' `
+                    -RecoveryCommand $nextCommand `
+                    -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$($txn.txnId).json") `
+                    -Now (Get-Date).ToString('o')
             }
-            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId ([string]$txn.txnId)
-            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId ([string]$txn.txnId) -Phase "FAILED（$($txn.txnId) · revert）" `
-                -Summary "独立回退事务创建失败：$message" `
-                -ProductionState '生产未提升；源 committed 事务与 quarantine 保持不变。' `
-                -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', [string]$txn.profile)) `
-                -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$($txn.txnId).json") `
-                -Now (Get-Date).ToString('o')
         } catch { $entryError = $_.Exception.Message }
     }
     $failure = [ordered]@{
-        ok = $false; changed = $false; phase = if ($null -ne $txn) { [string]$txn.phase } else { 'REVERT' }
+        ok = $false; changed = [bool]$stateChanged; phase = if ($null -ne $txn) { [string]$txn.phase } else { 'REVERT' }
         sourceTxnId = $TxnId; txnId = if ($null -ne $txn) { [string]$txn.txnId } else { $null }
-        error = ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome
+        error = $message
     }
+    if ($nextCommand) { $failure.next = $nextCommand }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure 2
 } finally {

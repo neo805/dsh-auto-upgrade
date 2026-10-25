@@ -60,6 +60,8 @@ try {
     Assert-Match $run.text '\$DSH_HOME' 'scan-cli: stdout uses the home placeholder'
     Assert-Equal 0 $report.profiles.demo.gate.exitCode 'scan: dump exit recorded'
     Assert-True $report.gatesOk 'scan: gate health is reported separately from completion'
+    Assert-True ($report.PSObject.Properties.Name -contains 'retentionDeleted') 'scan-report: retentionDeleted is persisted'
+    Assert-True ($report.PSObject.Properties.Name -contains 'retentionSkipped') 'scan-report: retentionSkipped is persisted'
     $deps = @($report.profiles.demo.dependencies)
     $badRange = $deps | Where-Object { $_.name -eq 'bad-range' }
     $undeclared = $deps | Where-Object { $_.name -eq 'undeclared' }
@@ -169,6 +171,22 @@ try {
     $emptyJournalLine = (Get-Content -LiteralPath (Join-Path $emptyHome 'auto-upgrade\journal.jsonl') | Select-Object -Last 1)
     $emptyJournal = $emptyJournalLine | ConvertFrom-Json
     Assert-True (-not [bool]$emptyJournal.ok) 'scan-empty: scan.end records the real outcome'
+
+    # A failure after report publication must report the real phase and the published evidence.
+    $lateHome = Join-Path $tmp 'late-home'
+    $lateProfile = Join-Path $lateHome 'profiles\demo'
+    New-Item -ItemType Directory -Force -Path $lateProfile, (Join-Path $lateHome 'auto-upgrade\state.json'), (Join-Path $lateHome 'auto-upgrade\state.json.tmp') | Out-Null
+    Set-Content -Path (Join-Path $lateProfile 'package.json') -Value '{"name":"demo","dependencies":{}}' -Encoding utf8
+    $lateRun = Invoke-Scan @($scan, '-DshHome', $lateHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 1 $lateRun.code 'scan-late: post-publication state failure returns a structured error'
+    $lateJson = $lateRun.json | ConvertFrom-Json
+    Assert-Equal 'SCANNED' $lateJson.phase 'scan-late: actual published phase is preserved'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$lateJson.report)) 'scan-late: published report path is returned'
+    $lateReportPath = Resolve-ScanReportPath -Summary $lateJson -HomeDir $lateHome -Extension '.json'
+    Assert-True (Test-Path -LiteralPath $lateReportPath) 'scan-late: report file remains on disk'
+    $lateReport = Get-Content -LiteralPath $lateReportPath -Raw | ConvertFrom-Json
+    Assert-True ($lateReport.PSObject.Properties.Name -contains 'retentionDeleted') 'scan-late: report carries retentionDeleted'
+    Assert-True ($lateReport.PSObject.Properties.Name -contains 'retentionSkipped') 'scan-late: report carries retentionSkipped'
 
     $lockPath = Join-Path $fixtureHome 'auto-upgrade\locks\upgrade.lock'
     $lock = Enter-AutoUpgradeLock -Path $lockPath

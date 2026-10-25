@@ -229,6 +229,36 @@ try {
     Assert-True (-not $missingPlan.canExecute) 'planner: missing evidence fields fail closed'
     Assert-Match ($missingPlan.errors -join ';') 'evidenceComplete' 'planner: missing evidence is named'
 
+    $booleanCases = @(
+        @{ Field = 'gatePassed'; Value = 'false' }
+        @{ Field = 'gatePassed'; Value = 1 }
+        @{ Field = 'finalized'; Value = 'false' }
+        @{ Field = 'evidenceComplete'; Value = 'false' }
+        @{ Field = 'readyToPromote'; Value = 'false' }
+        @{ Field = 'readyToPromote'; Value = 0 }
+    )
+    foreach ($case in $booleanCases) {
+        $booleanPath = Join-Path $tmp ("evidence-bool-$($case.Field)-$($case.Value).json")
+        $booleanFixture = [ordered]@{}
+        foreach ($key in $evidenceFixture.Keys) { $booleanFixture[$key] = $evidenceFixture[$key] }
+        $booleanFixture[$case.Field] = $case.Value
+        Write-TextAtomic -Path $booleanPath -Text ((ConvertTo-CanonicalJson -Value $booleanFixture) + "`n")
+        $booleanRecord = [ordered]@{}
+        foreach ($key in $txn.Keys) { $booleanRecord[$key] = $txn[$key] }
+        $booleanRecord['reportPath'] = $booleanPath
+        $booleanRecord['reportHash'] = Get-FileHashHex -Path $booleanPath
+        $booleanPlan = Get-AutoUpgradePromotePlan -Record $booleanRecord
+        Assert-True (-not $booleanPlan.canExecute) "planner: non-boolean $($case.Field)=$($case.Value) is refused"
+        Assert-Match ($booleanPlan.errors -join ';') 'Boolean|bool' "planner: non-boolean $($case.Field) is named"
+    }
+
+    $stringRecord = [ordered]@{}
+    foreach ($key in $txn.Keys) { $stringRecord[$key] = $txn[$key] }
+    $stringRecord['evidenceComplete'] = 'false'
+    $stringPlan = Get-AutoUpgradePromotePlan -Record $stringRecord
+    Assert-True (-not $stringPlan.canExecute) 'planner: string record evidenceComplete is refused'
+    Assert-Match ($stringPlan.errors -join ';') 'Boolean|bool' 'planner: string record evidenceComplete is named'
+
     $same = [ordered]@{}
     foreach ($key in $txn.Keys) { $same[$key] = $txn[$key] }
     $same['candidateManifestFingerprint'] = $same['baseManifestFingerprint']

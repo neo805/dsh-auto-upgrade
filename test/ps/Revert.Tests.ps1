@@ -10,6 +10,7 @@ $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
+$restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
 $revertScript = Join-Path $root 'scripts\Invoke-AutoUpgradeRevert.ps1'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
 
@@ -56,6 +57,11 @@ try {
     $main = New-RevertScenario -Name 'main'
     $upgrade = Complete-CommittedUpgrade -Scenario $main
     Assert-Equal 'committed' $upgrade.Record.phase 'revert: source upgrade is committed'
+    $restoreCommitted = Invoke-Script @($restoreScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId)
+    Assert-Equal 2 $restoreCommitted.code 'revert-guidance: Restore still refuses a committed source'
+    $restoreCommittedJson = $restoreCommitted.json | ConvertFrom-Json
+    Assert-Match $restoreCommittedJson.error 'Invoke-AutoUpgradeRevert\.ps1' 'revert-guidance: committed restore points to the independent Revert entry'
+    Assert-True ($restoreCommittedJson.error -notmatch 'snapshot') 'revert-guidance: unsupported snapshot replay is not recommended'
     $sourceRecordPath = $upgrade.Record.recordPath
     $sourceHash = (Get-FileHash -LiteralPath $sourceRecordPath -Algorithm SHA256).Hash
     $txDir = Join-Path $main.home 'auto-upgrade\tx'
@@ -86,6 +92,33 @@ try {
     Assert-Equal $created.txnId (Get-AutoUpgradeState -DshHome $main.home).activeTransaction 'revert: T2 owns the active pointer'
     Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.1\.0' 'revert: T2 creation does not touch live'
 
+    # ------------------------------------------------------------ revert provenance is part of the report contract
+    $createdRecord = Get-RecordFor -Scenario $main -TxnId $created.txnId
+    $createdReport = Get-JsonFile -Path (Join-Path $main.home ("auto-upgrade\reports\" + (Split-Path -Leaf ([string]$created.reportJson))))
+    $validProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $createdRecord -Report $createdReport)
+    Assert-Equal 0 $validProblems.Count 'revert-provenance: valid report matches T2'
+    $wrongMode = [ordered]@{}
+    foreach ($key in $createdReport.Keys) { $wrongMode[$key] = $createdReport[$key] }
+    $wrongMode['mode'] = 'verify'
+    $wrongModeProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $createdRecord -Report $wrongMode)
+    Assert-True ($wrongModeProblems.Count -gt 0) 'revert-provenance: verify-mode report is refused for T2'
+    Assert-Match ($wrongModeProblems -join ';') 'mode' 'revert-provenance: wrong mode is named'
+    $wrongSource = [ordered]@{}
+    foreach ($key in $createdReport.Keys) { $wrongSource[$key] = $createdReport[$key] }
+    $wrongSource['sourceTxnId'] = 'some-other-source'
+    $wrongSourceProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $createdRecord -Report $wrongSource)
+    Assert-True ($wrongSourceProblems.Count -gt 0) 'revert-provenance: wrong source is refused'
+    Assert-Match ($wrongSourceProblems -join ';') 'source' 'revert-provenance: wrong source is named'
+    $wrongRecord = [ordered]@{}
+    foreach ($key in $createdRecord.Keys) { $wrongRecord[$key] = $createdRecord[$key] }
+    $wrongRevertSource = [ordered]@{}
+    foreach ($key in $createdRecord.revertSource.Keys) { $wrongRevertSource[$key] = $createdRecord.revertSource[$key] }
+    $wrongRevertSource['sourceTxnId'] = 'some-other-source'
+    $wrongRecord['revertSource'] = $wrongRevertSource
+    $wrongRecordProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $wrongRecord -Report $createdReport)
+    Assert-True ($wrongRecordProblems.Count -gt 0) 'revert-provenance: manifest source mismatch is refused'
+    Assert-Match ($wrongRecordProblems -join ';') 'revertSource|revertOf|source' 'revert-provenance: manifest mismatch is named'
+
     $t2Dry = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-DryRun')
     Assert-Equal 0 $t2Dry.code 'revert: T2 promotion preview succeeds'
     $t2Confirm = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm')
@@ -115,6 +148,22 @@ try {
     Assert-Equal 'rolled-back' (Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).phase 'revert-fail: T2 rolls back'
     Assert-Match (Get-Content -LiteralPath (Join-Path $failure.live 'package.json') -Raw) '1\.1\.0' 'revert-fail: live is restored to the new version'
     Assert-Equal 1 @((Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).attestations).Count 'revert-fail: failed health evidence is retained'
+
+    # ------------------------------------------------------------ post-finalization failure keeps a recoverable T2
+    $finalize = New-RevertScenario -Name 'finalize'
+    $zUpgrade = Complete-CommittedUpgrade -Scenario $finalize
+    $finalizeEntry = Join-Path $finalize.home 'AUTO-UPGRADE-START-HERE.md'
+    New-Item -ItemType Directory -Force -Path "$finalizeEntry.tmp" | Out-Null
+    $fFinalize = Invoke-Script @($revertScript, '-DshHome', $finalize.home, '-TxnId', $zUpgrade.TxnId, '-Confirm')
+    Assert-Equal 2 $fFinalize.code 'revert-finalize: entry write failure is reported'
+    $finalizeJson = $fFinalize.json | ConvertFrom-Json
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$finalizeJson.txnId)) 'revert-finalize: failed T2 id is still returned'
+    $finalizeRecord = Get-RecordFor -Scenario $finalize -TxnId $finalizeJson.txnId
+    Assert-Equal 'verified' $finalizeRecord.phase 'revert-finalize: verified T2 is preserved for recovery'
+    Assert-Equal $finalizeJson.txnId (Get-AutoUpgradeState -DshHome $finalize.home).activeTransaction 'revert-finalize: active owner points at the preserved T2'
+    Assert-True ([bool]$finalizeJson.changed) 'revert-finalize: changed reflects the persisted T2'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$finalizeJson.next)) 'revert-finalize: recovery next command is provided'
+    Assert-Match $finalizeJson.next 'Switch|Restore' 'revert-finalize: next points to a recovery entry'
 
     # ------------------------------------------------------------ stale source is refused without creating T2
     $stale = New-RevertScenario -Name 'stale'

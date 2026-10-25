@@ -8,6 +8,7 @@ $root = Join-Path $PSScriptRoot '..\..'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
 $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
+$evidenceModule = Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
@@ -15,6 +16,7 @@ $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force
+Import-Module $evidenceModule -Force
 
 function New-Scenario {
     param([string]$Name, [string]$CandidateVersion)
@@ -46,6 +48,17 @@ function Get-ScenarioRecord {
 function Save-ScenarioRecord {
     param($Record)
     Write-TextAtomic -Path $Record.recordPath -Text ((ConvertTo-CanonicalJson -Value $Record) + "`n")
+}
+
+function Update-ScenarioAttestationDocument {
+    param($Record, $Reference, $Document)
+    Write-TextAtomic -Path $Reference.path -Text ((ConvertTo-CanonicalJson -Value $Document) + "`n")
+    $updated = [ordered]@{}
+    foreach ($key in $Reference.Keys) { $updated[$key] = $Reference[$key] }
+    $updated['sha256'] = Get-FileHashHex -Path $Reference.path
+    $Record.attestations = @($updated)
+    Save-ScenarioRecord -Record $Record
+    return $Record
 }
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-evidence-' + [guid]::NewGuid().ToString('n'))
@@ -127,6 +140,75 @@ try {
     Assert-Equal 0 $freshPost.code 'evidence: a fresh standalone Postcheck recovers from stale evidence'
     $semanticCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit')
     Assert-Equal 0 $semanticCommit.code 'evidence: newest valid attestation permits Commit'
+
+    # ------------------------------------------------------------ attestation booleans and raw evidence are not decorative
+    $contractScenario = New-Scenario -Name 'contract' -CandidateVersion '1.1.0'
+    $cj = Invoke-VerifyScenario -Scenario $contractScenario
+    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $contractDoc['result']['gateOk'] = 'false'
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $stringHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $stringHealth.ok) 'evidence-contract: string gateOk is not a passed health gate'
+    Assert-Match ($stringHealth.problems -join ';') 'Boolean|bool|gateOk' 'evidence-contract: non-boolean gateOk is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-contract: fresh Postcheck restores valid evidence'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $rawDoc = Get-JsonFile -Path $contractDoc.rawEvidencePath
+    $rawDoc['gate']['ok'] = $false
+    Write-TextAtomic -Path $contractDoc.rawEvidencePath -Text ((ConvertTo-CanonicalJson -Value $rawDoc) + "`n")
+    $contractDoc['rawEvidenceHash'] = Get-FileHashHex -Path $contractDoc.rawEvidencePath
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $rawGateHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $rawGateHealth.ok) 'evidence-contract: contradictory raw gate result is refused'
+    Assert-Match ($rawGateHealth.problems -join ';') 'raw|gate' 'evidence-contract: raw gate mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-contract: second fresh Postcheck succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $rawDoc = Get-JsonFile -Path $contractDoc.rawEvidencePath
+    $rawDoc['txnId'] = 'other-transaction'
+    Write-TextAtomic -Path $contractDoc.rawEvidencePath -Text ((ConvertTo-CanonicalJson -Value $rawDoc) + "`n")
+    $contractDoc['rawEvidenceHash'] = Get-FileHashHex -Path $contractDoc.rawEvidencePath
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $rawIdentityHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $rawIdentityHealth.ok) 'evidence-contract: cross-transaction raw evidence is refused'
+    Assert-Match ($rawIdentityHealth.problems -join ';') 'raw|txnId' 'evidence-contract: raw identity mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-contract: third fresh Postcheck succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $rawDoc = Get-JsonFile -Path $contractDoc.rawEvidencePath
+    $rawDoc['scene'] = 'other-scene'
+    $rawDoc['hostDescriptor']['version'] = '0.0.0-mismatch'
+    Write-TextAtomic -Path $contractDoc.rawEvidencePath -Text ((ConvertTo-CanonicalJson -Value $rawDoc) + "`n")
+    $contractDoc['rawEvidenceHash'] = Get-FileHashHex -Path $contractDoc.rawEvidencePath
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $rawScopeHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $rawScopeHealth.ok) 'evidence-contract: raw scene/host mismatch is refused'
+    Assert-Match ($rawScopeHealth.problems -join ';') 'raw.*scene|raw.*host' 'evidence-contract: raw scope mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-contract: fourth fresh Postcheck succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    Write-TextAtomic -Path $contractDoc.rawEvidencePath -Text "not-json`n"
+    $contractDoc['rawEvidenceHash'] = Get-FileHashHex -Path $contractDoc.rawEvidencePath
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $rawParseHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $rawParseHealth.ok) 'evidence-contract: unparsable raw evidence is refused'
+    Assert-Match ($rawParseHealth.problems -join ';') 'raw|unreadable' 'evidence-contract: unreadable raw evidence is named'
 
     # ------------------------------------------------------------ failed Postcheck persists failure and rolls back
     $failed = New-Scenario -Name 'failed' -CandidateVersion '1.1.0'

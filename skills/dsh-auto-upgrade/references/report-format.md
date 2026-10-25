@@ -80,10 +80,12 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 
 - `schemaVersion=1`、`type=postcheck`、`scene=live-candidate`、`probeSuite.id=boot-web-v1`；
 - `txnId` / `profile` 与当前事务一致；
-- `result.status=passed` 且 `gateOk=true`；
+- `result.status=passed`，且 `gateOk` 是真正的 JSON boolean `true`（字符串/数字不算）；
 - `artifactIdentity.liveOwnership` 与当前 live 重算值一致；
 - `hostDescriptor.executable` 与 `version` 非空；
 - `rawEvidencePath` 位于本 Home 的 attestations 下，且 `rawEvidenceHash` 匹配；
+- raw JSON 必须可解析为 `kind=postcheck-raw`，txn/profile/scene、live identity、host、
+  `gate.ok=true`、HTTP status 与 marker 都与主 attestation 一致；
 - 事务引用的 attestation hash 与文件一致。任一不匹配、缺失或未知都禁止 Commit。
 
 `Confirm -Postcheck` 与 promoted 状态独立 `-Postcheck` 都会写同一类证据；失败结果仍落盘，

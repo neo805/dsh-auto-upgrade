@@ -21,7 +21,6 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:DefaultTimeoutMs = 30000
-$script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false, $false)
 
 function New-GateReport {
     param([string]$Gate)
@@ -43,46 +42,75 @@ function New-GateReport {
     }
 }
 
-function Test-YamlTopLevelSequence {
+function New-YamlSequenceState {
+    return [pscustomobject]@{
+        ok          = $true
+        reason      = $null
+        itemCount   = 0
+        seenContent = $false
+        documentSeen = $false
+    }
+}
+
+function Add-YamlSequenceLine {
     <#
-    .SYNOPSIS  Validate the dump's top-level YAML shape without inventing a second YAML parser.
-    .DESCRIPTION  The host serializer owns YAML semantics; this gate catches the failure mode
-                  that matters: empty output, a scalar/mapping, or garbage that is not a
-                  non-empty top-level sequence. Nested continuation lines are accepted.
+    .SYNOPSIS  Feed one complete line to the full-stream YAML shape validator.
+    .DESCRIPTION  The same rules work for a whole dump and for incremental capture, so a valid
+                  tail can never hide an invalid prefix and the host serializer remains the
+                  authority for deeper YAML semantics.
     #>
+    param([Parameter(Mandatory = $true)]$State, [AllowEmptyString()][string]$Line)
+    if (-not $State.ok) { return }
+    $line = $Line.TrimEnd("`r")
+    if ($line.Trim().Length -eq 0) { return }
+    if ($line.TrimStart().StartsWith('#')) { return }
+    if ($line -match '^\s*\t') {
+        $State.ok = $false
+        $State.reason = 'dump output contains a tab indentation'
+        return
+    }
+    if ($line -eq '---') {
+        if ($State.seenContent) {
+            $State.ok = $false
+            $State.reason = 'dump output has a second document'
+        }
+        $State.documentSeen = $true
+        return
+    }
+    if ($line -match '^-\s' -or $line -eq '-') {
+        $State.seenContent = $true
+        $State.itemCount++
+        return
+    }
+    if ($line -match '^\s+\S') {
+        if (-not $State.seenContent) {
+            $State.ok = $false
+            $State.reason = 'dump output starts with an indented mapping'
+        }
+        return
+    }
+    $State.ok = $false
+    $State.reason = "dump output is not a top-level YAML sequence (line: $($line.Substring(0, [Math]::Min(40, $line.Length))))"
+}
+
+function Complete-YamlSequenceState {
+    param([Parameter(Mandatory = $true)]$State)
+    if ($State.ok -and $State.itemCount -eq 0) {
+        $State.ok = $false
+        $State.reason = 'dump output contains no YAML sequence items'
+    }
+    return [pscustomobject]@{ ok = [bool]$State.ok; reason = $State.reason; itemCount = [int]$State.itemCount }
+}
+
+function Test-YamlTopLevelSequence {
+    <# .SYNOPSIS Whole-text wrapper around the incremental YAML shape state. #>
     param([AllowNull()][string]$Text)
     if ([string]::IsNullOrWhiteSpace($Text)) {
         return [pscustomobject]@{ ok = $false; reason = 'dump gate produced no YAML'; itemCount = 0 }
     }
-    $lines = @($Text -split "`n")
-    $items = 0
-    $seenContent = $false
-    foreach ($rawLine in $lines) {
-        $line = $rawLine.TrimEnd("`r")
-        if ($line.Trim().Length -eq 0) { continue }
-        if ($line.TrimStart().StartsWith('#')) { continue }
-        if ($line -match '^\s*\t') {
-            return [pscustomobject]@{ ok = $false; reason = 'dump output contains a tab indentation'; itemCount = $items }
-        }
-        if ($line -eq '---') {
-            if ($seenContent) { return [pscustomobject]@{ ok = $false; reason = 'dump output has a second document'; itemCount = $items } }
-            continue
-        }
-        if ($line -match '^-\s' -or $line -eq '-') {
-            $seenContent = $true
-            $items++
-            continue
-        }
-        if ($line -match '^\s+\S') {
-            if (-not $seenContent) { return [pscustomobject]@{ ok = $false; reason = 'dump output starts with an indented mapping'; itemCount = $items } }
-            continue
-        }
-        return [pscustomobject]@{ ok = $false; reason = "dump output is not a top-level YAML sequence (line: $($line.Substring(0, [Math]::Min(40, $line.Length))))"; itemCount = $items }
-    }
-    if ($items -eq 0) {
-        return [pscustomobject]@{ ok = $false; reason = 'dump output contains no YAML sequence items'; itemCount = 0 }
-    }
-    return [pscustomobject]@{ ok = $true; reason = $null; itemCount = $items }
+    $state = New-YamlSequenceState
+    foreach ($line in @($Text -split "`n")) { Add-YamlSequenceLine -State $state -Line $line }
+    return (Complete-YamlSequenceState -State $state)
 }
 
 function ConvertTo-GateEvidence {
@@ -244,23 +272,20 @@ function New-AutoUpgradeJobObject {
 
 function Start-ManagedProcess {
     <#
-    .SYNOPSIS  Start a process with per-process environment, captured files and a job object.
+    .SYNOPSIS  Start a process with a job object and bounded, streaming pipe capture.
+    .DESCRIPTION  Output is decoded and classified as it arrives. Only a bounded tail is kept
+                  in memory, so a flooding child cannot grow a temp file without limit.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [string[]]$Arguments = @(),
         [hashtable]$Environment = @{},
-        [string]$WorkingDirectory
+        [string]$WorkingDirectory,
+        [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot'
     )
 
-    $stdout = [System.IO.Path]::GetTempFileName()
-    $stderr = [System.IO.Path]::GetTempFileName()
     $proc = $null
     $job = $null
-    $stdoutStream = $null
-    $stderrStream = $null
-    $stdoutTask = $null
-    $stderrTask = $null
     $startedProcess = $false
     try {
         $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
@@ -289,102 +314,202 @@ function Start-ManagedProcess {
             throw "process job assignment failed: $($_.Exception.Message)"
         }
 
-        # An unbuffered async file makes each child write visible to the incremental boot
-        # reader without waiting for the CopyToAsync task to finish.
-        $stdoutStream = [System.IO.FileStream]::new($stdout, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite, 1, [System.IO.FileOptions]::Asynchronous)
-        $stderrStream = [System.IO.FileStream]::new($stderr, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite, 1, [System.IO.FileOptions]::Asynchronous)
-        $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutStream)
-        $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrStream)
-
-        return [pscustomobject]@{
-            Process      = $proc
-            Job          = $job
-            StdoutPath   = $stdout
-            StderrPath   = $stderr
-            StdoutStream = $stdoutStream
-            StderrStream = $stderrStream
-            StdoutTask   = $stdoutTask
-            StderrTask   = $stderrTask
+        $encoding = [System.Text.UTF8Encoding]::new($false, $false)
+        $state = @{
+            Mode                = $CaptureMode
+            StdoutBuffer        = [byte[]]::new(16384)
+            StderrBuffer        = [byte[]]::new(16384)
+            StdoutCharBuffer    = [char[]]::new(16384)
+            StderrCharBuffer    = [char[]]::new(16384)
+            StdoutDecoder       = $encoding.GetDecoder()
+            StderrDecoder       = $encoding.GetDecoder()
+            StdoutTask          = $null
+            StderrTask          = $null
+            StdoutEof           = $false
+            StderrEof           = $false
+            StdoutTail          = ''
+            StderrTail          = ''
+            StdoutLineCarry     = ''
+            StderrLineCarry     = ''
+            StdoutWarningCarry  = ''
+            StderrWarningCarry  = ''
+            Warnings            = 0
+            Fatal               = $null
+            Url                 = $null
+            CaptureError        = $null
+            YamlState           = if ($CaptureMode -eq 'dump') { New-YamlSequenceState } else { $null }
         }
+        $managed = [pscustomobject]@{
+            Process = $proc
+            Job     = $job
+            State   = $state
+            Stopped = $false
+            Closed  = $false
+        }
+        Start-ManagedRead -Managed $managed -Name 'Stdout'
+        Start-ManagedRead -Managed $managed -Name 'Stderr'
+        return $managed
     } catch {
         if ($startedProcess -and $null -ne $proc) {
             try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { }
         }
         if ($null -ne $job) { $job.Dispose() }
-        foreach ($stream in @($stdoutStream, $stderrStream)) {
-            if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
-        }
-        foreach ($path in @($stdout, $stderr)) {
-            if (-not [string]::IsNullOrWhiteSpace($path)) { Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue }
-        }
         throw
     }
 }
 
-function Close-ManagedProcess {
+function Start-ManagedRead {
+    param(
+        [Parameter(Mandatory = $true)]$Managed,
+        [Parameter(Mandatory = $true)][ValidateSet('Stdout', 'Stderr')][string]$Name
+    )
+    $state = $Managed.State
+    $stream = if ($Name -eq 'Stdout') { $Managed.Process.StandardOutput.BaseStream } else { $Managed.Process.StandardError.BaseStream }
+    $buffer = [byte[]]$state["${Name}Buffer"]
+    $state["${Name}Task"] = $stream.ReadAsync($buffer, 0, $buffer.Length)
+}
+
+function Add-ManagedLine {
+    param($Managed, [string]$Name, [string]$Line)
+    $state = $Managed.State
+    if ($state.Mode -eq 'dump') {
+        if ($Name -eq 'Stdout') { Add-YamlSequenceLine -State $state.YamlState -Line $Line }
+        return
+    }
+    if ($Name -eq 'Stdout' -and [string]::IsNullOrWhiteSpace([string]$state.Url)) {
+        $match = [regex]::Match($Line, 'dsh web:\s*(?<url>http://127\.0\.0\.1:\d+(?:/[^\s\x1b"''<>)]*)?)')
+        if ($match.Success) { $state.Url = $match.Groups['url'].Value.Trim() }
+    }
+    if ($Line -match '(?i)(fatal load failure|did not activate|fatal error)') {
+        $state.Fatal = $Matches[1]
+    }
+}
+
+function Add-ManagedText {
+    param($Managed, [string]$Name, [string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return }
+    $state = $Managed.State
+    $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars 8192
+
+    if ($state.Mode -eq 'dump') {
+        $warningKey = "${Name}WarningCarry"
+        $carry = [string]$state[$warningKey]
+        $scan = $carry + $Text
+        foreach ($match in [regex]::Matches($scan, 'patch:\s*entry\s+\S+\s+not found')) {
+            if ($match.Index + $match.Length -gt $carry.Length) { $state.Warnings++ }
+        }
+        $state[$warningKey] = if ($scan.Length -gt 2048) { $scan.Substring($scan.Length - 2048) } else { $scan }
+    }
+
+    $lineKey = "${Name}LineCarry"
+    $combined = [string]$state[$lineKey] + $Text
+    if ($combined.Length -gt 1048576 -and -not $combined.Contains("`n")) {
+        $state.CaptureError = "${Name} output line exceeded the 1 MiB capture limit"
+        $state[$lineKey] = ''
+        return
+    }
+    $parts = $combined -split "`n"
+    $state[$lineKey] = [string]$parts[-1]
+    for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+        Add-ManagedLine -Managed $Managed -Name $Name -Line $parts[$i]
+    }
+}
+
+function Complete-ManagedTextStream {
+    param($Managed, [string]$Name)
+    $state = $Managed.State
+    if ([bool]$state["${Name}Eof"]) { return }
+    $charBuffer = [char[]]$state["${Name}CharBuffer"]
+    try {
+        $flushed = $state["${Name}Decoder"].GetChars([byte[]]::new(0), 0, 0, $charBuffer, 0, $true)
+        if ($flushed -gt 0) {
+            Add-ManagedText -Managed $Managed -Name $Name -Text ([string]::new($charBuffer, 0, $flushed))
+        }
+    } catch { }
+    $carry = [string]$state["${Name}LineCarry"]
+    if ($carry.Length -gt 0) {
+        Add-ManagedLine -Managed $Managed -Name $Name -Line $carry
+        $state["${Name}LineCarry"] = ''
+    }
+    $state["${Name}Eof"] = $true
+}
+
+function Receive-ManagedStreams {
+    <# .SYNOPSIS Drain every completed async read once without blocking. #>
     param([Parameter(Mandatory = $true)]$Managed)
+    $state = $Managed.State
+    $received = $false
+    foreach ($name in @('Stdout', 'Stderr')) {
+        if ([bool]$state["${Name}Eof"]) { continue }
+        $task = $state["${Name}Task"]
+        if ($null -eq $task -or -not $task.IsCompleted) { continue }
+        try {
+            $count = [int]$task.Result
+        } catch {
+            $state.CaptureError = "read ${name}: $($_.Exception.Message)"
+            Complete-ManagedTextStream -Managed $Managed -Name $name
+            continue
+        }
+        if ($count -le 0) {
+            Complete-ManagedTextStream -Managed $Managed -Name $name
+            continue
+        }
+        $received = $true
+        $decoder = $state["${Name}Decoder"]
+        $bytes = [byte[]]$state["${Name}Buffer"]
+        $chars = [char[]]$state["${Name}CharBuffer"]
+        try {
+            $charCount = $decoder.GetChars($bytes, 0, $count, $chars, 0, $false)
+            if ($charCount -gt 0) {
+                Add-ManagedText -Managed $Managed -Name $name -Text ([string]::new($chars, 0, $charCount))
+            }
+        } catch {
+            $state.CaptureError = "decode ${name}: $($_.Exception.Message)"
+            Complete-ManagedTextStream -Managed $Managed -Name $name
+            continue
+        }
+        Start-ManagedRead -Managed $Managed -Name $name
+    }
+    return $received
+}
+
+function Complete-ManagedCapture {
+    <# .SYNOPSIS Drain until both pipes close or the cleanup budget expires. #>
+    param([Parameter(Mandatory = $true)]$Managed, [int]$BudgetMs = 2000)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    while ($watch.ElapsedMilliseconds -lt $BudgetMs) {
+        $received = Receive-ManagedStreams -Managed $Managed
+        if ([bool]$Managed.State.StdoutEof -and [bool]$Managed.State.StderrEof) { return $true }
+        if (-not $received) { Start-Sleep -Milliseconds 10 }
+    }
+    return [bool](([bool]$Managed.State.StdoutEof) -and ([bool]$Managed.State.StderrEof))
+}
+
+function Stop-ManagedProcess {
+    <# .SYNOPSIS Kill the process tree once, then release the job handle. #>
+    param([Parameter(Mandatory = $true)]$Managed)
+    if ([bool]$Managed.Stopped) { return }
+    $Managed.Stopped = $true
     if ($null -ne $Managed.Process -and -not $Managed.Process.HasExited) {
         try { $Managed.Process.Kill($true) } catch { }
-        try { $null = $Managed.Process.WaitForExit(5000) } catch { }
+        try { $null = $Managed.Process.WaitForExit(1000) } catch { }
     }
-    if ($null -ne $Managed.Job) { try { $Managed.Job.Dispose() } catch { } }
-    foreach ($task in @($Managed.StdoutTask, $Managed.StderrTask)) {
-        if ($null -ne $task) { try { $null = $task.Wait(5000) } catch { } }
-    }
-    foreach ($stream in @($Managed.StdoutStream, $Managed.StderrStream)) {
-        if ($null -ne $stream) { try { $stream.Flush() } catch { }; try { $stream.Dispose() } catch { } }
+    if ($null -ne $Managed.Job) {
+        try { $Managed.Job.Dispose() } catch { }
+        $Managed.Job = $null
     }
 }
 
-function Read-TextFileTail {
-    param([string]$Path, [int]$MaxBytes = 262144)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
-    $stream = $null
-    try {
-        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        $length = [long]$stream.Length
-        if ($length -le 0) { return '' }
-        $count = [int][Math]::Min([long]$MaxBytes, $length)
-        $null = $stream.Seek($length - $count, [System.IO.SeekOrigin]::Begin)
-        $buffer = [byte[]]::new($count)
-        $read = 0
-        while ($read -lt $count) {
-            $chunk = $stream.Read($buffer, $read, $count - $read)
-            if ($chunk -le 0) { break }
-            $read += $chunk
-        }
-        return $script:Utf8NoBom.GetString($buffer, 0, $read)
-    } catch {
-        return ''
-    } finally {
-        if ($null -ne $stream) { $stream.Dispose() }
+function Close-ManagedProcess {
+    param([Parameter(Mandatory = $true)]$Managed, [int]$CleanupBudgetMs = 2000)
+    if ([bool]$Managed.Closed) { return $true }
+    Stop-ManagedProcess -Managed $Managed
+    $complete = Complete-ManagedCapture -Managed $Managed -BudgetMs $CleanupBudgetMs
+    foreach ($stream in @($Managed.Process.StandardOutput.BaseStream, $Managed.Process.StandardError.BaseStream)) {
+        if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
     }
-}
-
-function Read-NewTextFileChunk {
-    param([string]$Path, [ref]$Offset, [int]$MaxBytes = 262144)
-    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
-    $stream = $null
-    try {
-        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
-        $length = [long]$stream.Length
-        if ($Offset.Value -ge $length) { return '' }
-        $count = [int][Math]::Min([long]$MaxBytes, $length - [long]$Offset.Value)
-        $null = $stream.Seek([long]$Offset.Value, [System.IO.SeekOrigin]::Begin)
-        $buffer = [byte[]]::new($count)
-        $read = 0
-        while ($read -lt $count) {
-            $chunk = $stream.Read($buffer, $read, $count - $read)
-            if ($chunk -le 0) { break }
-            $read += $chunk
-        }
-        $Offset.Value = [long]$Offset.Value + $read
-        return $script:Utf8NoBom.GetString($buffer, 0, $read)
-    } catch {
-        return ''
-    } finally {
-        if ($null -ne $stream) { $stream.Dispose() }
-    }
+    $Managed.Closed = $true
+    return $complete
 }
 
 function Add-BoundedTail {
@@ -400,37 +525,9 @@ function Get-TailLines {
     return (($Text -split "`n" | Select-Object -Last $Count) -join "`n")
 }
 
-function Read-BootLogState {
-    <#
-    .SYNOPSIS  Incrementally drain both child streams into one bounded log state.
-    .DESCRIPTION  One implementation is used by URL discovery, the settle window and the
-                  final drain, so fatal detection and UTF-8 chunk carry cannot drift apart.
-    #>
-    param(
-        [Parameter(Mandatory = $true)]$Managed,
-        [Parameter(Mandatory = $true)][hashtable]$State
-    )
-    foreach ($streamName in @('Stdout', 'Stderr')) {
-        $path = if ($streamName -eq 'Stdout') { $Managed.StdoutPath } else { $Managed.StderrPath }
-        $offsetKey = "${streamName}Offset"
-        $tailKey = "${streamName}Tail"
-        $carryKey = "${streamName}Carry"
-        $offset = [long]$State[$offsetKey]
-        $chunk = Read-NewTextFileChunk -Path $path -Offset ([ref]$offset)
-        $State[$offsetKey] = $offset
-        if ([string]::IsNullOrEmpty($chunk)) { continue }
-        $State[$tailKey] = Add-BoundedTail -Existing ([string]$State[$tailKey]) -Chunk $chunk
-        $scan = [string]$State[$carryKey] + $chunk
-        if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') {
-            $State['Fatal'] = $Matches[1]
-        }
-        $State[$carryKey] = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
-    }
-}
-
 function Invoke-ProcessWithTimeout {
     <#
-    .SYNOPSIS  Run a command with per-process environment and kill its job on timeout/exit.
+    .SYNOPSIS  Run a command with a monotonic deadline and bounded streaming capture.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
@@ -438,38 +535,52 @@ function Invoke-ProcessWithTimeout {
         [int]$TimeoutMs = 30000,
         [hashtable]$Environment = @{},
         [string]$WorkingDirectory,
-        [ValidateRange(4096, 16777216)][int]$MaxCaptureBytes = 1048576
+        [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot',
+        [int]$CleanupBudgetMs = 2000
     )
 
-    $started = Get-Date
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $managed = $null
     try {
-        $managed = Start-ManagedProcess -FilePath $FilePath -Arguments $Arguments -Environment $Environment -WorkingDirectory $WorkingDirectory
+        $managed = Start-ManagedProcess -FilePath $FilePath -Arguments $Arguments -Environment $Environment `
+            -WorkingDirectory $WorkingDirectory -CaptureMode $CaptureMode
         $timedOut = $false
-        if (-not $managed.Process.WaitForExit($TimeoutMs)) {
+        while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+            $received = Receive-ManagedStreams -Managed $managed
+            if ($managed.Process.HasExited) { break }
+            if (-not $received) { Start-Sleep -Milliseconds 20 }
+        }
+        if (-not $managed.Process.HasExited) {
             $timedOut = $true
-            Close-ManagedProcess -Managed $managed
-        } else {
-            $managed.Process.WaitForExit()
-            # Closing the job kills any child the launcher left behind before output closes.
-            if ($null -ne $managed.Job) { $managed.Job.Dispose(); $managed.Job = $null }
         }
-        foreach ($task in @($managed.StdoutTask, $managed.StderrTask)) {
-            if ($null -ne $task) { try { $null = $task.Wait(5000) } catch { } }
+        Stop-ManagedProcess -Managed $managed
+        $drained = Complete-ManagedCapture -Managed $managed -BudgetMs $CleanupBudgetMs
+        $state = $managed.State
+        $shape = if ($CaptureMode -eq 'dump') { Complete-YamlSequenceState -State $state.YamlState } else { $null }
+        $exitCode = $null
+        if (-not $timedOut) {
+            try { $exitCode = $managed.Process.ExitCode } catch { }
         }
-        $stdout = Read-TextFileTail -Path $managed.StdoutPath -MaxBytes $MaxCaptureBytes
-        $stderr = Read-TextFileTail -Path $managed.StderrPath -MaxBytes $MaxCaptureBytes
-        return [pscustomobject]@{
-            exitCode   = if ($timedOut) { $null } else { $managed.Process.ExitCode }
-            timedOut   = $timedOut
-            stdout     = $stdout
-            stderr     = $stderr
-            durationMs = [int]((Get-Date) - $started).TotalMilliseconds
+        $result = [pscustomobject]@{
+            exitCode       = $exitCode
+            timedOut       = $timedOut
+            cleanupTimedOut = -not $drained
+            stdout         = [string]$state.StdoutTail
+            stderr         = [string]$state.StderrTail
+            stdoutTail     = [string]$state.StdoutTail
+            stderrTail     = [string]$state.StderrTail
+            warnings       = [int]$state.Warnings
+            yamlOk         = if ($null -ne $shape) { [bool]$shape.ok } else { $null }
+            yamlReason     = if ($null -ne $shape) { $shape.reason } else { $null }
+            yamlItemCount  = if ($null -ne $shape) { [int]$shape.itemCount } else { 0 }
+            captureError   = $state.CaptureError
+            durationMs     = [int]$watch.ElapsedMilliseconds
         }
+        $null = Close-ManagedProcess -Managed $managed -CleanupBudgetMs 0
+        return $result
     } finally {
-        if ($null -ne $managed) {
-            Close-ManagedProcess -Managed $managed
-            Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue
+        if ($null -ne $managed -and -not [bool]$managed.Closed) {
+            $null = Close-ManagedProcess -Managed $managed -CleanupBudgetMs $CleanupBudgetMs
         }
     }
 }
@@ -495,7 +606,7 @@ function Invoke-DumpGate {
     }
     try {
         $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments @('--profile', $Profile, '--dump-default-config') `
-            -TimeoutMs $TimeoutMs -Environment @{ DSH_HOME = $DshHome } -MaxCaptureBytes 16777216
+            -TimeoutMs $TimeoutMs -Environment @{ DSH_HOME = $DshHome } -CaptureMode 'dump'
     } catch {
         $report.error = "dump gate could not start: $($_.Exception.Message)"
         $report.note = $report.error
@@ -504,32 +615,44 @@ function Invoke-DumpGate {
     $report.durationMs = $run.durationMs
     $report.exitCode = $run.exitCode
     $report.timedOut = [bool]$run.timedOut
+    $report.warnings = [int]$run.warnings
     $report.stderrTail = Get-TailLines -Text $run.stderr -Count 5
     if ($run.timedOut) { $report.error = "dump gate timed out after $TimeoutMs ms"; return $report }
-    $combined = [string]$run.stdout + "`n" + [string]$run.stderr
-    if ($combined.Trim().Length -gt 0) {
-        # Warnings may land on either stream depending on the loader's logging path.
-        $report.warnings = [regex]::Matches($combined, 'patch:\s*entry\s+\S+\s+not found').Count
-    }
+    if ($run.captureError) { $report.error = "dump capture failed: $($run.captureError)"; return $report }
+    if ($run.cleanupTimedOut) { $report.error = 'dump output did not close within the cleanup budget'; return $report }
     if ($run.exitCode -ne 0) {
         $first = if ($run.stderr) { ($run.stderr -split "`n" | Where-Object { $_.Trim() } | Select-Object -First 1) } else { $null }
         $report.error = "dump gate exited with $($run.exitCode)"
         if ($first) { $report.note = $first.Trim() }
         return $report
     }
-    $shape = Test-YamlTopLevelSequence -Text ([string]$run.stdout)
-    if (-not $shape.ok) {
-        $report.error = $shape.reason
-        $report.note = $shape.reason
+    if (-not [bool]$run.yamlOk) {
+        $report.error = [string]$run.yamlReason
+        $report.note = [string]$run.yamlReason
         return $report
     }
     $report.ok = $true
     return $report
 }
 
+function ConvertTo-GateEvidenceUrl {
+    <# .SYNOPSIS Keep only scheme/host/port; any startup token or path stays out of evidence. #>
+    param([AllowNull()][string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $null }
+    try {
+        $uri = [uri]$Url
+        return $uri.GetComponents([System.UriComponents]::SchemeAndServer, [System.UriFormat]::UriEscaped)
+    } catch {
+        return $null
+    }
+}
+
 function Invoke-BootGate {
     <#
     .SYNOPSIS  Boot an isolated profile on port 0, settle, probe it, inspect fatal logs, kill the tree.
+    .DESCRIPTION  The full token URL is used only in memory for the HTTP probe; the evidence URL
+                  is reduced to scheme/host/port. All waiting uses one monotonic deadline and a
+                  bounded cleanup budget.
     #>
     param(
         [string]$DshCommand,
@@ -537,18 +660,13 @@ function Invoke-BootGate {
         [Parameter(Mandatory = $true)][string]$DshHome,
         [int]$TimeoutMs = 60000,
         [int]$ProbeTimeoutSeconds = 10,
-        [ValidateRange(0, 120)][int]$SettleSeconds = 15
+        [ValidateRange(0, 120)][int]$SettleSeconds = 15,
+        [int]$CleanupBudgetMs = 2000
     )
     $report = New-GateReport -Gate 'start'
-    $started = Get-Date
-    $deadline = $started.AddMilliseconds($TimeoutMs)
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $managed = $null
-    $log = @{
-        StdoutOffset = [long]0; StderrOffset = [long]0
-        StdoutTail   = ''; StderrTail = ''
-        StdoutCarry  = ''; StderrCarry = ''
-        Fatal        = $null
-    }
+    $stoppedAndDrained = $false
     try {
         try {
             $exe = Resolve-DshCommand -DshCommand $DshCommand
@@ -559,28 +677,28 @@ function Invoke-BootGate {
         }
         try {
             $managed = Start-ManagedProcess -FilePath $exe -Arguments @('--profile', $Profile, '--port', '0', '--no-open') `
-                -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' }
+                -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' } -CaptureMode 'boot'
         } catch {
             $report.error = "boot process could not start: $($_.Exception.Message)"
             return $report
         }
 
-        $url = $null
-        while ((Get-Date) -lt $deadline) {
-            Start-Sleep -Milliseconds 250
-            Read-BootLogState -Managed $managed -State $log
-            if ($log.StdoutCarry -match 'dsh web:\s*(http://127\.0\.0\.1:\d+)') { $url = $Matches[1] }
-            if ($url) { break }
+        $fullUrl = $null
+        while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
+            $null = Receive-ManagedStreams -Managed $managed
+            $fullUrl = [string]$managed.State.Url
+            if (-not [string]::IsNullOrWhiteSpace($fullUrl)) { break }
             if ($managed.Process.HasExited) { break }
+            Start-Sleep -Milliseconds 25
         }
-        if ($null -eq $url) {
+        if ([string]::IsNullOrWhiteSpace($fullUrl)) {
             $report.timedOut = -not $managed.Process.HasExited
             $report.error = if ($managed.Process.HasExited) { 'boot exited before printing a server URL' } else { "boot did not print a server URL within $TimeoutMs ms" }
             return $report
         }
-        $report.url = $url
+        $report.url = ConvertTo-GateEvidenceUrl -Url $fullUrl
 
-        $remainingMs = [int][Math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds)
+        $remainingMs = [int][Math]::Max(0, ($TimeoutMs - $watch.ElapsedMilliseconds))
         if ($remainingMs -le 0) {
             $report.timedOut = $true
             $report.error = "boot budget of $TimeoutMs ms was exhausted before the HTTP probe"
@@ -588,53 +706,73 @@ function Invoke-BootGate {
         }
         $probeSeconds = [Math]::Max(1, [Math]::Min($ProbeTimeoutSeconds, [int][Math]::Ceiling($remainingMs / 1000.0)))
         try {
-            $resp = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec $probeSeconds
+            $resp = Invoke-WebRequest -Uri $fullUrl -SkipHttpErrorCheck -TimeoutSec $probeSeconds
             $report.status = [int]$resp.StatusCode
             $report.marker = ($resp.Content -match '__DSH_BOOT__')
         } catch {
-            $report.timedOut = (Get-Date) -ge $deadline
-            $report.error = if ($report.timedOut) { "boot budget of $TimeoutMs ms was exhausted during the HTTP probe" } else { "probe failed: $($_.Exception.Message)" }
+            $report.timedOut = $watch.ElapsedMilliseconds -ge $TimeoutMs
+            $safeProbeError = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message -DshHome $DshHome
+            $report.error = if ($report.timedOut) { "boot budget of $TimeoutMs ms was exhausted during the HTTP probe" } else { "probe failed: $safeProbeError" }
             return $report
         }
         if ($report.status -ne 200 -and $report.status -ne 401) {
             $report.error = "probe returned HTTP $($report.status)"
             return $report
         }
+        if ($watch.ElapsedMilliseconds -ge $TimeoutMs) {
+            $report.timedOut = $true
+            $report.error = "boot budget of $TimeoutMs ms was exhausted during the HTTP probe"
+            return $report
+        }
 
-        # A loader can fail after the HTTP surface is already serving. Give the tree time
-        # to settle, then require both a live process and no fatal activation log.
-        $settleUntil = (Get-Date).AddSeconds($SettleSeconds)
-        while ((Get-Date) -lt $settleUntil) {
-            if ((Get-Date) -ge $deadline) {
-                $report.timedOut = $true
-                $report.error = "boot budget of $TimeoutMs ms was exhausted during the settle window"
-                return $report
-            }
+        # A loader can fail after the HTTP surface is already serving. Keep draining while
+        # the tree settles; the same monotonic budget covers URL discovery, probe and settle.
+        $settleUntilMs = [Math]::Min([long]$TimeoutMs, [long]($watch.ElapsedMilliseconds + ($SettleSeconds * 1000)))
+        while ($watch.ElapsedMilliseconds -lt $settleUntilMs) {
             if ($managed.Process.HasExited) {
                 $report.error = 'boot exited during the settle window'
                 return $report
             }
-            Read-BootLogState -Managed $managed -State $log
-            Start-Sleep -Milliseconds 250
+            $null = Receive-ManagedStreams -Managed $managed
+            Start-Sleep -Milliseconds 25
+        }
+        if ($watch.ElapsedMilliseconds -ge $TimeoutMs -and ($SettleSeconds * 1000) -gt 0) {
+            $report.timedOut = $true
+            $report.error = "boot budget of $TimeoutMs ms was exhausted during the settle window"
+            return $report
         }
 
-        # Drain bytes written after the last poll without re-reading the whole log.
-        do {
-            $before = "$($log.StdoutOffset)|$($log.StderrOffset)"
-            Read-BootLogState -Managed $managed -State $log
-            $after = "$($log.StdoutOffset)|$($log.StderrOffset)"
-        } while ($before -ne $after)
-
-        # SettleSeconds=0 is a supported input, so liveness cannot rely on that loop.
-        if (-not $managed.Process.HasExited) { $null = $managed.Process.WaitForExit(200) }
+        # SettleSeconds=0 still needs one bounded liveness window for late exits. This window
+        # also drains output, so a continuously writing host cannot extend it indefinitely.
+        if ($SettleSeconds -eq 0) {
+            $lateUntil = [Math]::Min([long]$TimeoutMs, [long]($watch.ElapsedMilliseconds + 200))
+            while ($watch.ElapsedMilliseconds -lt $lateUntil -and -not $managed.Process.HasExited) {
+                $null = Receive-ManagedStreams -Managed $managed
+                Start-Sleep -Milliseconds 20
+            }
+        }
         if ($managed.Process.HasExited) {
             $report.error = 'boot exited before its evidence could settle'
             return $report
         }
-        $report.stdoutTail = Get-TailLines -Text ([string]$log.StdoutTail) -Count 5
-        $report.stderrTail = Get-TailLines -Text ([string]$log.StderrTail) -Count 5
-        if ($log.Fatal) {
-            $report.error = "fatal activation log: $($log.Fatal)"
+
+        Stop-ManagedProcess -Managed $managed
+        $drained = Complete-ManagedCapture -Managed $managed -BudgetMs $CleanupBudgetMs
+        $stoppedAndDrained = $true
+        $state = $managed.State
+        $report.stdoutTail = Get-TailLines -Text ([string]$state.StdoutTail) -Count 5
+        $report.stderrTail = Get-TailLines -Text ([string]$state.StderrTail) -Count 5
+        if (-not $drained) {
+            $report.timedOut = $true
+            $report.error = 'boot output did not close within the cleanup budget'
+            return $report
+        }
+        if ($state.CaptureError) {
+            $report.error = "boot capture failed: $($state.CaptureError)"
+            return $report
+        }
+        if ($state.Fatal) {
+            $report.error = "fatal activation log: $($state.Fatal)"
             return $report
         }
         if ($report.status -eq 200 -and -not $report.marker) {
@@ -644,13 +782,17 @@ function Invoke-BootGate {
         $report.ok = $true
         return $report
     } finally {
-        $report.durationMs = [int]((Get-Date) - $started).TotalMilliseconds
         if ($null -ne $managed) {
-            Close-ManagedProcess -Managed $managed
-            if ([string]::IsNullOrEmpty($report.stdoutTail)) { $report.stdoutTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StdoutPath) -Count 5 }
-            if ([string]::IsNullOrEmpty($report.stderrTail)) { $report.stderrTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StderrPath) -Count 5 }
-            Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue
+            if (-not $stoppedAndDrained) {
+                $null = Close-ManagedProcess -Managed $managed -CleanupBudgetMs $CleanupBudgetMs
+            } elseif (-not [bool]$managed.Closed) {
+                $null = Close-ManagedProcess -Managed $managed -CleanupBudgetMs 0
+            }
+            $state = $managed.State
+            if ([string]::IsNullOrEmpty($report.stdoutTail)) { $report.stdoutTail = Get-TailLines -Text ([string]$state.StdoutTail) -Count 5 }
+            if ([string]::IsNullOrEmpty($report.stderrTail)) { $report.stderrTail = Get-TailLines -Text ([string]$state.StderrTail) -Count 5 }
         }
+        $report.durationMs = [int]$watch.ElapsedMilliseconds
     }
 }
 

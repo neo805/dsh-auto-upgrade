@@ -4,6 +4,95 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.2] - 2026-10-26
+
+Quality-only release: recovery states now tell the truth, authorization evidence is bound and
+type-checked, redaction covers composite credential keys, gate capture validates the full stream
+within a bounded budget, CLI failure paths agree with disk, and retention/journal batching is
+bounded. No new product surface, A/B matrix, body upgrade or dual-end orchestration is added.
+
+### Added
+
+- **Strict JSON authorization booleans.** `gatePassed`, `finalized`, `evidenceComplete`,
+  `readyToPromote`, attestation `result.gateOk`, and raw `gate.ok`/`gate.marker` must be real
+  JSON booleans; string `false`, `1`, and `0` fail closed.
+- **Raw postcheck cross-binding.** Commit now parses raw evidence and checks its schema, kind,
+  txn/profile/scene, live identity, host descriptor, gate status, and marker against the main
+  attestation.
+- **Full-stream dump validation.** The dump gate validates every line without inventing a YAML
+  parser; the bounded tail is evidence only. Warnings before the old 16 MiB window are counted.
+- **Authenticated boot probe.** The full startup URL (including its one-time token) is used only
+  in memory; evidence stores scheme/host/port. A token-present probe requires HTTP 200 +
+  `__DSH_BOOT__`; the established 401-alive fallback remains for token-less probes.
+- **Bounded streaming capture.** Child stdout/stderr are decoded incrementally with UTF-8
+  continuity and bounded tails; no growing temp files and no unbounded final drain.
+- **Batch journal append.** `Add-JournalEntries` derives `seq` once, appends a category's
+  retention results in one write, and is journalled only after each deletion attempt.
+- **Explicit failed-site exit.** `Restore-AutoUpgrade.ps1 -CloseFailed` closes a `failed`
+  transaction as `aborted` after human inspection, clears ownership, and never modifies live;
+  it refuses if live is missing or a candidate directory still exists.
+- **Fourth guard-mutation check** for textual credential redaction.
+
+### Changed
+
+- Missing candidates no longer imply `rolled-back`. A missing candidate closes as `aborted` only
+  when live is proven to be the verified base; ambiguous/missing live or quarantine evidence
+  stays `failed`.
+- Revert verification reports must bind `mode=revert`, `sourceTxnId`, and `revertOf` to the
+  transaction's `revertOf` and `revertSource.sourceTxnId`.
+- Retention bounds complete scan/verify/revert report pairs only; single-sided files are left
+  untouched and no longer consume a slot.
+- Failed Switch/Restore DryRun runs do not rewrite the recovery entry, transaction, journal, or
+  state; `changed` reflects actual persisted changes. Revert preserves a finalized T2 after a
+  late entry/state failure and returns a recovery `next` command.
+- Guidance now points promoted candidates to standalone `-Postcheck`, committed transactions to
+  the independent Revert entry, and rehearsed results to Restore/re-verification.
+- Verify Markdown rendering is shared; unreachable failed-branch copy was removed.
+- Version bumped to `0.1.2-rc.2`; transaction schema stays v5, verification report v3,
+  attestation v1.
+
+### Fixed
+
+- Candidate-missing false `rolled-back` states, including the case where live is also missing.
+- Text-form `accessToken`, `clientSecret`, `refresh_token`, query and assignment credentials
+  leaking into journal/report/entry output.
+- Boot gate infinite final drain and repeated cleanup waits; cleanup now has a bounded budget.
+- Scan late failures always reporting `SCANNING` without the published report; persisted scan
+  JSON now always carries `retentionDeleted`/`retentionSkipped`.
+- Retention logging `ok=true` before deletion, orphan report slots, omitted revert pairs, and
+  non-numeric journal `seq` aborting replay.
+- Retention journal write failures silently clearing deleted-path audit entries; the result
+  now reports `unjournaled` and fails visibly.
+- Revert post-finalization failures reporting `changed=false` with no recovery command.
+- Revert construction failures after the draft record was persisted now close that record as
+  `aborted` instead of leaving a non-terminal `created` transaction.
+
+### Tests
+
+- **893 PowerShell assertions across 13 files + 15 Node tests.**
+- Four guard-mutation checks: lifecycle active guard, Postcheck hard gate, revert source
+  identity, and textual credential redaction.
+
+### Verified
+
+- `node --test "test/*.test.mjs"`: 15/15 pass.
+- `pwsh -File test/ps/Run-All.ps1`: 13/13 files, 893/893 assertions, exit 0.
+- Package dry-run and tarball inspection: `0.1.2-rc.2`, 24 entries, no `test/` or debug
+  residue. Candidate tarball SHA-256:
+  `0EBE23A522C6A708BB225E8626F6B4EE3E6F3BE0D51F235B548D5644C8F50B93` (the final
+  documentation-bearing artifact is re-checked at delivery; this hash names the code
+  candidate used for the following Web run).
+- DSH Web profile (backup `20261026-072202-web`): candidate installed with 24/24 files
+  hash-identical. RPC session `session-9ff38b8c-275c-4b8b-bb6b-c540d4cc502a` listed
+  `dsh-auto-upgrade` (`modelInvocable=true`) and `dsh-auto-upgrade-apply`
+  (`modelInvocable=false`). A read-only prompt produced
+  `reports/20261026-073700-317-scan.{json,md}`: `ok=true`, `status=completed`,
+  `phase=SCANNED`, `gatesOk=true`, dump gate exit 0 / 0 warnings / 444 ms, snapshot
+  `web.20261026-073700-6380561f` (6 files), 16 new journal entries, state `IDLE` with no
+  active transaction.
+- This Web evidence is a scan, not a production switch. No real Verify/Switch/Commit/Revert
+  was executed; that remains gated on item-by-item producer approval.
+
 ## [0.1.2-rc.1] - 2026-10-26
 
 Small feature release: the transaction manifest has one explicit lifecycle owner, Postcheck

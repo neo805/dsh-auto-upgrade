@@ -83,6 +83,16 @@ if (-not $ownership.quarantineMatchesBaseOwnership) {
             New  = ''
         }
     )
+
+    Invoke-MutationTest -Name 'text-credential-redaction' -TestFile 'Core.Tests.ps1' -FailurePattern 'FAIL core:' -Replacements @(
+        @{
+            File = 'scripts\lib\AutoUpgrade.Core.psm1'
+            Old  = @'
+    if ($compact -match '^(?:access|refresh|id|auth|client|api)?token$') { return $true }
+'@
+            New  = ''
+        }
+    )
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

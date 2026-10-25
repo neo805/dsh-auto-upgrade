@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.1` (DSH baseline `0.2.1-rc.2`; adds the single-active transaction manifest, Postcheck attestation with a Commit health gate, committed-revert as an independent transaction, and real process-kill / guard-mutation regressions; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.2` (DSH baseline `0.2.1-rc.2`; a quality-only release hardening recovery truthfulness, evidence binding, credential redaction, full-stream gate capture, CLI failure contracts, and retention/journal behavior; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -18,15 +18,15 @@ with a rollback that needs no network and no reinstall.
 | Area | State |
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), shape check, YAML-shape dump gate, isolated boot gate, whole-gate deadline, bounded install | ✅ |
+| Candidate build in an isolated home (own `node_modules`), shape check, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
 | Post-switch check: `-Postcheck` boots the live host and writes a machine attestation; failed checks roll back and Commit requires matching passed evidence | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
+| Fail-closed CLI: one action per Switch call; successful and failed DryRun runs leave business state untouched; lock contention returns `status=locked` | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| Bounded evidence retention: 5 snapshots per profile, 30 report pairs and 30 scan baselines; orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
+| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; single-sided reports are left untouched; orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -34,12 +34,13 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.1` is covered by **755 PowerShell assertions across 13 files plus 15 Node tests**,
+`0.1.2-rc.2` is covered by **893 PowerShell assertions across 13 files plus 15 Node tests**,
 including single-active lifecycle and stale-owner refusal, Postcheck attestation/hash/identity
 tamper rejection, v4 compatibility, independent revert and failure recovery, real child-process
-kills in promote/rollback/Postcheck windows, three guard-mutation checks, candidate-content
-tamper rejection, structured secret redaction, bounded retention and executor deployment.
-The Desktop side is not covered by a real transaction yet.
+kills in promote/rollback/Postcheck windows, four guard-mutation checks, candidate-content
+tamper rejection, strict JSON authorization flags, full-stream dump capture, bounded log drains,
+composite credential redaction, truthful recovery states, bounded retention and executor
+deployment. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -53,7 +54,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.2.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -106,18 +107,26 @@ thing the version gate rejects on upgrade day.
 
 - `dsh --profile <p> --dump-default-config` — the bundle layer only, so a broken user
   patch layer cannot block it. Non-zero exit fails; exit 0 must also produce a non-empty
-  top-level YAML sequence. `patch: entry … not found` warnings are counted, not ignored.
+  top-level YAML sequence across the **full stream**, not just the retained tail.
+  `patch: entry … not found` warnings are counted wherever they occur.
 - Every `engines.dsh` and every `@deepseek-ai/dsh-*` peer, resolved against the version
   the host actually ships. A peer that is not on disk is reported as *not resolvable*
   (client-side packages are bundled into the web client, so absence is not proof of
   removal) — it does not become a false failure.
-- An isolated boot on `--port 0`: parse the printed URL, probe it, treat `401` as alive
-  (the Web surface authenticates by cookie), kill the whole process tree, time out.
+- An isolated boot on `--port 0`: use the printed full URL (including its one-time token)
+  for the in-memory probe; with a token, require HTTP 200 plus `__DSH_BOOT__`. A token-less
+  probe may still use the established `401`-alive fallback. Evidence stores no query token.
+  Logs are drained incrementally with bounded memory, and the whole gate has a deadline plus
+  a bounded cleanup budget.
 - A missing declaration is `unknown` with kind `no-declaration`: recorded, held, never
   queued. Malformed ranges, unresolved peers and an unknown host are also `unknown`, but
   carry their own kind and enter the pending list instead of hiding behind "no risk".
 - `-NoBoot` is rehearsal-only: it produces `rehearsed` and can never be promoted. A real
   candidate must carry both dump and boot evidence and a finalised report.
+- If a failed transaction cannot prove that live is the original base, ordinary Restore
+  refuses to touch it. After human inspection, `Restore-AutoUpgrade.ps1 -CloseFailed` closes
+  the transaction as `aborted` without modifying live. CLI `changed` covers every persisted
+  change (record/attestation/entry), not only production renames.
 
 ## Safety and degradation
 
