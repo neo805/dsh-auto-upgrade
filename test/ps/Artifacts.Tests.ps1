@@ -111,7 +111,9 @@ try {
     $snapshotRoot = Join-Path $retentionData 'snapshots'
     $reportRoot = Join-Path $retentionData 'reports'
     $baselineRoot = Join-Path $retentionData 'baseline'
-    New-Item -ItemType Directory -Force -Path $snapshotRoot, $reportRoot, $baselineRoot | Out-Null
+    $attestationRoot = Join-Path $retentionData 'attestations'
+    New-Item -ItemType Directory -Force -Path $snapshotRoot, $reportRoot, $baselineRoot, (Join-Path $attestationRoot 'orphan') | Out-Null
+    Set-Content -LiteralPath (Join-Path $attestationRoot 'orphan\evidence.json') -Value '{}' -Encoding utf8
     $baseTime = [datetimeoffset]::Parse('2026-10-25T12:00:00+08:00')
     for ($i = 0; $i -lt 7; $i++) {
         $createdAt = $baseTime.AddMinutes(-$i).ToString('o')
@@ -136,13 +138,16 @@ try {
     Assert-Equal 30 @(Get-ChildItem -LiteralPath $baselineRoot -File).Count 'retention: thirty baselines remain'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.json'))) 'retention: legacy report naming is bounded'
     Assert-Match (Get-Content -LiteralPath $retentionJournal -Raw) 'retention\.delete' 'retention: deletions are journalled'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $attestationRoot 'orphan'))) 'retention: orphan attestation is removed'
 
     $activeTx = Join-Path $retentionData 'tx'
-    New-Item -ItemType Directory -Force -Path $activeTx | Out-Null
+    New-Item -ItemType Directory -Force -Path $activeTx, (Join-Path $attestationRoot 'blocked-orphan') | Out-Null
     Set-Content -LiteralPath (Join-Path $activeTx 'active.json') -Value '{"txnId":"active","phase":"staged"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $attestationRoot 'blocked-orphan\evidence.json') -Value '{}' -Encoding utf8
     $skip = Invoke-AutoUpgradeRetention -DshHome $retentionHome -JournalPath $retentionJournal
     Assert-Equal 'active-or-corrupt-transaction' $skip.skipped 'retention: active transaction blocks cleanup'
     Assert-True (@(Get-ChildItem -LiteralPath $reportRoot -File).Count -eq 60) 'retention: active transaction deletes nothing'
+    Assert-True (Test-Path -LiteralPath (Join-Path $attestationRoot 'blocked-orphan')) 'retention: active transaction also blocks attestation cleanup'
 
     # ------------------------------------------------------------ entry file
     Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'IDLE' -Summary 'sum' -ProductionState 'untouched' `

@@ -121,7 +121,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $candidate 'node_modules\demo-plugin') | Out-Null
     Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\index.js') -Value 'module.exports = 1' -Encoding utf8
     $txn = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $live -CandidatePath $candidate -Now '2026-10-25T01:00:00+08:00' -TxnId 'T1'
-    Assert-Equal 4 $txn.schemaVersion 'txn: schema v4'
+    Assert-Equal 5 $txn.schemaVersion 'txn: schema v5'
     $contextHome = Join-Path $tmp 'home'
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $txn -DshHome $contextHome -DataDir $data)
     Assert-Equal 0 $contextProblems.Count 'context: paths belong to the current home'

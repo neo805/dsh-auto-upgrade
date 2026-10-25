@@ -132,6 +132,8 @@ try {
     $entryAfterSwitchScan = Get-Content $entryPath -Raw
     Assert-Match $entryAfterSwitchScan ([regex]::Escape($vj1.txnId)) 'scan-active: promoted txn id survives scan'
     Assert-Match $entryAfterSwitchScan '已切换' 'scan-active: promoted production state survives scan'
+    $postcheck1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $postcheck1.code 'workflow: standalone Postcheck succeeds before Commit'
     $blockedCommit2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit')
     Assert-Equal 0 $blockedCommit2.code 'workflow: commit exit 0'
     $record = Get-Content (Join-Path $fixtureHome "auto-upgrade\tx\$($vj1.txnId).json") -Raw | ConvertFrom-Json
@@ -239,6 +241,8 @@ try {
     $badShapej = $badShape.json | ConvertFrom-Json
     Assert-Equal 'failed' $badShapej.phase 'candidate-shape: transaction is failed'
     Assert-Match $badShapej.error 'missing declared dependencies' 'candidate-shape: failure names the missing dependency'
+    $badShapeCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $badShapej.txnId)
+    Assert-Equal 0 $badShapeCleanup.code 'candidate-shape: failed transaction is aborted before the next verify'
 
     $candidateMismatch = Join-Path $tmp 'candidate-mismatch'
     New-Item -ItemType Directory -Force -Path (Join-Path $candidateMismatch 'node_modules\demo-plugin') | Out-Null
@@ -249,6 +253,8 @@ try {
     Assert-Equal 2 $mismatch.code 'candidate-version: mismatched installed version fails'
     Assert-Equal 'failed' $mismatchj.phase 'candidate-version: transaction is failed'
     Assert-Match $mismatchj.error 'does not satisfy requested' 'candidate-version: mismatch is explicit'
+    $mismatchCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $mismatchj.txnId)
+    Assert-Equal 0 $mismatchCleanup.code 'candidate-version: failed transaction is aborted before the next verify'
 
     $candidateTag = Join-Path $tmp 'candidate-tag'
     New-Item -ItemType Directory -Force -Path (Join-Path $candidateTag 'node_modules\demo-plugin') | Out-Null
@@ -258,6 +264,8 @@ try {
     $tagj = $tagRun.json | ConvertFrom-Json
     Assert-Equal 2 $tagRun.code 'candidate-version: moving dist-tag fails'
     Assert-Match $tagj.error 'moving dist-tag' 'candidate-version: dist-tag reason is explicit'
+    $tagCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $tagj.txnId)
+    Assert-Equal 0 $tagCleanup.code 'candidate-version: dist-tag transaction is aborted before the next verify'
 
     # ------------------------------------------------------------ install timeout releases the transaction lock
     $hangStarted = Get-Date
@@ -316,6 +324,8 @@ try {
     Assert-True ($v6Raw -notmatch 'Sample') 'verify-redaction: foreign user path is replaced'
     Assert-True ($v6Raw -notmatch [regex]::Escape($fixtureHome)) 'verify-redaction: custom home is replaced'
     Assert-Match $v6Raw '\$DSH_HOME' 'verify-redaction: placeholder is persisted'
+    $v6Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj6.txnId)
+    Assert-Equal 0 $v6Cleanup.code 'verify-redaction: rehearsal is aborted before the next verify'
 
     # ------------------------------------------------------------ gate-written candidate manifests stay promotable
     $candidate7 = Join-Path $tmp 'candidate7'
@@ -394,6 +404,8 @@ try {
         Assert-Equal 0 $v10.code 'commit-repair: verification succeeds'
         $s10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Confirm')
         Assert-Equal 0 $s10.code 'commit-repair: promotion succeeds'
+        $p10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Postcheck', '-DshCommand', $stub)
+        Assert-Equal 0 $p10.code 'commit-repair: health evidence is recorded before entry failure'
 
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {

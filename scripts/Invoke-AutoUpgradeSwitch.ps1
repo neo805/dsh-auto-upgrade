@@ -33,6 +33,7 @@ $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $resolvedHome = Resolve-DshHome -Override $DshHome
@@ -41,6 +42,7 @@ $journalPath = Join-Path $dataDir 'journal.jsonl'
 $record = $null
 $lock = $null
 $actionStartPhase = $null
+$terminalPhases = @('committed', 'rolled-back', 'aborted')
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -69,6 +71,19 @@ function Set-FailureEntry {
         -Now (Get-Date).ToString('o')
 }
 
+function Invoke-PostcheckEvidence {
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$JournalPath
+    )
+    $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
+    $dshInfo = Get-DshVersion -DshHome $resolvedHome
+    $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
+        -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source
+    $updated = Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $JournalPath
+    return [pscustomobject]@{ Record = $updated; Gate = $gate; Reference = $reference }
+}
+
 # Reject path traversal before deriving any file path from the id.
 if ([string]::IsNullOrWhiteSpace($TxnId) -or $TxnId -match '[\\/]' -or $TxnId -in @('.', '..')) {
     Write-Result ([ordered]@{ ok = $false; phase = 'SWITCH'; error = 'invalid transaction id' }) 1
@@ -85,17 +100,17 @@ if ($actions.Count -gt 1) {
             error = "exactly one action is allowed; got: $($actions -join ', ')"
         }) 3
 }
-if ($actions.Count -eq 0) {
+if ($actions.Count -eq 0 -and -not $Postcheck) {
     Write-Result ([ordered]@{
             ok = $false; phase = 'SWITCH'; status = 'confirmation-required'; exit = 'confirmation-required'
-            error = 'choose exactly one of -DryRun, -Confirm, -Rollback or -Commit'
+            error = 'choose exactly one of -DryRun, -Confirm, -Postcheck, -Rollback or -Commit'
         }) 3
 }
-$mode = $actions[0]
-if ($Postcheck -and $mode -ne 'Confirm') {
+$mode = if ($actions.Count -eq 0) { 'Postcheck' } else { $actions[0] }
+if ($Postcheck -and $mode -notin @('Confirm', 'Postcheck')) {
     Write-Result ([ordered]@{
             ok = $false; phase = 'SWITCH'; status = 'invalid-arguments'
-            error = '-Postcheck is only valid with -Confirm'
+            error = '-Postcheck is only valid alone or with -Confirm'
         }) 3
 }
 
@@ -127,6 +142,22 @@ try {
     }
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $profileName)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
+
+    # A terminal record may still need an idempotent entry/metadata repair, but a
+    # non-terminal target must own the current lifecycle before any record or rename
+    # write. Doing this inside the lock and before every branch keeps a newer owner safe.
+    if ($isMutation -and [string]$record.phase -notin $terminalPhases) {
+        $authorityState = Get-AutoUpgradeState -DshHome $resolvedHome
+        $authorityOwner = if ($authorityState.Contains('activeTransaction')) { [string]$authorityState['activeTransaction'] } else { $null }
+        $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -TxnId $TxnId -StateOwner $authorityOwner
+        if (@($lifecycle.problems).Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                    status = 'transaction-authority'; activeTransaction = $lifecycle.activeOwner
+                    error = ($lifecycle.problems -join '; ')
+                }) 3
+        }
+    }
 
     if ($mode -eq 'DryRun') {
         $plan = Get-AutoUpgradePromotePlan -Record $record
@@ -182,6 +213,16 @@ try {
     }
 
     if ($mode -eq 'Commit') {
+        if ([string]$record.phase -ne 'committed') {
+            $health = Test-AutoUpgradePostcheckEvidence -Record $record
+            if (-not $health.ok) {
+                Write-Result ([ordered]@{
+                        ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                        status = 'postcheck-required'
+                        error = "Commit requires passed postcheck evidence: $(@($health.problems) -join '; ')"
+                    }) 2
+            }
+        }
         $completion = Complete-Transaction -Record $record -JournalPath $journalPath
         $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
             -Phase "IDLE（已提交 $TxnId）" `
@@ -202,6 +243,48 @@ try {
             }) 0
     }
 
+    if ($mode -eq 'Postcheck') {
+        if ([string]$record.phase -ne 'promoted') {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                    status = 'postcheck-invalid-phase'
+                    error = "standalone Postcheck requires phase 'promoted'; current phase is '$($record.phase)'"
+                }) 2
+        }
+        $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath
+        $record = $post.Record
+        if (-not $post.Gate.ok) {
+            Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+            $failureEntry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+                -Phase "IDLE（复验失败，已回滚 $TxnId）" `
+                -Summary "独立 Postcheck 失败，已回滚事务 $TxnId。" `
+                -ProductionState '已恢复：现役目录为切换前版本；失败证据保留在 attestations/。' `
+                -RecoveryCommand $recoveryScan `
+                -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now (Get-Date).ToString('o')
+            if (-not $failureEntry.written) { throw "postcheck rollback entry ownership moved to '$($failureEntry.skippedFor)'" }
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
+                    postcheck = ConvertTo-GateEvidence -Gate $post.Gate
+                    attestation = [ordered]@{ status = $post.Reference.status; sha256 = $post.Reference.sha256 }
+                    error = 'postcheck failed; rolled back'
+                }) 2
+        }
+        $postEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已复验 $TxnId，待提交）" `
+            -Summary "事务 $TxnId 已通过独立 Postcheck；现役 profile 仍是候选版本，等待 Commit。" `
+            -ProductionState '已动：现役目录已替换且通过健康复验；原版保留在 quarantine/。' `
+            -RecoveryCommand $recoveryScan `
+            -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+            -Now (Get-Date).ToString('o')
+        if (-not $postEntry.written) { throw "postcheck entry ownership moved to '$($postEntry.skippedFor)'" }
+        Write-Result ([ordered]@{
+                ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId
+                postcheck = ConvertTo-GateEvidence -Gate $post.Gate
+                attestation = [ordered]@{ status = $post.Reference.status; sha256 = $post.Reference.sha256 }
+                next = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $TxnId, '-Commit'))
+            }) 0
+    }
+
     # -Confirm: promote, optionally postcheck, roll back automatically on failure.
     $switchEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "SWITCHING（$TxnId）" `
         -Summary "即将执行两次 rename 提升事务 $TxnId。若本文件之后进程中断，生产目录可能停在 rename 之间。" `
@@ -215,25 +298,37 @@ try {
 
     Invoke-Promote -Record $record -JournalPath $journalPath
 
-    $postcheckResult = $null
+    $postcheckEvidence = $null
     if ($Postcheck) {
-        $postcheckResult = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
-        if (-not $postcheckResult.ok) {
+        $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath
+        $record = $postcheckEvidence.Record
+        if (-not $postcheckEvidence.Gate.ok) {
             Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
-            Set-FailureEntry -Phase "IDLE（复验失败，已回滚 $TxnId）" `
+            $failureEntry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+                -Phase "IDLE（复验失败，已回滚 $TxnId）" `
                 -Summary "切换后复验失败，已回滚事务 $TxnId。" `
-                -ProductionState '已恢复：现役目录为切换前版本。' `
-                -Evidence @($txEvidence)
-            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
+                -ProductionState '已恢复：现役目录为切换前版本；失败证据保留在 attestations/。' `
+                -RecoveryCommand $recoveryScan `
+                -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now (Get-Date).ToString('o')
+            if (-not $failureEntry.written) { throw "postcheck rollback entry ownership moved to '$($failureEntry.skippedFor)'" }
             Write-Result ([ordered]@{
                     ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
-                    postcheck = ConvertTo-GateEvidence -Gate $postcheckResult; error = 'postcheck failed; rolled back'
+                    postcheck = ConvertTo-GateEvidence -Gate $postcheckEvidence.Gate
+                    attestation = [ordered]@{ status = $postcheckEvidence.Reference.status; sha256 = $postcheckEvidence.Reference.sha256 }
+                    error = 'postcheck failed; rolled back'
                 }) 2
         }
     }
 
-    $promotedEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已切换 $TxnId，待复验/提交）" `
-        -Summary "事务 $TxnId 已提升；现役 profile 已是候选版本。确认可用后运行 -Commit 结束事务。" `
+    $entryPhase = if ($null -ne $postcheckEvidence) { "IDLE（已复验 $TxnId，待提交）" } else { "IDLE（已切换 $TxnId，待复验/提交）" }
+    $entrySummary = if ($null -ne $postcheckEvidence) {
+        "事务 $TxnId 已提升并通过 Postcheck；现役 profile 是候选版本，等待 Commit。"
+    } else {
+        "事务 $TxnId 已提升；现役 profile 已是候选版本。先运行 -Postcheck 或 -Postcheck -Confirm，通过后才能 Commit。"
+    }
+    $promotedEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase $entryPhase `
+        -Summary $entrySummary `
         -ProductionState '已动：现役目录已替换，原版在 quarantine/ 下保留。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)) `
         -Evidence ($txEvidence + "`n- 原版：`$DSH_HOME/auto-upgrade/quarantine/$TxnId/original`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
@@ -245,7 +340,8 @@ try {
             changed   = $true
             phase     = $record.phase
             txnId     = $TxnId
-            postcheck = if ($postcheckResult) { [ordered]@{ ok = $postcheckResult.ok; status = $postcheckResult.status } } else { $null }
+            postcheck = if ($null -ne $postcheckEvidence) { ConvertTo-GateEvidence -Gate $postcheckEvidence.Gate } else { $null }
+            attestation = if ($null -ne $postcheckEvidence) { [ordered]@{ status = $postcheckEvidence.Reference.status; sha256 = $postcheckEvidence.Reference.sha256 } } else { $null }
             next      = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $TxnId, '-Commit'))
         }) 0
 } catch {

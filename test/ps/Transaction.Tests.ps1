@@ -7,8 +7,22 @@ $ErrorActionPreference = 'Stop'
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Transaction.psm1'
 if (-not (Test-Path $modulePath)) { Write-Host "FAIL: module not found at $modulePath" -ForegroundColor Red; exit 1 }
 Import-Module (Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Core.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Evidence.psm1') -Force
 Import-Module $modulePath -Force
 $txnModule = Get-Module AutoUpgrade.Transaction
+
+function Add-TestPostcheck {
+    param($Record, [string]$DshHome)
+    $gate = [pscustomobject]@{
+        gate = 'start'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0
+        note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $true
+        durationMs = 1; error = $null; stdoutTail = $null; stderrTail = $null
+        hostExecutable = 'C:\fixture\dsh.cmd'
+    }
+    $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
+        -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'test'
+    return (Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $journal)
+}
 
 function Set-VerifiedFixture {
     param($Record, [switch]$Rehearsal)
@@ -223,6 +237,7 @@ try {
     $txn4 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4' -LivePath $live4 -CandidatePath $cand4 -Now '2026-10-18T23:15:00+08:00'
     $txn4 = Set-VerifiedFixture -Record $txn4
     Invoke-Promote -Record $txn4 -JournalPath $journal
+    $txn4 = Add-TestPostcheck -Record $txn4 -DshHome $tmp
     Set-Content -Path (Join-Path $live4 'settings.yaml') -Value 'runtime: committed' -Encoding utf8
     Complete-Transaction -Record $txn4 -JournalPath $journal
     Assert-Equal 'committed' $txn4.phase 'commit: phase'
@@ -241,6 +256,7 @@ try {
     $txn4b = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4b' -LivePath $live4b -CandidatePath $cand4b -Now '2026-10-18T23:16:00+08:00'
     $txn4b = Set-VerifiedFixture -Record $txn4b
     Invoke-Promote -Record $txn4b -JournalPath $journal
+    $txn4b = Add-TestPostcheck -Record $txn4b -DshHome $tmp
     $savedQuarantine = "$($txn4b.quarantinePath)-saved"
     [System.IO.Directory]::Move($txn4b.quarantinePath, $savedQuarantine)
     $invalidCommitError = $null
@@ -258,6 +274,7 @@ try {
     $txn4c = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4c' -LivePath $live4c -CandidatePath $cand4c -Now '2026-10-18T23:17:00+08:00'
     $txn4c = Set-VerifiedFixture -Record $txn4c
     Invoke-Promote -Record $txn4c -JournalPath $journal
+    $txn4c = Add-TestPostcheck -Record $txn4c -DshHome $tmp
     Set-Content -Path (Join-Path $live4c 'package.json') -Value '{"v":"external4c"}' -Encoding utf8
     $staleCommit = $null
     try { Complete-Transaction -Record $txn4c -JournalPath $journal } catch { $staleCommit = $_.Exception.Message }

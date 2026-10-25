@@ -1,8 +1,9 @@
 # dsh-auto-upgrade 开发计划
 
-> **文档版本** v0.1（待出品人批准后开工）
+> **文档版本** v0.2（事务与证据契约增补）
 > **对应需求** [REQUIREMENTS.html](REQUIREMENTS.html) v0.2（定稿）
 > **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
+> **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -290,6 +291,65 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
   **不**用「复制 → 删除源」伪装原子切换。
 - 回滚只做反向 rename，不依赖网络、不依赖旧版本可获取。
 
+### 3.4.1 transaction manifest：统一事务契约（2026-10-26 批准）
+
+**transaction manifest 是统一的生命周期描述，不是一种能让跨资源操作自动原子化的特殊文件。**
+本设计不新增第二套平行事务库，而是以现有 `tx/<txnId>.json` 为基础，明确字段、读写路径、
+状态迁移与恢复语义。单文件可以原子替换，但目录 rename、事务记录、验证授权、journal、
+活动指针与入口文件没有一个共享的物理原子提交点；系统必须通过恢复协议收敛，不能假装没有中间态。
+
+| 载体 | 权威边界 | 不得承担的职责 |
+|---|---|---|
+| transaction manifest | 记录 `txnId / kind / profile / target / paths / schema / phase / authorizationRef / identity / intent / steps / terminal / revertOf`；是生命周期与恢复意图的统一描述 | 不得脱离磁盘现场单独宣称 rename 已完成 |
+| live / candidate / quarantine / discarded | 提供物理真实现场；与 manifest、身份指纹共同决定恢复动作 | 目录存在本身不证明内容仍属于当前事务 |
+| 机器 attestation | 保存候选授权、Postcheck 健康等可核验证据；由 manifest 以路径 + 哈希引用 | 不用自然语言结论替代真实探针输出，不代替恢复记录 |
+| `journal.jsonl` | append-only 记录意图、动作、失败与恢复过程 | 尾部可能撕裂或滞后，不单独作为物理恢复权威 |
+| `state.activeTransaction` | 当前事务所有权与入口保护的指针/缓存 | 不证明没有其他非终态记录，不证明 live 健康 |
+| `AUTO-UPGRADE-START-HERE.md` | 给人与接管模型提供 txnId、最后已知阶段、恢复命令和证据入口 | 是派生导航，不是最终事实；从它开始，但不得只信它 |
+
+统一不变量：
+
+1. **先写 action × resource × phase 判定表，再改实现。** DryRun、Confirm、Postcheck、Commit、
+   Rollback、Restore、Revert 各自需要的目录形状、schema、身份、授权证据和允许的 runtime drift
+   必须显式列出；统一不变量不等于把所有指纹合并成一个超级哈希。
+2. **M1 在一个外层 `$DSH_HOME` 内只允许一个非终态事务。** 历史 `committed / rolled-back /
+   aborted` 记录数量不限。Verify 在锁内发现既有 active/corrupt 事务时返回 exit 3；所有
+   live-touching 命令必须在任何记录或目录写入前核验当前所有权，不得靠入口写入失败事后发现冲突。
+3. **首尾标记采用 `created → intent/steps → terminal`，而不是两个布尔值。** 每次危险动作前写
+   下一步 intent，动作后追加 step；`terminal=null` 只表示尚无完成证明，不等于必然失败或必然回滚。
+4. **外部触发与人工判断分离。** 崩溃执行器不能自行续跑，必须由用户消息、启动/定时任务或另一
+   脚本重新触发。触发后先跑只读恢复预检；仍在原批准范围内且现场可识别时可由脚本收敛，身份
+   不符、现场歧义或动作超出原计划时返回 `manual`，不要求每次恢复都由模型重新判断。
+5. **schema 必须有版本化读取与迁移语义。** 新增字段不得再以“不是当前版本”为由让所有在途
+   事务一律转人工；每个旧版本在各 phase 能否恢复、补证据、迁移或只能人工，必须有明确表格和测试。
+
+### 3.4.2 Committed 后 revert：独立反向事务（2026-10-26 批准）
+
+Committed 后 revert 指插件升级已经 committed 后，用户又要求从新版退回旧版。它**不是 Git revert，
+也不是重开旧 committed 事务**。设原事务为 T1，回退必须创建新的 T2：
+
+- T2 使用新的 `txnId`，记录 `kind=revert` 与 `revertOf=T1`；T1 保持 committed 历史，不改写其终态。
+- T2 创建前重新证明：当前 live 仍属于 T1 提升后的候选，T1 quarantine 仍属于 T1 的原版，且
+  Home/profile/路径归属、目标插件与同卷条件都符合。现场已被后续事务接管或证据不足时，零 rename
+  fail-closed。
+- T2 把当前 live 登记为自己的 base 与恢复点，把 T1 原版登记为自己的 candidate；实际切换仍只通过
+  T2 的 durable intent 和两次目录 rename 完成。当前新版必须保留为 T2 quarantine，使 revert 自身
+  失败时可恢复，也为后续 redo 留下来源。
+- T2 成功后经过 Postcheck 才能 committed；失败则恢复 T2 切换前的新版。恢复不依赖网络、snapshot
+  replay 或逐文件写回，不采用 `dsh-undo-savepoint` 的逐文件恢复替代目录事务。
+
+```text
+T1: 1.0 → 1.1 → committed（历史保持不变）
+                         │
+                         ▼
+T2: 验证 live=1.1、T1 original=1.0 → 写 T2 intent
+    → live(1.1) → T2 quarantine → T1 original(1.0) → live
+    → Postcheck → T2 committed；失败则反向恢复到 1.1
+```
+
+`dsh-undo-savepoint` 对本设计的主要借鉴是：**恢复前保护当前状态、执行前重新确认目标、保留 redo
+来源并如实报告恢复结果**。它面向任意保存点的逐文件恢复与本项目的目录级 revert 不是同一层。
+
 ### 3.5 门禁实现（G1/G5）
 
 | 门 | 命令 | 判据 | 超时 |
@@ -304,6 +364,65 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 **已实测确认**（2026-10-18，本机 0.2.1-rc.2）：三个 dump 开关都存在；
 `--dump-default-config` 能打印 bundle 层；`__DSH_BOOT__` 确实在已安装的
 `dsh-client-modules/lib/client.js` 里。
+
+### 3.5.1 四场景证据链（2026-10-26 批准）
+
+统一使用 A、A₀、B₀、B 四个场景角色。证据设计追求**范围明确、可复核的有限保证**，不要求数学上
+证明所有行为等价；出品人可接受探针范围之外的剩余风险，但证据缺失、错绑或未执行不得被包装成
+剩余风险。
+
+| 阶段 | 要建立的命题 | 证据含义 |
+|---|---|---|
+| A → A₀ | `A ≈_P A₀` | 在探针集 P 下，未修改影子与生产没有不可解释差异；Home、端口、会话 ID 与静音策略等声明差异不参与误判。这是复制保真门，不要求字节完全相同 |
+| A₀ → B₀ | `diff_P(A₀,B₀)` 仅含预期 Δ 且无回归 | 同一矩阵比较未修改影子与升级候选；结论是“未发现所定义的回归”，不是所有功能绝对正确 |
+| B₀ → B | `B₀ =bytes B(t₀)` + 部署身份相符 | 同卷 rename 提供提升瞬间的物理连续性；路径敏感配置、链接目标与后续宿主写入仍需另行检查 |
+| B 的生产健康 | `H_Q(B)=passed` | 对实际激活后的 live 运行 Postcheck；只证明探针集 Q 覆盖的健康级别，不外推未来、全部功能或 Desktop |
+
+所有场景共用一种机器 attestation 外壳，至少包含：
+
+- `schemaVersion / attestationId / txnId / scene / profile / hostDescriptor`；
+- `artifactIdentity`（按阶段选择 manifest、ownership、candidate-content 或激活后身份）；
+- `probeSuiteId / probeSuiteVersion / planHash / normalizationVersion`；
+- `status / startedAt / finishedAt / rawEvidencePath / rawEvidenceHash / error? / parentAttestations[]`。
+
+机器 attestation 放在 `$DSH_HOME/auto-upgrade/attestations/`，由 transaction manifest 记录路径与
+SHA-256；Markdown 和人类报告是可重建视图，不作为授权权威。`scene` 固定为 `live-base /
+shadow-base / shadow-candidate / live-candidate`，并以 `derivedFrom / promotedFrom` 串起证据链。
+
+### 3.5.2 固定骨架与 Skill 现场判断的分工（2026-10-26 批准）
+
+原则是：**模型决定“问什么问题”，脚本证明“实际问了没有、回答是什么”，固定门禁决定
+“这些证据是否足够进入下一状态”。**
+
+| 层 | 确定性脚本负责 | Skill / 现场模型负责 |
+|---|---|---|
+| 证据与身份 | attestation schema、scene、txn/profile/host/artifact 绑定、哈希、持久化、脱敏、父证据链 | 不得自行补写身份、伪造执行结果或用叙述替代证据 |
+| 通用结构探针 | 能稳定采集的工具、skill、配置、加载状态、插槽与导出能力的目录和集合 diff | 指出目标插件最重要的能力面，决定哪些结构项与本次升级相关 |
+| ProbePlan | 校验计划 schema、安全策略、超时与允许动作；在 A/A₀/B₀/B 执行相应计划并保存原始返回 | 根据当版工具/schema、配置、失败族，选择少量只读语义探针、安全输入与预期观察点，产出带 planHash 的计划 |
+| 规范化与机械 diff | 集合增减、加载状态变化、schema 变化、错误/超时、结果哈希；明确工具消失和探针失败等硬失败 | 对返回结构、默认行为、官方吸收、既有失败等语义差异分类 |
+| 未知与副作用 | 未获真实输出的项目不得记 passed；未知动作 fail-closed | 将写数据、外呼、账号授权、Desktop 原生行为或未知副作用标为 pending / U3 / U4，不得猜测通过 |
+| 最终门禁 | 缺失、错绑、计划未执行、硬回归、健康未通过时禁止前进；显式豁免也要落证据 | 只解释歧义和撰写报告，不能以“风险可接受”绕过固定门 |
+
+执行顺序固定为：`Skill 提议 ProbePlan → 脚本校验并执行 → 脚本生成机械事实与 diff →
+Skill 解释语义 → transaction planner 机械判定`。长期不为每个第三方插件维护 PowerShell 特判；
+新失败族优先沉淀为 Skill references，而不是增加脆弱的插件名分支。
+
+### 3.5.3 Postcheck 是 Commit 的健康硬门（2026-10-26 批准）
+
+Postcheck 是候选已经 promote 为 live 后、Commit 前执行的提升后复验。Commit 只表示在有限证据下
+接受剩余风险并保留新版，不表示所有功能已被完备证明；但**约定的最低健康标准不得跳过**。
+
+- attestation 必须绑定 `txnId`、`scene=live-candidate`、当前 live 身份、hostDescriptor 和探针套件；
+  控制台的一段成功文本不构成充分证据。
+- `passed` 只获得 Commit 资格，不等于必须自动 Commit；`failed` 按策略 Rollback；
+  `notRun / interrupted / unknown / stale / 证据错绑` 均禁止 Commit，可重新复验或选择回滚。
+- **Postcheck 是 Commit 的必要条件，不是充分条件。** 它只补 G6，不替代需求 G5 的 A/B；A/B 尚未
+  恢复前，本机制只用于出品人逐项批准的人工工程彩排，不得开启自动生产升级或宣称 M1 已闭环。
+- 保留 `Confirm -Postcheck` 的便捷路径，同时提供 promoted 状态下独立重跑 Postcheck 的入口，覆盖
+  提升后崩溃、证据缺失或证据过期。Commit 必须重新核验 attestation 哈希与当前 live 身份。
+- rc.7 的 BootGate 只能作为 `boot-web-v1` 级健康证据，不能改名为工具级 A/B、正常生产宿主完整
+  健康或 Desktop/Electron 健康。后续扩大 Q 的探针范围必须显式记录 suiteVersion。
+- Rollback/Revert 同样不得只凭反向 rename 就宣称生产健康；恢复原目录后仍要执行相应复验。
 
 ### 3.6 快照与回滚
 
@@ -348,6 +467,7 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 | doctor `core/fs.ts` | `movePath`（rename + EXDEV 回退）、`copyTree` | `AutoUpgrade.Os.psm1` | **待读该文件后**再定移植范围 | 同上 |
 | `dsh-plugin-check` | 注册表 `GET /api/v1/plugins/{pkg}.json`、五类 findings | `Scan` 的可选增强 | 调同一 API，不复制代码 | MIT |
 | `awesome-dsh-plugin-feed` | `packages.json` 的 `owner/repo → install` 映射 | 「新装」流程的来源校验 | 读取数据，不集成市场 | MIT |
+| `dsh-undo-savepoint` 0.5.0 | pre-restore 后悔档、目标复核、redo、恢复结果分级 | Committed 后独立 revert 的语义参考 | 只取恢复语义；保留目录 rename，不取逐文件恢复/blob/vault/UI | MIT |
 | `dsh-plugin-guide` | 「五个最新」框架、迁移缝的「事实→后果→实践」格式 | `skills/.../references/` | 引用 + 改编 | Apache-2.0，注明 |
 | 官方 `dsh-skill-badge` | 53 行注册器形态、candidate 字段、`resourceBase` | `lib/index.js` | 同构实现（去掉 peer import） | MIT |
 | 自家 `dsh-effort-router` | 脚手架、`engines` 宽区间、`node --test` 布局 | 全仓 | 直接沿用 | 自有 |
@@ -407,7 +527,8 @@ phase 记录在 record.phase；每次迁移先写 journal，再动文件。
 |---|---|---|---|
 | **M0 只读骨架** | `0.1.0-rc.1` | bundle + 注册器 + 两个 skill + scan + 快照 + 报告 + 入口文件 | AC-1、AC-2（只读部分）；`skill` 工具能看到两个技能；Web 实机装一次 |
 | **M1 单插件闭环** | `0.1.1-rc.1` | stage / Gate-1·2 / A/B / promote / rollback / 审计 | AC-2/3/4/8；对一个真实插件完成一次影子升级与回滚演练 |
-| **M2 本体单端** | `0.1.2-rc.1` | 全停插件 → 本体切换 → 渐进启用 → 中断恢复 | AC-5/6/9；在本体上走通一次完整单端升级 |
+| **M1.1 事务/健康/Revert** | `0.1.2-rc.1` | transaction manifest、单活动生命周期、Postcheck 硬门、独立 committed-revert、真实 kill/变异回归 | N1–N5；单 Web 单插件事务闭环；不宣称 A/B 或 M1 全部完成 |
+| **M2 本体单端** | `0.1.3-rc.1` | 全停插件 → 本体切换 → 渐进启用 → 中断恢复 | AC-5/6/9；在本体上走通一次完整单端升级 |
 | **M3 双端编排** | `0.2.0-rc.1`（需批准） | Web 先行 → Desktop 预置 → 重启续测 | 双端实机走通一次 |
 | **M4 自更新** | `0.2.1-rc.1` | N 驱动 N+1、契约握手、自动化任务自举 | AC-7/10 |
 | **M5 新装与配置** | `0.2.2-rc.1` | 明文点名安装、自然语言改配置 | 需求 S6 走通 |
@@ -529,6 +650,38 @@ Desktop 实机安装与出品人验收仍未执行。另补充 §1.7 的 `dsh-un
   `gatesOk=true`、6 pending、1202 ms；Desktop 安装后已 disable。无真实 Desktop 事务，
   出品人验收与 push/tag 仍未执行。
 
+**进度（2026-10-26）**：`0.1.2-rc.1` 完成 N1–N5。事务 schema v5 引入 `kind / revertOf /
+revertSource / attestations[]`，v4 reader 兼容；一个外层 Home 仅一个非终态事务，所有
+live-touching 动作在写盘前核验 owner。Postcheck attestation v1（`live-candidate / boot-web-v1`）
+绑定 txn/profile/live ownership/host/suite，Commit 缺 passed 证据即 exit 2；promoted 可独立重跑
+Postcheck。Committed revert 通过独立 T2 完成，T1 历史不改写。测试为 **755 条 PowerShell 断言
+（13 文件）+ 15 个 Node 测试**，新增真实子进程 kill 窗口和 3 条删守卫变异检查。Web 实机完成
+`clearai-dsh 0.5.6 → 0.5.7 → 0.5.6` 两个 committed 事务，T1 记录哈希前后一致；Desktop 安装
+24/24 文件并保持 disabled。A/B 仍属未完成 M1 范围，本版本不宣称 M1 全部完成。
+
+### 6.1 本轮阶段：事务清单、健康门与 Committed-revert（`0.1.2-rc.1`，已完成待验收）
+
+本阶段只在**单生产 Web、单第三方插件**范围内落地 §3.4.1～§3.5.3，目标是形成
+`transaction manifest → Postcheck attestation → Commit → 独立 Revert` 的可验证闭环。完整
+A/A₀ 保真门与 A₀/B₀ 工具级 A/B 仍属后续 M1 工作，本阶段不得宣称“A/B passed”或“M1 已完成”。
+在 A/B 恢复前，所有真实切换都只是出品人逐项批准的人工工程彩排，不开启自动生产升级。
+**本轮施工已完成并产出 `0.1.2-rc.1`；下表保留为验收对照，不代表 A/B 或 M1 已完成。**
+
+所有实现任务遵循测试先行：先写能因缺陷存在而失败的测试，再施工。版本号已按协作规范 §2
+核定为 `0.1.2-rc.1`（新增 Committed-revert 能力，不是纯 bug fix 的 rc 递增）。
+
+| # | 技术路线 | 验收目标 |
+|---|---|---|
+| **N1 · 统一 transaction manifest 与单活动生命周期** | 以现有 `tx/<txnId>.json` 为唯一生命周期清单，先落 action × resource × phase 判定表，不新增平行事务库。Verify 在锁内拒绝既有 active/corrupt；Confirm/Postcheck/Commit/Rollback/Restore 在任何记录或目录写入前统一校验所有权。新增字段采用版本化读取；v4 缺省 `kind=upgrade`、缺少 Postcheck 视为 `notRun`，不得只因版本号把可识别现场一律转人工。 | 构造两个非终态事务，第二个 Verify 被拒；旧事务 Commit/Rollback 在新 owner 存在时于零写盘、零 rename 前拒绝。v4 promoted 可在补齐健康证据后收尾，歧义/证据不足仍明确 manual；入口、active 与磁盘结果一致。 |
+| **N2 · 落地 attestation v1 与 Postcheck 健康硬门** | 实现通用 attestation 外壳，本阶段只接入 `scene=live-candidate` 的 `boot-web-v1` 生产者，其他场景只保留枚举不伪造证据。Switch 增加 promoted 状态独立 `-Postcheck` 入口，保留 `Confirm -Postcheck`；attestation 落盘后由 manifest 记录路径和 SHA-256，hostDescriptor 至少记录实际执行文件与版本；attestation 与所属事务同生命周期清理，活动/损坏事务禁止清理。Commit 统一核验 txn/profile/live 身份、suite、结果与哈希。 | 未运行、失败、interrupted/unknown、错误 scene、旧 live、错误 txn 或篡改哈希均使 Commit 在零状态变化前拒绝；passed 才允许 Commit。 promoted 中断后可独立重跑；Postcheck 失败按原策略回滚，成功不自动 Commit。 |
+| **N3 · 实现 Committed 后独立 Revert** | 新增独立 Revert DryRun/Confirm 入口，以源 committed txn=T1 创建 `kind=revert`、`revertOf=T1` 的 T2，后续复用统一 manifest、Postcheck、Commit/Rollback。 planner 重新验证 live=T1 candidate、T1 quarantine=T1 base，并冻结 T2 身份；T2 使用自己的 intent/quarantine，当前 live 必须保留为恢复与 redo 来源，不改写 T1 终态；Revert 只经用户专用 apply 闸门触发。 | 在临时 Home 完成 1.0→1.1 committed，再经独立 T2 回到 1.0 并 Postcheck/Commit；T1 仍保持 committed，T2 有独立 txnId 和证据链，apply 仍 `modelInvocable=false`。T2 失败恢复 1.1；live 或原版被后续改动时零 rename 拒绝，全程无网络、无 snapshot replay。 |
+| **N4 · 真实中断、恢复与证据有效性回归** | 在临时 Home 用真实子进程补充 promote intent 后、rollback 第一次 rename 后和 Postcheck 中断的 kill 测试，不只在目录夹具里摆状态。接管必须从 START-HERE 找到 txnId，再跑只读恢复预检；为单活动、Postcheck、Revert 的关键守卫做删守卫必红的变异检查。 | 可识别现场由脚本收敛，未知/错绑现场只读保留并返回 manual；缺少健康证据绝不能 committed。报告、journal 和 CLI 无凭据/真实用户路径，测试数量按实际结果更新，不把夹具通过表述为真实 kill 通过。 |
+| **N5 · 当前产物完整验收与交付** | 依次跑完整 JS/PS 测试、构建/打包、`plugin_check`、Web 备份安装与哈希比对，再经 Web RPC 执行真实会话。经出品人当次批准为人工工程彩排，选择一个可回退插件完成当前产物的升级→Postcheck→Commit→独立 Revert→Postcheck→Commit；宿主停启只按完整命令行或由出品人执行，不能证明归属则停下。最后安装 Desktop 并保持 disabled。 | 留存当前 artifact 的真实 Web 证据：事务 ID、attestation、版本前后、正常宿主实机健康检查记录（不伪装为 attestation）、报告/journal 与耗时；开发 Web 验证≤30分钟。安装文件哈希一致，Desktop disabled，无真实 Desktop 事务声明；本地 commit 后提交出品人验收，push/tag 仍逐次批准。 |
+
+本阶段明确不做：完整 A₀ 保真与工具级 A/B 探针矩阵、插件特定硬编码适配器、正常宿主/Desktop
+外部健康 attestation 的产品化、本体升级、双端编排和自更新。阶段出口是上述五项全部有证据；若真实 Web
+验证受阻，必须报告原始错误和未验范围，不得退回“单元测试很多所以可验收”。
+
 ---
 
 ## 7. M0 任务清单（可直接开工）
@@ -579,6 +732,13 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
   `clearai-dsh`、`@changfenhuang/dsh-genui` 触发 Web 测试）。
 - **协作规范 §8 顺序调整** ✅：本地 commit 前移到 Desktop 安装之后，push / tag
   仍留在最后并需验收批准。
+- **transaction manifest 统一事务契约** ✅（2026-10-26）：以现有事务记录收敛生命周期、身份、
+  授权与恢复语义；M1 一个外层 Home 仅一个非终态事务，START-HERE 是接管导航而非唯一事实。
+- **Committed 后 revert 采用独立反向事务** ✅（2026-10-26）：不改写旧 committed 历史，重新验证
+  现场并保护当前版本，复用目录 rename 与 Postcheck，不走 snapshot replay。
+- **证据固定骨架与 Skill 现场判断分工** ✅（2026-10-26）：四场景共用 attestation；脚本固定身份、
+  执行与门禁，Skill 负责 ProbePlan 和语义判断。接受有限证据之外的剩余风险，但 Postcheck 是 Commit
+  不可跳过的健康硬门。
 
 仍待决定：
 

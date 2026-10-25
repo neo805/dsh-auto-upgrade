@@ -1,0 +1,141 @@
+# Committed-revert as an independent reverse transaction.
+# Run: pwsh -File test/ps/Revert.Tests.ps1
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
+
+$root = Join-Path $PSScriptRoot '..\..'
+$coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
+$artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
+$transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
+$verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
+$switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
+$revertScript = Join-Path $root 'scripts\Invoke-AutoUpgradeRevert.ps1'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+
+Import-Module $coreModule -Force
+Import-Module $artifactModule -Force
+Import-Module $transactionModule -Force
+
+function New-RevertScenario {
+    param([string]$Name)
+    $base = Join-Path $tmp $Name
+    $homeDir = Join-Path $base 'home'
+    $live = Join-Path $homeDir 'profiles\demo'
+    $candidate = Join-Path $base 'candidate'
+    New-Item -ItemType Directory -Force -Path $live, (Join-Path $candidate 'node_modules\demo-plugin') | Out-Null
+    Set-Content -LiteralPath (Join-Path $live 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $live 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $candidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
+    return [pscustomobject]@{ base = $base; home = $homeDir; live = $live; candidate = $candidate }
+}
+
+function Complete-CommittedUpgrade {
+    param($Scenario)
+    $v = Invoke-Script @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $vj = $v.json | ConvertFrom-Json
+    if ($v.code -ne 0) { throw "verify failed: $($v.text)" }
+    $c = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+    if ($c.code -ne 0) { throw "confirm/postcheck failed: $($c.text)" }
+    $m = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Commit')
+    if ($m.code -ne 0) { throw "commit failed: $($m.text)" }
+    $record = Read-TransactionRecord -Path (Join-Path $Scenario.home "auto-upgrade\tx\$($vj.txnId).json")
+    return [pscustomobject]@{ TxnId = $vj.txnId; Record = $record }
+}
+
+function Get-RecordFor {
+    param($Scenario, [string]$TxnId)
+    return Read-TransactionRecord -Path (Join-Path $Scenario.home "auto-upgrade\tx\$TxnId.json")
+}
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-revert-' + [guid]::NewGuid().ToString('n'))
+$savedNoMarker = $env:FAKE_BOOT_NO_MARKER
+try {
+    # ------------------------------------------------------------ dry-run validates without creating T2
+    $main = New-RevertScenario -Name 'main'
+    $upgrade = Complete-CommittedUpgrade -Scenario $main
+    Assert-Equal 'committed' $upgrade.Record.phase 'revert: source upgrade is committed'
+    $sourceRecordPath = $upgrade.Record.recordPath
+    $sourceHash = (Get-FileHash -LiteralPath $sourceRecordPath -Algorithm SHA256).Hash
+    $txDir = Join-Path $main.home 'auto-upgrade\tx'
+    $txCount = @(Get-ChildItem -LiteralPath $txDir -File -Filter '*.json').Count
+    $dry = Invoke-Script @($revertScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId, '-DryRun')
+    Assert-Equal 0 $dry.code 'revert: source dry-run succeeds'
+    $dryj = $dry.json | ConvertFrom-Json
+    Assert-True ([bool]$dryj.canExecute) 'revert: source is executable'
+    Assert-Equal $upgrade.TxnId $dryj.sourceTxnId 'revert: dry-run names the source transaction'
+    Assert-Equal $txCount @(Get-ChildItem -LiteralPath $txDir -File -Filter '*.json').Count 'revert: dry-run creates no T2'
+    Assert-Equal $sourceHash (Get-FileHash -LiteralPath $sourceRecordPath -Algorithm SHA256).Hash 'revert: dry-run leaves T1 unchanged'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.1\.0' 'revert: dry-run leaves live on the new version'
+
+    # ------------------------------------------------------------ confirm creates an independent verified T2
+    $create = Invoke-Script @($revertScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId, '-Confirm')
+    Assert-Equal 0 $create.code 'revert: T2 creation succeeds'
+    $created = $create.json | ConvertFrom-Json
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$created.txnId)) 'revert: T2 id is returned'
+    Assert-Equal 'verified' $created.phase 'revert: T2 is verified for promotion'
+    Assert-True ($created.txnId -ne $upgrade.TxnId) 'revert: T2 has an independent id'
+    Assert-Equal $sourceHash (Get-FileHash -LiteralPath $sourceRecordPath -Algorithm SHA256).Hash 'revert: T1 record remains byte-identical'
+    $t2 = Get-RecordFor -Scenario $main -TxnId $created.txnId
+    Assert-Equal 'revert' $t2.kind 'revert: T2 kind is revert'
+    Assert-Equal $upgrade.TxnId $t2.revertOf 'revert: T2 links to T1'
+    Assert-Equal $upgrade.Record.quarantinePath $t2.candidatePath 'revert: T1 original is the T2 candidate source'
+    Assert-Equal $upgrade.TxnId ([string]$t2.revertSource.sourceTxnId) 'revert: T2 records the source transaction'
+    Assert-Match ([string]$t2.revertSource.sourceContentFingerprint) '^[0-9a-f]{64}$' 'revert: T2 freezes the old content'
+    Assert-Equal $created.txnId (Get-AutoUpgradeState -DshHome $main.home).activeTransaction 'revert: T2 owns the active pointer'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.1\.0' 'revert: T2 creation does not touch live'
+
+    $t2Dry = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-DryRun')
+    Assert-Equal 0 $t2Dry.code 'revert: T2 promotion preview succeeds'
+    $t2Confirm = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm')
+    Assert-Equal 0 $t2Confirm.code 'revert: T2 promotion succeeds'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.0\.0' 'revert: live returns to the old version'
+    Assert-True (-not (Test-Path -LiteralPath $upgrade.Record.quarantinePath)) 'revert: T1 original is consumed by T2'
+    $t2AfterPromote = Get-RecordFor -Scenario $main -TxnId $created.txnId
+    Assert-True (Test-Path -LiteralPath $t2AfterPromote.quarantinePath) 'revert: T2 quarantines the previous new version'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $t2AfterPromote.quarantinePath 'package.json') -Raw) '1\.1\.0' 'revert: T2 quarantine holds the redo source'
+    $t2Post = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $t2Post.code 'revert: reverted live passes Postcheck'
+    $t2Commit = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Commit')
+    Assert-Equal 0 $t2Commit.code 'revert: T2 commits after health evidence'
+    Assert-Equal 'committed' (Get-RecordFor -Scenario $main -TxnId $created.txnId).phase 'revert: T2 is committed'
+    Assert-Equal 'committed' (Get-RecordFor -Scenario $main -TxnId $upgrade.TxnId).phase 'revert: T1 remains committed history'
+
+    # ------------------------------------------------------------ failed T2 health restores the new version
+    $failure = New-RevertScenario -Name 'failure'
+    $fUpgrade = Complete-CommittedUpgrade -Scenario $failure
+    $fCreate = Invoke-Script @($revertScript, '-DshHome', $failure.home, '-TxnId', $fUpgrade.TxnId, '-Confirm')
+    $fCreated = $fCreate.json | ConvertFrom-Json
+    Assert-Equal 0 $fCreate.code 'revert-fail: T2 creation succeeds'
+    $env:FAKE_BOOT_NO_MARKER = '1'
+    $fPromote = Invoke-Script @($switchScript, '-DshHome', $failure.home, '-TxnId', $fCreated.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+    Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue
+    Assert-Equal 2 $fPromote.code 'revert-fail: failed revert Postcheck returns failure'
+    Assert-Equal 'rolled-back' (Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).phase 'revert-fail: T2 rolls back'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $failure.live 'package.json') -Raw) '1\.1\.0' 'revert-fail: live is restored to the new version'
+    Assert-Equal 1 @((Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).attestations).Count 'revert-fail: failed health evidence is retained'
+
+    # ------------------------------------------------------------ stale source is refused without creating T2
+    $stale = New-RevertScenario -Name 'stale'
+    $sUpgrade = Complete-CommittedUpgrade -Scenario $stale
+    $staleOriginal = $sUpgrade.Record.quarantinePath
+    Set-Content -LiteralPath (Join-Path $staleOriginal 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}' -Encoding utf8
+    $beforeCount = @(Get-ChildItem -LiteralPath (Join-Path $stale.home 'auto-upgrade\tx') -File -Filter '*.json').Count
+    $staleRun = Invoke-Script @($revertScript, '-DshHome', $stale.home, '-TxnId', $sUpgrade.TxnId, '-Confirm')
+    Assert-Equal 2 $staleRun.code 'revert-stale: changed source is refused'
+    Assert-Equal $beforeCount @(Get-ChildItem -LiteralPath (Join-Path $stale.home 'auto-upgrade\tx') -File -Filter '*.json').Count 'revert-stale: no T2 is created'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $stale.live 'package.json') -Raw) '1\.1\.0' 'revert-stale: live is untouched'
+    Assert-Equal $null (Get-AutoUpgradeState -DshHome $stale.home).activeTransaction 'revert-stale: no stale owner is installed'
+} finally {
+    if ($null -eq $savedNoMarker) { Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue } else { $env:FAKE_BOOT_NO_MARKER = $savedNoMarker }
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}
+
+if ($script:Failures.Count -gt 0) {
+    Write-Host "FAIL revert: $($script:Failures.Count)/$($script:Assertions) assertions failed" -ForegroundColor Red
+    $script:Failures | ForEach-Object { Write-Host "  ✗ $_" -ForegroundColor Red }
+    exit 1
+}
+Write-Host "PASS revert: $($script:Assertions) assertions" -ForegroundColor Green
+exit 0

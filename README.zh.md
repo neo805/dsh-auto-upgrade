@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.7`（DSH 基线 `0.2.1-rc.2`；本版收束候选内容证明、结构化脱敏、dump fail-closed、扫描/终态真实性、工件保留与默认安装测试；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.1`（DSH 基线 `0.2.1-rc.2`；本版新增 transaction manifest 单活动生命周期、Postcheck attestation / Commit 健康硬门、Committed 后独立 Revert，并补齐真实进程 kill 与变异回归；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -20,10 +20,12 @@
 | 候选构建（隔离 home，自带 `node_modules`）、结构校验、YAML 形状 dump 闸门、隔离启动闸门、整门 deadline、安装超时 | ✅ |
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
-| 切换后复验：`-Postcheck` 真正启动生产宿主，失败自动回滚；运行时 settings 不破坏后续 Commit | ✅ |
+| transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
+| 切换后复验：`-Postcheck` 启动 live 宿主并写出机器 attestation；失败自动回滚，Commit 必须有匹配的 passed 证据 | ✅ |
+| Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | 失效即拒绝：Switch 每次只接受一个动作；DryRun 不写盘；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组报告与 30 份扫描基线；活动/损坏事务时暂停清理 | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组报告与 30 份扫描基线，孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -31,10 +33,11 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.1-rc.7` 由 **586 条 PowerShell 断言 + 15 个 Node 测试**覆盖，包含候选内容篡改
-拒绝、外部报告与复制 Home 拒绝、结构化凭据脱敏、空/畸形 dump 拒绝、探测后进程退出、
-扫描退出码/状态真实性、有界保留、默认 pnpm 安装主路径、postcheck 成功/失败闭环与
-执行器部署；Desktop 尚未执行真实事务。
+`0.1.2-rc.1` 由 **755 条 PowerShell 断言（13 个文件）+ 15 个 Node 测试**覆盖，包含
+单活动生命周期与旧 owner 拒绝、Postcheck attestation/哈希/身份篡改拒绝、v4 兼容、
+独立 Revert 与失败恢复、真实子进程在 promote/rollback/Postcheck 窗口被杀后的恢复、
+三条删守卫变异检查、候选内容篡改拒绝、结构化凭据脱敏、有界保留与执行器部署；
+Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -48,7 +51,7 @@
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.7.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.1.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -57,20 +60,30 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profil
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-# 4) 停宿主 → 预演 → 切换并跑切换后启动探针
+# 4) 停宿主 → 预演 → 切换并写出 Postcheck attestation
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
+# 若切换时没有带 -Postcheck，可在 promoted 状态单独复验：
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
 # 随后按平时方式启动宿主并确认服务正常
 
-# 5) 确认可用后提交；或退回
+# 5) 只有 passed 的健康证据存在时才能提交；或退回
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
+
+# 6) Committed 后想回退：创建独立反向事务，再走 DryRun/Confirm/Postcheck/Commit
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
 
 切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它。`-Postcheck` 会在新的
-现役 profile 上临时启动宿主、探活后杀掉整棵进程树，随后仍需按平时方式启动宿主（本机用
-`$DSH_HOME\DSH-Hidden-Launcher.vbs`）。postcheck 失败会自动回滚；切换过程中任何一步
-失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。
+现役 profile 上临时启动宿主、探活后杀掉整棵进程树，并写出与 txn/live 身份绑定的机器
+attestation；随后仍需按平时方式启动宿主（本机用 `$DSH_HOME\DSH-Hidden-Launcher.vbs`）。
+Postcheck 失败会自动回滚；**没有 passed attestation 时 Commit 会拒绝**。切换过程中任何
+一步失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。
+
+Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed 事务为来源创建
+新的 `kind=revert` 事务，不改写旧历史；当前新版会留在新事务的 quarantine 中作为 redo
+来源。该入口仍只属于人工 apply 技能，模型不能自行调用。
 
 ## 它怎么组成
 
@@ -106,6 +119,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
   之前落恢复意图；回滚同样先落 `rolling-back` 意图和稳定 `discarded` 路径，双向崩溃
   都可重放。
 - DryRun 不能与 `-Rollback/-Commit` 组合；每次只接受一个动作，冲突在加锁和写盘之前拒绝。
+- 一个外层 `$DSH_HOME` 同时只允许一个非终态事务；旧事务不能在新 owner 存在时继续 Commit/Rollback。
+- `Commit` 必须核验与当前 txn / live 身份、suite 和哈希匹配的 passed Postcheck attestation。
 - 候选与现役必须在同一卷上，切换才是原子的。
 - 注册器把执行器部署在包外，自更新时不会把「正在升级自己的那个东西」删掉。
 - **永不提供 UI**：所有配置都在会话里对模型说。
@@ -113,6 +128,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ## 已知边界
 
 - `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
+- Postcheck 当前是 `boot-web-v1` 级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康。
+- Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
   **M1 未完成范围**，不是 M2；当前已决定暂缓开工。
 - 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。

@@ -4,6 +4,91 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.1] - 2026-10-26
+
+Small feature release: the transaction manifest has one explicit lifecycle owner, Postcheck
+writes machine evidence that Commit must validate, and a committed upgrade can be reverted
+through a new independent transaction without rewriting history. The single-plugin Web
+route remains the only supported production surface; tool-level A/B is still outstanding.
+
+### Added
+
+- **Single-active transaction lifecycle.** Verify refuses to start while any non-terminal or
+  corrupt transaction exists; Confirm/Postcheck/Commit/Rollback/Restore validate the current
+  owner before any record or directory write. Historical terminal records remain unlimited.
+- **Postcheck attestation v1.** A post-promotion probe writes immutable machine evidence under
+  `auto-upgrade/attestations/<txn>/` plus raw evidence, bound to txnId/profile/scene/live
+  ownership/suite/host executable/version; the transaction stores path and SHA-256.
+- **Commit health hard gate.** `passed` evidence is required; missing, failed, interrupted,
+  stale, wrong-scene, wrong-txn or hash-tampered evidence exits 2 without changing phase.
+  `-Postcheck` can now run standalone on a promoted transaction, so an interrupted probe can
+  be retried; successful evidence grants Commit eligibility but does not auto-commit.
+- **Committed revert as an independent transaction.** `Invoke-AutoUpgradeRevert.ps1`
+  validates the committed source and creates a new `kind=revert` / `revertOf` transaction.
+  T1 remains immutable; T2's candidate is T1's original, current live becomes T2's recovery
+  and redo source, and T2 reuses the normal DryRun/Confirm/Postcheck/Commit path.
+- **Real fault injection and guard mutation tests.** Real child processes are killed after a
+  promote intent, after the first/second promote rename, after the first rollback rename and
+  during Postcheck; recovery runs in a second process from START-HERE. Three critical guards
+  are deleted in temporary copies and their focused suites must turn red.
+- **Orphan attestation retention.** Evidence whose transaction record no longer exists is
+  removed only under the existing no-active/no-corrupt window; deletions are journalled.
+
+### Changed
+
+- Transaction schema is **v5** with `kind`, `revertOf`, `revertSource` and `attestations[]`.
+  The reader accepts v4: missing `kind` means upgrade and no attestations means Postcheck
+  `notRun`; v4 promoted records may attach new health evidence rather than being forced to
+  manual recovery solely because of their version.
+- Gate evidence and Postcheck attestations record the actual host executable plus resolved
+  host version; human reports remain redacted views.
+- Switch's action grammar accepts `-Postcheck` alone or with `-Confirm`; all other action
+  combinations remain rejected before lock/write.
+- README and apply runbook now require Postcheck before Commit and describe independent
+  committed-revert.
+
+### Fixed
+
+- A newer active owner can no longer be overwritten by a second Verify, and an older
+  non-terminal transaction can no longer commit/rollback after ownership moved.
+- Scan reports `multiple-active-transactions` in ATTENTION mode instead of silently choosing
+  one owner and clearing the entry.
+- Terminal entry/active repairs remain idempotent while non-terminal mutations now fail closed
+  before touching live or the transaction record.
+
+### Tests
+
+- **755 PowerShell assertions across 13 files + 15 Node tests.**
+- New suites: Lifecycle (29), Evidence (41), Revert (38), Kill (47), Mutation (6).
+- Existing Workflow/Transaction tests were updated to carry real Postcheck evidence before
+  Commit, and failed transactions are cleaned before the next Verify under the one-active rule.
+
+### Verified
+
+- Release artifact `dsh-auto-upgrade-0.1.2-rc.1.tgz`: 24 files. The final SHA-256 is recorded
+  in the machine delivery evidence outside the tarball (the changelog cannot hash itself).
+- Web profile: bundle installed with 24/24 packaged files byte-identical, 10/10 deployed
+  executor files identical, and executor stamp
+  `0.1.2-rc.1 b7f546a8c5131b662ec65661225069625f2a055218d709f54f82dfddc97aff3f`.
+  RPC sessions `session-a1a796ba-…`, `session-04f60f7f-…` and `session-6b05d705-…`
+  confirmed both skills (`apply` still not model-invocable); three read-only scans returned
+  `ok=true`, `gatesOk=true`, 6 pending and no real home path.
+- Real Web engineering rehearsal on `clearai-dsh 0.5.6 → 0.5.7`:
+  T1 `web-20261026031834-c16f4b` verified, promoted, Postcheck passed (HTTP 401 alive,
+  39621 ms), normal Web host served HTTP 200 with `__DSH_BOOT__`, scan reported installed
+  0.5.7, then Commit. T1 record SHA-256
+  `F7A0E98F9DC21DFEB5349BF0C4EC192FFBE527A919523EF971729219C7998213`.
+- Committed revert: T2 `web-20261026032243-964a5f` (`kind=revert`, `revertOf=T1`) was
+  created without rewriting T1; Postcheck passed (HTTP 401 alive, 38743 ms), normal Web host
+  served HTTP 200 with `__DSH_BOOT__`, RPC scan reported installed 0.5.6, then Commit.
+  T1 remained byte-identical after T2 commit; T2 attestation SHA-256
+  `9c0780923745d09b4aeeea8a97363d64698aa3256eeafa27f707b71a8f5113e4`.
+- Desktop profile: rc.1 installed with 24/24 files matching; `include:auto-upgrade-skill`
+  remained `disabled: true`. No real Desktop transaction was executed.
+- `plugin_check` reported only the pre-existing unrelated `dsh-excel-chat` compatibility
+  findings in both profiles.
+- No `git push`, tag or producer acceptance is part of this release yet.
+
 ## [0.1.1-rc.7] - 2026-10-25
 
 Quality-only release: the candidate that is promoted now carries a proof over its actual

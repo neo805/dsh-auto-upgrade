@@ -275,14 +275,23 @@ try {
             })
     }
     $active = @($inventory.records | Where-Object { [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') })
+    $multipleActive = $active.Count -gt 1
+    if ($multipleActive) {
+        $pending.Add([ordered]@{
+                item       = 'transaction/ambiguous-active'
+                why        = "multiple non-terminal transactions exist: $((@($active | ForEach-Object { [string]$_.txnId })) -join ', ')"
+                reasonKind = 'multiple-active-transactions'
+                options    = @('保留现有入口并人工核对 tx/journal', '用 Restore -DryRun 逐个确认现场，不删除目录')
+            })
+    }
 
     $durationMs = [int]((Get-Date) - $started).TotalMilliseconds
     $result = [ordered]@{
         ok                 = ($scanned -gt 0)
         status             = if ($scanned -gt 0) { 'completed' } else { 'no-profiles' }
         gatesOk            = $gatesOk
-        phase              = 'SCANNED'
-        attention          = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } else { $null }
+        phase              = if ($corruptPaths.Count -gt 0 -or $multipleActive) { 'ATTENTION' } else { 'SCANNED' }
+        attention          = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } elseif ($multipleActive) { 'multiple-active-transactions' } else { $null }
         corruptTransactions = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
         generatedAt        = $now
         mode               = 'scan'
@@ -329,10 +338,17 @@ try {
         $activeRecord = $active | Sort-Object createdAt -Descending | Select-Object -First 1
     }
 
-    if ($corruptPaths.Count -gt 0) {
+    $attentionKind = if ($corruptPaths.Count -gt 0) {
+        'corrupt-transaction-record'
+    } elseif ($multipleActive) {
+        'multiple-active-transactions'
+    } else {
+        $null
+    }
+    if ($null -ne $attentionKind) {
         $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
                 phase        = 'ATTENTION'
-                attention    = 'corrupt-transaction-record'
+                attention    = $attentionKind
                 lastScan     = $now
                 lastReport   = $reportRef
                 lastScanOk   = $result.ok
@@ -341,8 +357,14 @@ try {
             })
         $currentEntry = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
         if (-not (Test-Path -LiteralPath $currentEntry -PathType Leaf)) {
-            $entryText = Format-AutoUpgradeEntryText -Phase 'ATTENTION（事务记录损坏）' `
-                -Summary '存在无法解析的事务记录；扫描没有猜测活跃事务，也没有覆盖现有恢复入口。' `
+            $attentionTitle = if ($multipleActive) { 'ATTENTION（多个非终态事务）' } else { 'ATTENTION（事务记录损坏）' }
+            $attentionSummary = if ($multipleActive) {
+                '存在多个未终态事务；扫描没有猜测唯一 owner，也没有覆盖现有恢复入口。'
+            } else {
+                '存在无法解析的事务记录；扫描没有猜测活跃事务，也没有覆盖现有恢复入口。'
+            }
+            $entryText = Format-AutoUpgradeEntryText -Phase $attentionTitle `
+                -Summary $attentionSummary `
                 -ProductionState '需要人工检查 auto-upgrade/tx；不要删除 tx、shadow 或 quarantine。' `
                 -RecoveryCommand '手动检查 $env:DSH_HOME/auto-upgrade/tx 与 journal 末 50 行' `
                 -Evidence '- 报告：$DSH_HOME/auto-upgrade/reports/ · 日志：$DSH_HOME/auto-upgrade/journal.jsonl' `
@@ -391,14 +413,14 @@ try {
             -Now $now
     }
 
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok ([bool]$result.ok) -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count; retentionDeleted = $retention.deleted })
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok ([bool]$result.ok) -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($null -eq $attentionKind -and $activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count; multipleActiveRecords = $multipleActive; retentionDeleted = $retention.deleted })
 
     $summary = [ordered]@{
         ok                   = $result.ok
         status               = $result.status
         gatesOk              = $gatesOk
-        phase                = if ($corruptPaths.Count -gt 0) { 'ATTENTION' } else { 'SCANNED' }
-        attention            = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } else { $null }
+        phase                = [string]$result.phase
+        attention            = $attentionKind
         corruptTransactions  = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
         generatedAt          = $now
         dsh                  = $dsh.version

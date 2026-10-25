@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.7` (DSH baseline `0.2.1-rc.2`; quality release for candidate-content proof, structured redaction, fail-closed dump parsing, truthful scan/terminal state, retention and real-install test coverage; installation and real-machine verification recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.1` (DSH baseline `0.2.1-rc.2`; adds the single-active transaction manifest, Postcheck attestation with a Commit health gate, committed-revert as an independent transaction, and real process-kill / guard-mutation regressions; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -21,10 +21,12 @@ with a rollback that needs no network and no reinstall.
 | Candidate build in an isolated home (own `node_modules`), shape check, YAML-shape dump gate, isolated boot gate, whole-gate deadline, bounded install | ✅ |
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
-| Post-switch check: `-Postcheck` really boots the live host and rolls back on failure; runtime settings do not break later Commit | ✅ |
+| Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
+| Post-switch check: `-Postcheck` boots the live host and writes a machine attestation; failed checks roll back and Commit requires matching passed evidence | ✅ |
+| Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| Bounded evidence retention: 5 snapshots per profile, 30 report pairs and 30 scan baselines; active/corrupt transactions suspend cleanup | ✅ |
+| Bounded evidence retention: 5 snapshots per profile, 30 report pairs and 30 scan baselines; orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -32,12 +34,12 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.1-rc.7` is covered by 586 PowerShell assertions and 15 Node tests, including
-candidate-content tamper rejection, foreign-report and copied-home refusal, structured
-secret redaction, empty/malformed dump refusal, post-probe process exit, scan exit/state
-truthfulness, bounded retention, the real default pnpm install path, the postcheck
-success/failure loop and executor deployment. The Desktop side is not covered by a real
-transaction yet.
+`0.1.2-rc.1` is covered by **755 PowerShell assertions across 13 files plus 15 Node tests**,
+including single-active lifecycle and stale-owner refusal, Postcheck attestation/hash/identity
+tamper rejection, v4 compatibility, independent revert and failure recovery, real child-process
+kills in promote/rollback/Postcheck windows, three guard-mutation checks, candidate-content
+tamper rejection, structured secret redaction, bounded retention and executor deployment.
+The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -51,7 +53,7 @@ transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.7.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.1.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -60,21 +62,33 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profil
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-# 4) stop the host, preview, switch and run the post-switch boot probe
+# 4) stop the host, preview, switch and write the Postcheck attestation
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
+# if Confirm omitted -Postcheck, run the standalone probe on the promoted record:
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
 # then start the host normally and confirm it serves
 
-# 5) keep it, or go back
+# 5) Commit requires a passed attestation; or go back
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
+
+# 6) after Commit, create an independent reverse transaction and run it through the same gates
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
 
 The switch does **not** stop the host for you: a running DSH keeps its files open, so
 stop it first. `-Postcheck` starts a short-lived host on the new live profile, probes it,
-then kills that process tree; start the normal host afterwards (on this machine:
-`$DSH_HOME\DSH-Hidden-Launcher.vbs`). A postcheck failure rolls back automatically. A
-failure inside the switch compensates back to the previous state; nothing is ever deleted.
+then kills that process tree and writes a machine attestation bound to the transaction and
+live identity; start the normal host afterwards (on this machine:
+`$DSH_HOME\DSH-Hidden-Launcher.vbs`). A postcheck failure rolls back automatically, and
+Commit is refused unless matching passed evidence exists. A failure inside the switch
+compensates back to the previous state; nothing is ever deleted.
+
+Committed revert uses `Invoke-AutoUpgradeRevert.ps1`: it creates a new `kind=revert`
+transaction from the old committed record without rewriting that history, keeps the current
+version in the new transaction's quarantine as the redo source, and then reuses DryRun,
+Confirm, Postcheck and Commit. It remains a user-only apply action.
 
 ## How it is put together
 
@@ -113,6 +127,10 @@ thing the version gate rejects on upgrade day.
   its own intent and stable `discarded` path, so a crash in either direction is replayable.
 - DryRun cannot be combined with `-Rollback` or `-Commit`; exactly one action is accepted,
   and malformed combinations are rejected before the lock or any write.
+- One outer `$DSH_HOME` permits one non-terminal transaction; an older record cannot Commit
+  or Rollback after a newer owner exists.
+- Commit validates a passed Postcheck attestation against the current txn, live identity,
+  suite and file hash.
 - Candidate and live must be on the same volume, so the swap stays atomic.
 - The registrar deploys the executors outside the package, so a self-upgrade of the
   bundle cannot delete the thing doing the upgrading.
@@ -122,6 +140,10 @@ thing the version gate rejects on upgrade day.
 
 - `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
   automated yet (M2/M3).
+- Postcheck is `boot-web-v1` health evidence, not tool-level A/B, normal-host full functionality
+  or Desktop health.
+- Committed revert needs the old transaction's quarantine and an unchanged live identity;
+  it does not replay snapshots.
 - Functional regression detection is composition-level today (gates + evidence); a
   tool-level A/B probe matrix is not implemented. This is outstanding **M1** scope, not M2;
   implementation is intentionally paused.

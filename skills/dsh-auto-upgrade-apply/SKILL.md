@@ -1,6 +1,6 @@
 ---
 name: dsh-auto-upgrade-apply
-description: User-invoked only. Promote, post-check or roll back a staged DSH upgrade transaction.
+description: User-invoked only. Promote, post-check, commit, roll back or independently revert a staged DSH upgrade transaction.
 ---
 
 # DSH 自动升级 · 执行闸门（仅人工触发）
@@ -17,7 +17,10 @@ description: User-invoked only. Promote, post-check or roll back a staged DSH up
 2. `-NoBoot` 产生的 `rehearsed` 不是候选：它只能用于排练，Switch 会拒绝提升。
 3. 快照只是审计证据，不是切换硬门：确认 `snapshots/<profile>.<ts>-<hash>/manifest.json`
    可校验；真正的回滚权威是提升后的 `quarantine/<txnId>/original`，本版不做快照自动 replay。
-4. 没有并发事务：`locks/upgrade.lock` 可获取。锁忙时脚本返回 exit 3，不重试、不绕过。
+4. 没有并发事务：`locks/upgrade.lock` 可获取，且当前 Home 没有第二个非终态事务。
+   锁忙或 owner 不符时脚本返回 exit 3，不重试、不绕过。
+5. Commit 前必须有与当前 txn、live 身份、suite 和文件哈希匹配的 passed Postcheck
+   attestation；只有 CLI 的一段成功文本不算证据。
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
 
@@ -27,13 +30,27 @@ description: User-invoked only. Promote, post-check or roll back a staged DSH up
 # 1) 预演：只打印将要发生的 rename，不动文件
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 
-# 2) 真实切换并跑现役启动探针（只允许 rename；切换期间不得出现安装命令）
+# 2) 真实切换并写出 Postcheck attestation（只允许 rename；切换期间不得出现安装命令）
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 
-# 3) 探针通过后提交；若要退回则运行 Restore
+# 2b) 若第 2 步未带 -Postcheck，可在 promoted 状态独立复验；失败会回滚
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
+
+# 3) 只有 passed attestation 才允许提交；若要退回则运行 Restore
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
+
+# 4) Committed 后回退：创建独立 T2，再复用 Switch 的 DryRun/Confirm/Postcheck/Commit
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -Confirm
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <T2> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <T2> -Confirm -Postcheck
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <T2> -Commit
 ```
+
+`Invoke-AutoUpgradeRevert.ps1 -Confirm` **只创建并验证 T2，不提升生产**。T1 保持
+committed 历史不改写；旧版目录作为 T2 candidate 源，当前新版会在 T2 提升后进入其
+quarantine。T2 也必须过 Postcheck 才能 Commit。
 
 ## 切换的铁律
 
@@ -44,12 +61,18 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 - 任一 rename 之间断电/被杀，恢复脚本必须从磁盘现场判断停在哪一步并收敛；不得仅凭
   记录的 phase 宣称生产已恢复。
 - Commit 前必须确认 live 与 quarantine 都是目录、候选已被消费；错误现场拒绝提交。
+- Commit 前还必须通过 `Test-AutoUpgradePostcheckEvidence` 的同一组校验；缺证据、失败、
+  scene/suite/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。
 - 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载。
+- Committed 后不得重开旧事务。Revert 必须新建 T2（`revertOf=T1`），重新证明 live 与 T1
+  quarantine 身份；T1 记录不改写，现场被后续事务接管时零 rename 拒绝。
 - `.prev` / `quarantine` 保留到下一次升级成功。
 
 ## 报告
 
 同 `dsh-auto-upgrade` 的三段式，但第 2 段要写**真实可复核的闸门证据**（不是声明 diff）：
-dump/boot 的结论、耗时与错误，候选形状检查。当前尚未实现工具级 A/B 探针矩阵，不得
-把 dump+boot 表述成“已通过工具级 A/B”。失败时写失败门、原始错误、实际反向 rename
-后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成已自动还原。
+dump/boot 的结论、耗时与错误，候选形状检查；Postcheck 要给出 attestation 路径、状态、
+suite 与 SHA-256。当前尚未实现工具级 A/B 探针矩阵，不得把 dump+boot 或 Postcheck 表述成
+“已通过工具级 A/B”。失败时写失败门、原始错误、实际反向 rename 后的 live 状态、原版所在
+quarantine 与校验哈希；不要把快照说成已自动还原，也不要把 committed revert 说成 snapshot
+replay。

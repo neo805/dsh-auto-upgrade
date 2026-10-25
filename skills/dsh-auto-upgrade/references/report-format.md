@@ -63,13 +63,31 @@ JSON 侧同一份数据，字段：
 - 报告 hash 与事务记录一致，且报告自身的 `txnId`、`profile`、`schemaVersion` 与事务一致；
 - 报告自身 `gatePassed=true`、`finalized=true`、`evidenceComplete=true`、
   `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致；
-- 事务 schema v4 的 `candidate-content-v1` 在 DryRun/Confirm 时重算仍一致。报告
+- 事务 schema v5 的 `candidate-content-v1` 在 DryRun/Confirm 时重算仍一致。报告
   `candidate` 字段记录内容 hash、文件数与总字节数；它只约束提升前的候选，激活后的运行期
-  `settings.yaml` 由 ownership-v1 容纳。
+  `settings.yaml` 由 ownership-v1 容纳。v4 记录仍可读取和恢复：缺省 `kind=upgrade`、
+  `attestations=[]`；v4 promoted 可在补 passed Postcheck 后 Commit，但不能绕过健康门。
+- Revert 报告使用同一报告 schema，`mode=revert`、`sourceTxnId` 必须与事务的
+  `kind=revert` / `revertOf` 一致；它证明源现场已验证，不代表已通过工具级 A/B。
 
 任一条件不满足都拒绝提升。失败报告固定 `verificationLevel=failed`，不得保留
-`verified` / `rehearsed`。切换后若运行 `-Postcheck`，其成功或失败证据由 Switch
-CLI 返回，并受同一个事务锁保护。
+`verified` / `rehearsed`。
+
+## Postcheck attestation（`$DSH_HOME/auto-upgrade/attestations/<txn>/…`）
+
+Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestation，并由事务
+`attestations[]` 以 `path + sha256` 引用。至少校验：
+
+- `schemaVersion=1`、`type=postcheck`、`scene=live-candidate`、`probeSuite.id=boot-web-v1`；
+- `txnId` / `profile` 与当前事务一致；
+- `result.status=passed` 且 `gateOk=true`；
+- `artifactIdentity.liveOwnership` 与当前 live 重算值一致；
+- `hostDescriptor.executable` 与 `version` 非空；
+- `rawEvidencePath` 位于本 Home 的 attestations 下，且 `rawEvidenceHash` 匹配；
+- 事务引用的 attestation hash 与文件一致。任一不匹配、缺失或未知都禁止 Commit。
+
+`Confirm -Postcheck` 与 promoted 状态独立 `-Postcheck` 都会写同一类证据；失败结果仍落盘，
+随后按策略回滚。Commit 成功后事务才进入 `committed`，成功 Postcheck 本身不自动 Commit。
 
 ## 根目录入口文件（`$DSH_HOME/AUTO-UPGRADE-START-HERE.md`）
 

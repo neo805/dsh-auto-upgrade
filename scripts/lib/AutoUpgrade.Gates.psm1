@@ -39,6 +39,7 @@ function New-GateReport {
         error      = $null
         stdoutTail = $null
         stderrTail = $null
+        hostExecutable = $null
     }
 }
 
@@ -102,6 +103,7 @@ function ConvertTo-GateEvidence {
         marker     = [bool]$Gate.marker
         durationMs = [int]$Gate.durationMs
         error      = $Gate.error
+        hostExecutable = $Gate.hostExecutable
     }
 }
 
@@ -485,6 +487,7 @@ function Invoke-DumpGate {
     $report = New-GateReport -Gate 'dump-default'
     try {
         $exe = Resolve-DshCommand -DshCommand $DshCommand
+        $report.hostExecutable = $exe
     } catch {
         $report.error = $_.Exception.Message
         $report.note = $report.error
@@ -549,6 +552,7 @@ function Invoke-BootGate {
     try {
         try {
             $exe = Resolve-DshCommand -DshCommand $DshCommand
+            $report.hostExecutable = $exe
         } catch {
             $report.error = $_.Exception.Message
             return $report

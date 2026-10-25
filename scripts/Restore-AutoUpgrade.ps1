@@ -94,6 +94,19 @@ try {
             }) 2
     }
 
+    if ($plan.action -notin @('noop', 'committed')) {
+        $authorityState = Get-AutoUpgradeState -DshHome $resolvedHome
+        $authorityOwner = if ($authorityState.Contains('activeTransaction')) { [string]$authorityState['activeTransaction'] } else { $null }
+        $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -TxnId $TxnId -StateOwner $authorityOwner
+        if (@($lifecycle.problems).Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                    status = 'transaction-authority'; activeTransaction = $lifecycle.activeOwner
+                    error = ($lifecycle.problems -join '; ')
+                }) 3
+        }
+    }
+
     if ($plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')) {
         $mutationStarted = $true
     }

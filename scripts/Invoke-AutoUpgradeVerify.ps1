@@ -222,6 +222,17 @@ try {
     if ($null -eq $lock) {
         Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'locked'; hint = 'another transaction holds locks/upgrade.lock' }) 3
     }
+    $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
+    $knownOwner = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
+    $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -StateOwner $knownOwner
+    if (@($lifecycle.problems).Count -gt 0) {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'VERIFY'; status = 'transaction-active'
+                activeTransaction = $lifecycle.activeOwner
+                activeTransactions = @($lifecycle.activeTxnIds)
+                error = ($lifecycle.problems -join '; ')
+            }) 3
+    }
     Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.start' -Ok $true
 
     # Snapshot before anything else, so a bad candidate always has a rollback point.

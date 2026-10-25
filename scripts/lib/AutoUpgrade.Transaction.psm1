@@ -21,10 +21,11 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Evidence.psm1')
 
 $script:PromotablePhases = @('verified')
 $script:TerminalPhases = @('committed', 'rolled-back', 'aborted')
-$script:CurrentSchemaVersion = 4
+$script:CurrentSchemaVersion = 5
 $script:CurrentReportSchemaVersion = 3
 
 function Add-Step {
@@ -125,9 +126,22 @@ function Get-AutoUpgradeTransactionContextProblems {
     }
     $homeFull = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
     $dataFull = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\', '/')
+    $kind = [string](Get-RecordField -Record $Record -Name 'kind')
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
+    if ($kind -notin @('upgrade', 'revert')) {
+        return @("invalid transaction kind '$kind'")
+    }
+    $candidateExpected = Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
+    if ($kind -eq 'revert') {
+        $revertOf = [string](Get-RecordField -Record $Record -Name 'revertOf')
+        if ([string]::IsNullOrWhiteSpace($revertOf) -or $revertOf -match '[\\/]' -or $revertOf -in @('.', '..')) {
+            return @('revert transaction has an invalid source transaction id')
+        }
+        $candidateExpected = Join-Path $dataFull "quarantine\$revertOf\original"
+    }
     $expected = [ordered]@{
         livePath       = Join-Path $homeFull (Join-Path 'profiles' $profile)
-        candidatePath  = Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
+        candidatePath  = $candidateExpected
         quarantinePath = Join-Path $dataFull "quarantine\$txnId\original"
         discardedPath  = Join-Path $dataFull "quarantine\$txnId\discarded"
         recordPath     = Join-Path $dataFull "tx\$txnId.json"
@@ -332,7 +346,9 @@ function New-AutoUpgradeTransaction {
         [Parameter(Mandatory = $true)][string]$LivePath,
         [Parameter(Mandatory = $true)][string]$CandidatePath,
         [Parameter(Mandatory = $true)][string]$Now,
-        [string]$TxnId
+        [string]$TxnId,
+        [ValidateSet('upgrade', 'revert')][string]$Kind = 'upgrade',
+        [string]$RevertOf
     )
 
     $null = Assert-AutoUpgradeProfileName -Profile $Profile
@@ -347,8 +363,10 @@ function New-AutoUpgradeTransaction {
 
     $record = [ordered]@{
         schemaVersion              = $script:CurrentSchemaVersion
-        fingerprintVersion         = 'manifest-v1+ownership-v1'
+        fingerprintVersion         = 'manifest-v1+ownership-v1+candidate-content-v1'
         txnId                      = $TxnId
+        kind                       = $Kind
+        revertOf                   = if ([string]::IsNullOrWhiteSpace($RevertOf)) { $null } else { $RevertOf }
         profile                    = $Profile
         phase                      = 'created'
         createdAt                  = $Now
@@ -370,9 +388,93 @@ function New-AutoUpgradeTransaction {
         reportPath                 = $null
         reportHash                 = $null
         target                     = $null
+        attestations               = @()
+        revertSource               = $null
         steps                      = @()
     }
     Add-Step -Record $record -Name 'create'
+    Save-Record -Record $record
+    return $record
+}
+
+function Get-AutoUpgradeRevertSourceProblems {
+    <#
+    .SYNOPSIS  Prove that a committed source still owns current live and its quarantine holds the old version.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$SourceRecord,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [AllowNull()][string]$StateOwner
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ([string]$SourceRecord.phase -cne 'committed') {
+        $problems.Add("source transaction '$($SourceRecord.txnId)' is not committed")
+    }
+    foreach ($problem in @(Get-AutoUpgradeTransactionContextProblems -Record $SourceRecord -DshHome $DshHome -DataDir $DataDir)) {
+        $problems.Add("source context: $problem")
+    }
+    $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $DataDir -StateOwner $StateOwner
+    if (@($lifecycle.problems).Count -gt 0) {
+        foreach ($problem in @($lifecycle.problems)) { $problems.Add("source lifecycle: $problem") }
+    }
+    if (-not (Test-Path -LiteralPath ([string]$SourceRecord.livePath) -PathType Container)) {
+        $problems.Add('source live profile is missing')
+    }
+    if (-not (Test-Path -LiteralPath ([string]$SourceRecord.quarantinePath) -PathType Container)) {
+        $problems.Add('source original quarantine is missing or already consumed')
+    }
+    if ($problems.Count -eq 0) {
+        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $SourceRecord
+        if (-not $ownership.ownershipFingerprintsPresent) {
+            $problems.Add('source transaction has no complete ownership fingerprints')
+        } else {
+            if (-not $ownership.liveMatchesCandidateOwnership) {
+                $problems.Add('current live no longer matches the source candidate ownership')
+            }
+            if (-not $ownership.quarantineMatchesBaseOwnership) {
+                $problems.Add('source quarantine no longer matches the source base ownership')
+            }
+        }
+    }
+    return $problems.ToArray()
+}
+
+function New-AutoUpgradeRevertTransaction {
+    <#
+    .SYNOPSIS  Create T2 from a committed source without mutating the source record.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)]$SourceRecord,
+        [Parameter(Mandatory = $true)][string]$Now,
+        [AllowNull()][string]$StateOwner
+    )
+    $problems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $SourceRecord -DshHome $DshHome -DataDir $DataDir -StateOwner $StateOwner)
+    if ($problems.Count -gt 0) {
+        throw "revert source is not valid: $($problems -join '; ')"
+    }
+    $record = New-AutoUpgradeTransaction -DataDir $DataDir -Profile ([string]$SourceRecord.profile) `
+        -LivePath ([string]$SourceRecord.livePath) -CandidatePath ([string]$SourceRecord.quarantinePath) `
+        -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId)
+    $record = Set-AutoUpgradeCandidateFingerprint -Record $record
+    $record.revertSource = [ordered]@{
+        sourceTxnId                       = [string]$SourceRecord.txnId
+        sourceRecordPath                  = [string]$SourceRecord.recordPath
+        sourceBaseManifestFingerprint     = [string]$SourceRecord.baseManifestFingerprint
+        sourceBaseOwnershipFingerprint    = [string]$SourceRecord.baseOwnershipFingerprint
+        sourceCandidateManifestFingerprint = [string]$SourceRecord.candidateManifestFingerprint
+        sourceCandidateOwnershipFingerprint = [string]$SourceRecord.candidateOwnershipFingerprint
+        sourceContentFingerprint          = [string]$record.candidateContentFingerprint
+        sourceFileCount                   = [int]$record.candidateContentFileCount
+        sourceBytes                       = [long]$record.candidateContentBytes
+        sourceQuarantinePath              = [string]$SourceRecord.quarantinePath
+        sourceLivePath                     = [string]$SourceRecord.livePath
+        validatedAt                        = $Now
+    }
+    $record.target = $SourceRecord.target
+    Add-Step -Record $record -Name 'revert-source'
     Save-Record -Record $record
     return $record
 }
@@ -454,7 +556,8 @@ function Complete-AutoUpgradeVerification {
     if ($reportProblems.Count -gt 0) {
         throw "verification: evidence report is not valid for this transaction: $($reportProblems -join '; ')"
     }
-    if ($ReadyToPromote -and [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint') -eq [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
+    if ($ReadyToPromote -and [string](Get-RecordField -Record $Record -Name 'kind') -ne 'revert' -and
+        [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint') -eq [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: base and candidate manifest fingerprints are identical'
     }
     $Record.phase = $VerificationLevel
@@ -513,11 +616,75 @@ function Update-AutoUpgradeVerificationEvidence {
     return $Record
 }
 
+function Add-AutoUpgradeAttestationReference {
+    <#
+    .SYNOPSIS  Append an immutable evidence reference to the transaction manifest.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)]$Reference,
+        [Parameter(Mandatory = $true)][string]$JournalPath
+    )
+    $Record.attestations = @(@($Record.attestations) + @($Reference))
+    Add-Step -Record $Record -Name 'attestation' -Fields @{
+        type = [string]$Reference.type; status = [string]$Reference.status; sha256 = [string]$Reference.sha256
+    }
+    Save-Record -Record $Record
+    Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op 'evidence.attestation' -Ok $true -Detail @{
+        type = [string]$Reference.type; status = [string]$Reference.status
+        path = [string]$Reference.path; sha256 = [string]$Reference.sha256
+    }
+    return $Record
+}
+
 function Get-AutoUpgradeActiveTransactions {
     <# .SYNOPSIS Read non-terminal transaction records; state.json is only a cache. #>
     param([Parameter(Mandatory = $true)][string]$DataDir)
     $inventory = Get-AutoUpgradeTransactionInventory -DataDir $DataDir
     return @($inventory.records | Where-Object { [string]$_.phase -notin $script:TerminalPhases })
+}
+
+function Get-AutoUpgradeLifecycleProblems {
+    <#
+    .SYNOPSIS  M1 single-active lifecycle guard shared by Verify and every live-touching command.
+    .DESCRIPTION  The lock serializes commands, not transaction lifetimes. A new transaction may not
+                  start while any non-terminal/corrupt record exists, and a mutation may not target an
+                  older transaction once another owner is present. State.json is compared when supplied
+                  but the transaction inventory remains the record authority.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [string]$TxnId,
+        [AllowNull()][string]$StateOwner
+    )
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir $DataDir
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $corrupt = @($inventory.corruptPaths)
+    if ($corrupt.Count -gt 0) {
+        $problems.Add("corrupt transaction record(s): $(($corrupt | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')")
+    }
+    $active = @($inventory.records | Where-Object { [string]$_.phase -notin $script:TerminalPhases } |
+            Sort-Object createdAt)
+    if ($active.Count -gt 1) {
+        $problems.Add("multiple non-terminal transactions: $(($active | ForEach-Object { [string]$_.txnId }) -join ', ')")
+    }
+    if (-not [string]::IsNullOrWhiteSpace($TxnId)) {
+        if ($active.Count -eq 1 -and [string]$active[0].txnId -cne $TxnId) {
+            $problems.Add("transaction '$TxnId' is not the current active transaction '$([string]$active[0].txnId)'")
+        }
+        if (-not [string]::IsNullOrWhiteSpace($StateOwner) -and $StateOwner -cne $TxnId) {
+            $problems.Add("transaction '$TxnId' does not own activeTransaction '$StateOwner'")
+        }
+    } elseif ($active.Count -gt 0) {
+        $problems.Add("an upgrade transaction is already active: $([string]$active[0].txnId) ($([string]$active[0].phase))")
+    }
+    return [pscustomobject]@{
+        problems           = $problems.ToArray()
+        activeTransactions = $active
+        activeTxnIds       = @($active | ForEach-Object { [string]$_.txnId })
+        activeOwner        = if ($active.Count -eq 1) { [string]$active[0].txnId } else { $null }
+        corruptPaths       = $corrupt
+    }
 }
 
 function Get-AutoUpgradePromotePlan {
@@ -1018,6 +1185,10 @@ function Complete-Transaction {
         throw 'commit: stale transaction: live/quarantine no longer match this transaction ownership fingerprint'
     }
     if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
+    $health = Test-AutoUpgradePostcheckEvidence -Record $Record
+    if (-not $health.ok) {
+        throw "commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')"
+    }
 
     $Record.phase = 'committed'
     Add-Step -Record $Record -Name 'commit'
@@ -1030,17 +1201,33 @@ function Read-TransactionRecord {
     param([Parameter(Mandatory = $true)][string]$Path)
     $obj = Get-JsonFile -Path $Path
     if ($null -eq $obj) { throw "record not found: $Path" }
+    # Versioned reader: v4 has no kind/revert/attestation fields. Defaulting them in
+    # memory keeps recovery compatible without silently rewriting the persisted schema.
+    if (-not $obj.Contains('kind') -or [string]::IsNullOrWhiteSpace([string]$obj['kind'])) {
+        $obj['kind'] = 'upgrade'
+    }
+    if (-not $obj.Contains('revertOf')) { $obj['revertOf'] = $null }
+    if (-not $obj.Contains('revertSource')) { $obj['revertSource'] = $null }
+    if (-not $obj.Contains('attestations') -or $null -eq $obj['attestations']) {
+        $obj['attestations'] = @()
+    } else {
+        $obj['attestations'] = @($obj['attestations'])
+    }
     return $obj
 }
 
 Export-ModuleMember -Function @(
     'Test-SameVolume'
     'New-AutoUpgradeTransaction'
+    'Get-AutoUpgradeRevertSourceProblems'
+    'New-AutoUpgradeRevertTransaction'
     'Set-AutoUpgradePhase'
     'Set-AutoUpgradeCandidateFingerprint'
     'Complete-AutoUpgradeVerification'
     'Update-AutoUpgradeVerificationEvidence'
+    'Add-AutoUpgradeAttestationReference'
     'Get-AutoUpgradeActiveTransactions'
+    'Get-AutoUpgradeLifecycleProblems'
     'Get-AutoUpgradeFingerprintOwnership'
     'Get-AutoUpgradeVerificationEvidenceProblems'
     'Get-AutoUpgradeTransactionContextProblems'

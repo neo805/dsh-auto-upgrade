@@ -485,6 +485,22 @@ function Invoke-AutoUpgradeRetention {
         }
     }
 
+    # Attestations belong to a transaction record. A directory whose record no longer
+# exists is orphaned evidence and is removed only in this no-active/no-corrupt window.
+    $attestationRoot = Join-Path $dataDir 'attestations'
+    if (Test-Path -LiteralPath $attestationRoot -PathType Container) {
+        $txRoot = Join-Path $dataDir 'tx'
+        $known = @()
+        if (Test-Path -LiteralPath $txRoot -PathType Container) {
+            $known = @(Get-ChildItem -LiteralPath $txRoot -File -Filter '*.json' |
+                    ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) })
+        }
+        foreach ($dir in @(Get-ChildItem -LiteralPath $attestationRoot -Directory)) {
+            if ($known -contains $dir.Name) { continue }
+            & $remove $dir.FullName $attestationRoot 'attestation'
+        }
+    }
+
     return [pscustomobject]@{
         ok      = ($errors.Count -eq 0)
         skipped = $null

@@ -30,9 +30,15 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Boot deadlines are wall-clock budgets.** Millisecond deadline/reporting uses `Get-Date`
   and the HTTP probe rounds up to whole seconds; sub-second budgets are best-effort. Switching
   to `Stopwatch` plus a millisecond cancellation token is deferred.
-- **Crash tests stage the filesystem rather than killing a real child.** Promotion/rollback
-  recovery branches are covered by deterministic fixture mutations; two process-kill cases
-  (after promote intent and after the first rollback rename) remain future fault injection.
+- **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
+  host starts and answers; it does not prove the normal host restarted, tool-level function,
+  A/B equivalence or Desktop/Electron health.
+- **M1 lifecycle scope is one outer Home.** A single non-terminal transaction is enforced
+  per outer `$DSH_HOME`; per-profile epochs or multi-transaction orchestration are not
+  implemented.
+- **Revert source proof is ownership/content based.** T2 revalidates live against T1's
+  candidate ownership and freezes T1's original content, but does not retroactively prove
+  all historical base bytes or arbitrary post-commit code drift outside ownership manifests.
 - **Transaction inventory is read more than once per entry update.** Owner lookup and a
   missing-state fallback can enumerate `tx/*.json` twice. Records are small and the command
   lock prevents races, so a single-pass inventory refactor is deferred until record counts or
@@ -51,10 +57,10 @@ or explicitly retired; it must not be silently dropped from a release report.
   automatic live-touching Confirm/Commit/Rollback. An in-flight or failed rc.4/rc.5 transaction
   should be finished or restored before installing rc.6; otherwise named Restore reports
   explicit manual recovery.
-- **Host descriptor is not unified.** Host version reads the resolved package on disk; gates
-  execute the selected `dsh` command; candidate installs resolve node/pnpm separately. A
-  custom `-DshCommand` or unusual portable layout can therefore mix installations. The report
-  shows the resolved host version but does not yet fingerprint the exact gate executable.
+- **Host descriptor is not unified.** Postcheck attestations now record the actual gate
+  executable and resolved host version, but candidate installs still resolve node/pnpm
+  separately. A custom `-DshCommand` or unusual portable layout can mix installations; a
+  single installation descriptor across scan, install, gate and postcheck remains deferred.
 - **Local dependency closure is incomplete.** The candidate copies a shared allow-list of
   profile manifests but does not chase relative `file:`/workspace source trees. Unsupported
   layouts fail visibly; they are not silently rewritten.
@@ -70,7 +76,10 @@ or explicitly retired; it must not be silently dropped from a release report.
 ## Compatibility
 
 - `engines.dsh`: `>=0.2.0-rc.1 <0.3.0-0`.
-- Transaction schema: v4 (strict manifest + post-activation ownership + candidate-content proof).
-  rc.6/v3 records cannot be promoted; finish or restore them before installing rc.7.
-- Candidate verification report schema: v3 (pending → final publication, now bound to txnId/profile).
+- Transaction schema: v5 (v4 identity fields plus `kind`, `revertOf`, `revertSource`,
+  `attestations[]`). v4 records remain readable: missing `kind` means upgrade and no
+  attestations means Postcheck `notRun`; a v4 promoted record can attach new health evidence,
+  but no record may bypass the Commit gate.
+- Candidate verification report schema: v3 (pending → final publication bound to
+  txnId/profile; revert reports add `mode=revert` / `sourceTxnId`).
 - No runtime npm dependencies and no `@deepseek-ai/*` import in the registrar.
