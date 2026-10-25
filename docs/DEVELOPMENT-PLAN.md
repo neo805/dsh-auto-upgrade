@@ -223,21 +223,20 @@ approve = 模式分支，promote+postcheck = G6。
 dsh-auto-upgrade/
 ├─ package.json                 engines.dsh ">=0.2.0-rc.1 <0.3.0-0"；无 dsh 依赖
 ├─ cordis.patch.yml             一条 insert：auto-upgrade-skill
-├─ lib/
-│  ├─ index.js                  约 60 行：注册 provider、两个 candidate
-│  └─ skills/
-│     ├─ auto-upgrade/SKILL.md           判定 runbook
-│     ├─ auto-upgrade/references/        失败族·红线·决策表·报告模板
-│     └─ apply/SKILL.md                  人工闸门：破坏性动作的显式入口
+├─ lib/index.js                 注册 provider、两个 candidate、部署执行器
+├─ skills/
+│  ├─ dsh-auto-upgrade/SKILL.md          判定 runbook
+│  ├─ dsh-auto-upgrade/references/       失败族·红线·决策表·报告模板
+│  └─ dsh-auto-upgrade-apply/SKILL.md    人工闸门：破坏性动作的显式入口
 ├─ scripts/
-│  ├─ Invoke-AutoUpgradeScan.ps1        只读扫描 + 闸门三分类 → JSON
-│  ├─ Invoke-AutoUpgradePlan.ps1        基线 + 候选计划 + 预算 → JSON
-│  ├─ Invoke-AutoUpgradeVerify.ps1      stage + Gate-1/2 + A/B → JSON
-│  ├─ Invoke-AutoUpgradeSwitch.ps1      promote + postcheck + commit
+│  ├─ Invoke-AutoUpgradeScan.ps1        只读扫描 + 快照 + 报告 + 入口保真
+│  ├─ Invoke-AutoUpgradeVerify.ps1      候选构建 + 形状/目标校验 + dump/boot + finalize
+│  ├─ Invoke-AutoUpgradeSwitch.ps1      promote + postcheck + commit / rollback
 │  ├─ Restore-AutoUpgrade.ps1           rollback / 终止事务
-│  ├─ Update-AutoUpgradeEntryFile.ps1   原子重写根目录入口文件
-│  ├─ lib/AutoUpgrade.Core.psm1         纯函数：canonicalJson/hash/journal/lock/plan/spec
-│  └─ lib/AutoUpgrade.Os.psm1           进程、rename、同卷断言、文件锁
+│  ├─ lib/AutoUpgrade.Core.psm1         纯函数：canonicalJson/hash/journal/lock/semver/脱敏
+│  ├─ lib/AutoUpgrade.Artifacts.psm1    快照、报告、入口文件、state 所有权
+│  ├─ lib/AutoUpgrade.Transaction.psm1  事务、指纹、提升、恢复、finalize
+│  └─ lib/AutoUpgrade.Gates.psm1        dump/boot 闸门与进程执行
 ├─ test/
 │  ├─ *.test.mjs                node --test：纯函数契约、schema、注册器形态
 │  └─ ps/*.ps1                  无依赖断言 harness：事务、快照、故障注入
@@ -448,6 +447,32 @@ Desktop 实机安装与出品人验收仍未执行。另补充 §1.7 的 `dsh-un
   journal seq 75–76。未执行 Verify/Switch/Restore 真实事务。
 - Desktop profile 经 `plugin_manager` 安装（application=applied），22 个文件哈希零差异，
   当前技能目录已出现 `dsh-auto-upgrade`；Desktop 重启与出品人出口验收仍待完成。
+
+**进度（2026-10-25）**：`0.1.1-rc.5` 完成事务与证据完整性收束，不新增产品面。
+
+- 事务 schema v2：base/candidate `manifest-v1` 指纹、显式 `readyToPromote`、提升前重算
+  报告 SHA-256；stale Confirm/Commit/Rollback 零 rename 拒绝。`state.activeTransaction`
+  只负责入口所有权，tx + 文件系统仍是崩溃恢复权威；Scan 只合并 `lastScan*`，活动事务下
+  不发布 IDLE，损坏 tx 进入 `ATTENTION` 并保留入口。
+- Verify 必须显式给 `Plugin`/`Spec`，校验安装包 name/version、SemVer/range 与 source spec；
+  dump/boot 结束后才冻结候选指纹，finalizer 之后才进入 `verified`，失败报告不再伪装成
+  verified/rehearsed。
+- 回滚先恢复 original，再写非必要 tx/journal；可捕获持久化失败不再扩大 live 空洞，
+  Restore 的 `changed` 与磁盘一致；终态入口写失败后重跑同事务可幂等修复。
+- 报告、快照基线与 journal 在持久化边界脱敏；CLI JSON 同样走安全投影，空数组/单元素
+  数组保持 JSON 数组形状。
+- 执行器部署戳改为 `版本 + scripts 树 SHA-256`，同版本重打包会刷新已部署脚本。
+- 测试：**460 条 PowerShell 断言（8 文件）+ 13 个 Node 测试**。
+- 打包：`dsh-auto-upgrade-0.1.1-rc.5.tgz`，22 个文件；SHA-256
+  `561B80FF9912EE90AB9BFE7457B58697ABF83CD371AECEEA6E6A1A37BE6E2092`。
+- Web 实机：rc.5 安装 22/22 匹配；新会话确认 skill 可见性（apply 仍不可模型调用）；
+  agent 只读扫描 981 ms、gatesOk=true、pending=6，报告无真实 home/用户名。真实事务
+  `clearai-dsh` 0.5.6→0.5.7（txn `web-20261025185551-4aca1d`）：Verify 49.5 s（dump+boot），
+  提升后宿主 401 alive、版本 0.5.7；promoted 状态 Scan 990 ms，active/入口保持；Restore 后
+  版本回 0.5.6、active 清空、tx phase=rolled-back。最终部署包再跑 Scan：1060 ms、
+  `profiles`/`corruptTransactions` 保持数组、CLI 无真实 home 路径。
+- Desktop：经 `plugin_manager` 替换为 rc.5（application=applied），22/22 哈希匹配，
+  patch 未变，执行器版本戳 rc.5；Desktop 重启与出品人出口验收待完成。
 
 ---
 

@@ -24,7 +24,7 @@ Set-Content -Path (Join-Path $candidate 'node_modules\demo-plugin\package.json')
 
 try {
     # ------------------------------------------------------------ verify
-    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-SkipInstall', '-CandidatePath', $candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
     Assert-Equal 0 $v.code 'verify: exit 0'
     Assert-True $vj.ok 'verify: ok'

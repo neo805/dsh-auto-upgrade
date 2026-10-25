@@ -43,9 +43,19 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $script:TagCache = @{}
+
+function Write-ScanResult {
+    param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
+    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
+    $json = ConvertTo-Json -InputObject $safe -Compress -Depth 8
+    if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
+    Write-Output $json
+    exit $Code
+}
 
 function Get-NpmDistTags {
     param([Parameter(Mandatory = $true)][string]$Package)
@@ -84,13 +94,17 @@ $profileList = @($Profiles |
     Where-Object { $_ -ne '' } |
     Select-Object -Unique)
 if ($profileList.Count -eq 0) { $profileList = @('web', 'desktop') }
+try {
+    foreach ($profileName in $profileList) { $null = Assert-AutoUpgradeProfileName -Profile $profileName }
+} catch {
+    Write-ScanResult ([ordered]@{ ok = $false; phase = 'SCANNING'; error = $_.Exception.Message }) 1
+}
 
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $reportsDir = Join-Path $dataDir 'reports'
 $baselineDir = Join-Path $dataDir 'baseline'
 $snapshotRoot = Join-Path $dataDir 'snapshots'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
-$statePath = Join-Path $dataDir 'state.json'
 $lockPath = Join-Path $dataDir 'locks\upgrade.lock'
 New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRoot | Out-Null
 
@@ -104,10 +118,7 @@ if ($null -eq $lock) {
         skipped     = 'locked'
         message     = 'another transaction holds the lock'
     }
-    $json = ConvertTo-Json -InputObject $busy -Compress -Depth 6
-    if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
-    Write-Output $json
-    exit 3
+    Write-ScanResult $busy 3
 }
 
 try {
@@ -237,7 +248,9 @@ try {
             snapshot      = $profileResult.snapshot
             dependencies  = @($enriched)
         }
-        Write-TextAtomic -Path (Join-Path $baselineDir "$profileName-$stamp.json") -Text ((ConvertTo-CanonicalJson -Value $baseline) + "`n")
+        $safeBaseline = ConvertTo-AutoUpgradeSafeValue -Value $baseline -DshHome $resolvedHome
+        $baselinePath = Assert-AutoUpgradePathWithin -Path (Join-Path $baselineDir "$profileName-$stamp.json") -Root $baselineDir
+        Write-TextAtomic -Path $baselinePath -Text ((ConvertTo-CanonicalJson -Value $safeBaseline) + "`n")
     }
 
     # Core update check (only when online; never on by default).
@@ -253,69 +266,138 @@ try {
         }
     }
 
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
+    $corruptPaths = @($inventory.corruptPaths)
+    foreach ($corruptPath in $corruptPaths) {
+        $pending.Add([ordered]@{
+                item       = "transaction/$(Split-Path -Leaf $corruptPath)"
+                why        = 'transaction record is unreadable; active ownership cannot be proven'
+                reasonKind = 'corrupt-transaction-record'
+                options    = @('保留现有入口并人工检查 tx 文件', '从备份恢复有效事务记录', '不删除现场，先读 journal')
+            })
+    }
+    $active = @($inventory.records | Where-Object { [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') })
+
     $durationMs = [int]((Get-Date) - $started).TotalMilliseconds
     $result = [ordered]@{
-        ok           = ($scanned -gt 0)
-        status       = if ($scanned -gt 0) { 'completed' } else { 'no-profiles' }
-        gatesOk      = $gatesOk
-        phase        = 'SCANNED'
-        generatedAt  = $now
-        mode         = 'scan'
-        dsh          = [ordered]@{ version = $dsh.version; source = $dsh.source }
-        tooling      = [ordered]@{ git = $gitAvailable; online = [bool]$Online }
-        profiles     = $profilesResult
-        pending      = @($pending)
-        evidenceRoot = '$DSH_HOME/auto-upgrade'
-        durationMs   = $durationMs
+        ok                 = ($scanned -gt 0)
+        status             = if ($scanned -gt 0) { 'completed' } else { 'no-profiles' }
+        gatesOk            = $gatesOk
+        phase              = 'SCANNED'
+        attention          = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } else { $null }
+        corruptTransactions = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
+        generatedAt        = $now
+        mode               = 'scan'
+        dsh                = [ordered]@{ version = $dsh.version; source = $dsh.source }
+        tooling            = [ordered]@{ git = $gitAvailable; online = [bool]$Online }
+        profiles           = $profilesResult
+        pending            = @($pending)
+        evidenceRoot       = '$DSH_HOME/auto-upgrade'
+        durationMs         = $durationMs
     }
 
     $reportJson = Join-Path $reportsDir "$stamp-scan.json"
     $reportMd = Join-Path $reportsDir "$stamp-scan.md"
-    Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $result) + "`n")
-    Write-ScanReport -Result ([pscustomobject]$result) -Path $reportMd
+    $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
+    Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
+    Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
 
-    $state = [ordered]@{
-        schemaVersion = 1
-        phase         = 'IDLE'
-        lastScan      = $now
-        lastReport    = $reportMd
-        lastScanOk    = $result.ok
-        lastGatesOk   = $gatesOk
-        profile       = $profileList
+    $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
+    $knownActive = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
+    $activeRecord = $null
+    if (-not [string]::IsNullOrWhiteSpace($knownActive)) {
+        $activeRecord = $active | Where-Object { $_.txnId -eq $knownActive } | Select-Object -First 1
     }
-    Write-TextAtomic -Path $statePath -Text ((ConvertTo-CanonicalJson -Value $state) + "`n")
+    if ($null -eq $activeRecord -and $active.Count -gt 0) {
+        $activeRecord = $active | Sort-Object createdAt -Descending | Select-Object -First 1
+    }
 
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase 'IDLE（只读扫描完成）' `
-        -Summary "已扫描 $scanned 个 profile，共 $(@($pending).Count) 条待决事项。没有执行任何安装或切换。" `
-        -ProductionState '未动。本阶段只读：只读 package.json / node_modules 元数据、跑 --dump-default-config、复制快照。' `
-        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', ($profileList -join ','))) `
-        -Evidence ('- 报告：$DSH_HOME/auto-upgrade/reports/' + $stamp + '-scan.md' + "`n" + '- 快照：$DSH_HOME/auto-upgrade/snapshots/' + "`n" + '- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl') `
-        -Now $now
+    if ($corruptPaths.Count -gt 0) {
+        $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
+                phase        = 'ATTENTION'
+                attention    = 'corrupt-transaction-record'
+                lastScan     = $now
+                lastReport   = $reportMd
+                lastScanOk   = $result.ok
+                lastGatesOk  = $gatesOk
+                profile      = $profileList
+            })
+        $currentEntry = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
+        if (-not (Test-Path -LiteralPath $currentEntry -PathType Leaf)) {
+            $entryText = Format-AutoUpgradeEntryText -Phase 'ATTENTION（事务记录损坏）' `
+                -Summary '存在无法解析的事务记录；扫描没有猜测活跃事务，也没有覆盖现有恢复入口。' `
+                -ProductionState '需要人工检查 auto-upgrade/tx；不要删除 tx、shadow 或 quarantine。' `
+                -RecoveryCommand '手动检查 $env:DSH_HOME/auto-upgrade/tx 与 journal 末 50 行' `
+                -Evidence '- 报告：$DSH_HOME/auto-upgrade/reports/ · 日志：$DSH_HOME/auto-upgrade/journal.jsonl' `
+                -Now $now
+            Write-TextAtomic -Path $currentEntry -Text (ConvertTo-AutoUpgradeSafeText -Text $entryText -DshHome $resolvedHome)
+        }
+    } elseif ($null -ne $activeRecord) {
+        $activeId = [string]$activeRecord.txnId
+        $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
+                phase             = [string]$activeRecord.phase
+                activeTransaction = $activeId
+                lastScan          = $now
+                lastReport        = $reportMd
+                lastScanOk        = $result.ok
+                lastGatesOk       = $gatesOk
+                profile           = $profileList
+            })
+        $currentEntry = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
+        $entryText = if (Test-Path -LiteralPath $currentEntry -PathType Leaf) { Get-Content -LiteralPath $currentEntry -Raw } else { '' }
+        if ($entryText -notmatch [regex]::Escape($activeId)) {
+            $productionTouched = [string]$activeRecord.phase -in @('promoting', 'promoted', 'rolling-back', 'failed')
+            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $activeId -Phase "ACTIVE（$($activeRecord.phase) $activeId）" `
+                -Summary "扫描已完成，但事务 $activeId 仍未终结；扫描没有清除或改变该事务。" `
+                -ProductionState $(if ($productionTouched) { '可能已动。事务处于切换/恢复路径，先运行恢复预演并按 tx/journal 判断现场。' } else { '未动。候选仍隔离在 shadow/ 下；扫描没有安装或切换。' }) `
+                -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $activeId)) `
+                -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-scan.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$activeId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now $now
+        }
+    } else {
+        $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
+                phase             = 'IDLE'
+                activeTransaction = $null
+                lastScan          = $now
+                lastReport        = $reportMd
+                lastScanOk        = $result.ok
+                lastGatesOk       = $gatesOk
+                profile           = $profileList
+            })
+        $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase 'IDLE（只读扫描完成）' `
+            -Summary "已扫描 $scanned 个 profile，共 $(@($pending).Count) 条待决事项。没有执行任何安装或切换。" `
+            -ProductionState '未动。本阶段只读：只读 package.json / node_modules 元数据、跑 --dump-default-config、复制快照。' `
+            -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', ($profileList -join ','))) `
+            -Evidence ('- 报告：$DSH_HOME/auto-upgrade/reports/' + $stamp + '-scan.md' + "`n" + '- 快照：$DSH_HOME/auto-upgrade/snapshots/' + "`n" + '- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl') `
+            -Now $now
+    }
 
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs })
+    Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok $true -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count })
 
     $summary = [ordered]@{
-        ok          = $result.ok
-        status      = $result.status
-        gatesOk     = $gatesOk
-        phase       = 'SCANNED'
-        generatedAt = $now
-        dsh         = $dsh.version
-        profiles    = @($profilesResult.Keys)
-        pending     = @($pending).Count
-        report      = $reportMd
-        durationMs  = $durationMs
+        ok                   = $result.ok
+        status               = $result.status
+        gatesOk              = $gatesOk
+        phase                = if ($corruptPaths.Count -gt 0) { 'ATTENTION' } else { 'SCANNED' }
+        attention            = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } else { $null }
+        corruptTransactions  = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
+        generatedAt          = $now
+        dsh                  = $dsh.version
+        profiles             = @($profilesResult.Keys)
+        pending              = @($pending).Count
+        report               = $reportMd
+        durationMs           = $durationMs
     }
-    $json = ConvertTo-Json -InputObject $summary -Compress -Depth 6
-    if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
-    Write-Output $json
-    exit 0
+    Write-ScanResult $summary 0
 } catch {
     $message = $_.Exception.Message
-    Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message }
-    $failure = [ordered]@{ ok = $false; phase = 'SCANNING'; error = $message }
-    Write-Output (ConvertTo-Json -InputObject $failure -Compress -Depth 4)
-    exit 1
+    try { Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.error' -Ok $false -Detail @{ error = $message } } catch { }
+    $failure = [ordered]@{
+        ok    = $false
+        phase = 'SCANNING'
+        error = ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome
+    }
+    Write-ScanResult $failure 1
 } finally {
     Exit-AutoUpgradeLock -Lock $lock
 }

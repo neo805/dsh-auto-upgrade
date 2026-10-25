@@ -4,6 +4,88 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.5] - 2026-10-25
+
+Quality-only release: transaction ownership, evidence truthfulness and report privacy are
+now fail-closed. No A/B, dual-end or self-update surface was added.
+
+### Fixed
+
+- **A transaction now proves which live profile it owns.** Schema-v2 records store
+  base/candidate `manifest-v1` fingerprints; DryRun/Confirm, first Commit and activated
+  Rollback recompute them before touching live. A stale transaction is refused with zero
+  renames instead of moving a newer live directory.
+- **Scan no longer erases active recovery state.** Scan merges `lastScan*` into state and
+  leaves a non-terminal transaction's entry/owner intact; only when no active transaction
+  remains does it publish an IDLE entry. Entry writes are compare-and-guarded, so an old
+  transaction cannot overwrite or clear a newer one. A committed retry is an idempotent
+  no-op and reports `changed=false`.
+- **Planner and inputs fail closed.** Promotion requires schema v2 plus explicit
+  `evidenceComplete=true`, `readyToPromote=true`, a re-hashed on-disk verification report,
+  and an unused quarantine target. Entry into `verified` is only possible through the
+  finalizer. Profile names are validated as one path segment before snapshots or baselines
+  are derived.
+- **Corrupt transaction records are not treated as “nothing active”.** Inventory returns
+  corrupt paths; Scan enters `ATTENTION`, preserves the existing recovery entry, and adds a
+  pending item instead of publishing IDLE. Entry ownership also refuses unowned writes while
+  a corrupt record exists.
+- **Candidate identity is frozen after all gates.** A host that writes `settings.yaml` or a
+  lock manifest during boot no longer produces a verified candidate that Switch immediately
+  rejects as stale; the finalizer rechecks the current candidate fingerprint.
+- **Restore repairs a failed terminal entry write.** A repeated Restore with this transaction
+  still owning `activeTransaction` rewrites the rolled-back entry, clears the owner and
+  reports `changed=true`; an older transaction still cannot overwrite a newer owner.
+- **CLI JSON is redacted like reports.** Scan/Verify/Switch/Restore stdout and `-OutputPath`
+  now pass through the same safe projection; report paths appear as `$DSH_HOME/...`.
+- **Same-version repacks redeploy the executors.** The deployment stamp is now
+  `version + SHA-256(scripts tree)`, not the version alone, so a rebuilt rc with changed
+  scripts cannot silently leave the previous executor copy running.
+- **Candidate identity is checked, not assumed.** Verify requires `Plugin` and `Spec` even
+  with `SkipInstall`, checks the installed package name/version, exact/range SemVer and
+  source-spec mapping, and rejects moving dist-tags such as `latest`.
+- **Rollback no longer widens the missing-live window.** After `live -> discarded`, the
+  original is restored before non-essential tx/journal writes. Persistence failures after a
+  physical rollback are reported as such, with `changed=true` and the actual disk phase.
+- **Reports and journals redact before persistence.** Custom `$DSH_HOME`, user-home paths,
+  temp roots, credential-like values and URL query secrets are projected to placeholders or
+  `[REDACTED]`; internal transaction records retain the real paths needed for recovery.
+- **Verification reports are consistent.** Failed gates no longer claim
+  `verificationLevel=verified/rehearsed`; successful reports bind their JSON hash to the
+  transaction and carry explicit `finalized/evidenceComplete/readyToPromote` fields.
+- **Scan has one structured output path.** Success, lock-busy and failure all write stdout
+  and `-OutputPath`; a malformed profile cannot leave a stale output file behind.
+
+### Changed
+
+- **`-SkipInstall` without `-Plugin/-Spec` is no longer promotable input.** It is rejected;
+  rehearsal evidence must still name the candidate target.
+- `Set-AutoUpgradePhase` no longer accepts `verified`; use
+  `Complete-AutoUpgradeVerification` after the report and entry are written.
+- Scan reports and baselines now use `$DSH_HOME` placeholders for machine paths.
+
+### Verified
+
+- Web: rc.5 installed with 22/22 packaged files matching; a Web RPC session confirmed both
+  skills (`apply` still not model-invocable) and an agent-run read-only scan finished in
+  981 ms with `gatesOk=true`, 6 pending items and no real home path in report JSON/Markdown.
+- Web real transaction: `clearai-dsh` 0.5.6→0.5.7 Verify passed in 43.7 s (dump+boot), the
+  promoted host answered 401 (alive), Scan beside the promoted transaction preserved active
+  entry/owner, and Restore returned the profile to 0.5.6 with `phase=rolled-back` and no
+  active transaction.
+- Desktop: rc.5 bundle installed via `plugin_manager` (`application=applied`), 22/22 files
+  matched, patch unchanged, deployed executor stamp rc.5. Desktop restart and producer
+  acceptance remain outstanding.
+
+### Tests
+
+- 460 PowerShell assertions across 8 files, plus 13 Node tests.
+- New regressions cover stale Confirm/Commit/Rollback, scan-beside-active, entry ownership
+  with missing state, profile traversal, explicit planner fields, quarantine preflight,
+  report-hash refusal, deleted/tampered reports, corrupt transaction inventory, gate-written
+  candidate manifests, restore retry after an entry failure, wrong installed versions,
+  moving tags, both rollback persistence failure points, truthful restore failure results,
+  and stdout/OutputPath/report/journal redaction.
+
 ## [0.1.1-rc.4] - 2026-10-25
 
 Quality-only release: no new product surface. The transaction, switch CLI and verification

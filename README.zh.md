@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.4`（DSH 基线 `0.2.1-rc.2`；Web 安装 + RPC 扫描、Desktop 安装已于 2026-10-25 验证；出品人验收与 Desktop 重启验收待完成）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.1-rc.5`（DSH 基线 `0.2.1-rc.2`；Web RPC 与真实 verify/switch/restore 已于 2026-10-25 验证；Desktop 已安装，重启与出品人验收待完成）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -26,10 +26,10 @@
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
 | 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
 
-已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
-`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个），每次升级后都重启宿主并做健康检查。
-`0.1.1-rc.4` 由 **311 条 PowerShell 断言 + 12 个 Node 测试**覆盖，包含提升/回滚崩溃窗口
-和有界安装夹具；Desktop 尚未执行真实事务。
+早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
+`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
+`0.1.1-rc.5` 由 **460 条 PowerShell 断言 + 13 个 Node 测试**覆盖，包含 stale 事务拒绝、
+活动事务旁扫描、回滚持久化故障、候选真实性与报告/日志脱敏；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -43,7 +43,7 @@
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.5.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -107,6 +107,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 - `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。
 - 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。
+- Verify 必须显式给出 `Plugin` 与 `Spec`；移动 dist-tag 与没有精确目标的 `SkipInstall`
+  不能成为可提升候选。
 - 尚未发布到 npm：从 tarball 安装。
 
 ## 作者与维护声明

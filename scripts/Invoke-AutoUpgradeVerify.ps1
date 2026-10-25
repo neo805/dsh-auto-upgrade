@@ -62,10 +62,14 @@ $txn = $null
 $txnId = $null
 $snapshot = $null
 $lock = $null
+$verificationFinalized = $false
+$report = $null
+$jsonPath = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    $json = ConvertTo-Json -InputObject $Value -Compress -Depth 8
+    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
+    $json = ConvertTo-Json -InputObject $safe -Compress -Depth 8
     if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
     Write-Output $json
     exit $Code
@@ -128,7 +132,9 @@ function Resolve-PnpmInvocation {
 function Assert-CandidateShape {
     param(
         [Parameter(Mandatory = $true)][string]$CandidateHome,
-        [Parameter(Mandatory = $true)][string]$ProfileName
+        [Parameter(Mandatory = $true)][string]$ProfileName,
+        [Parameter(Mandatory = $true)][string]$ExpectedPlugin,
+        [Parameter(Mandatory = $true)][string]$ExpectedSpec
     )
 
     $profileDir = Join-Path $CandidateHome (Join-Path 'profiles' $ProfileName)
@@ -139,21 +145,76 @@ function Assert-CandidateShape {
     if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
         throw 'candidate profile has no package.json'
     }
-    try { $null = Get-JsonFile -Path $manifestPath } catch { throw "candidate package.json is not parseable: $($_.Exception.Message)" }
+    $manifestObj = $null
+    try { $manifestObj = Get-JsonFile -Path $manifestPath } catch { throw "candidate package.json is not parseable: $($_.Exception.Message)" }
     $deps = @(Get-ProfileDependencies -DshHome $CandidateHome -Profile $ProfileName)
     $missing = @($deps | Where-Object { -not $_.present })
     if ($missing.Count -gt 0) {
         $names = ($missing | ForEach-Object { $_.name }) -join ', '
         throw "candidate is missing declared dependencies: $names"
     }
-    return $deps
+
+    if (-not $manifestObj.Contains('dependencies') -or -not $manifestObj['dependencies'] -or
+        -not $manifestObj['dependencies'].Contains($ExpectedPlugin)) {
+        throw "candidate manifest does not declare $ExpectedPlugin"
+    }
+    $declaredSpec = [string]$manifestObj['dependencies'][$ExpectedPlugin]
+    if ($declaredSpec -cne $ExpectedSpec) {
+        throw "candidate manifest asks for '$declaredSpec', not the requested '$ExpectedSpec'"
+    }
+
+    $installedManifest = Join-Path (Join-Path (Join-Path $profileDir 'node_modules') $ExpectedPlugin) 'package.json'
+    if (-not (Test-Path -LiteralPath $installedManifest -PathType Leaf)) {
+        throw "candidate install finished but $ExpectedPlugin is missing from node_modules"
+    }
+    $installedPkg = Get-JsonFile -Path $installedManifest
+    $installedName = if ($installedPkg -and $installedPkg.Contains('name')) { [string]$installedPkg['name'] } else { '' }
+    if ($installedName -cne $ExpectedPlugin) {
+        throw "candidate package name mismatch: expected '$ExpectedPlugin', found '$installedName'"
+    }
+    $installedVersion = if ($installedPkg.Contains('version')) { [string]$installedPkg['version'] } else { '' }
+    if ($null -eq (ConvertTo-SemVer -Version $installedVersion)) {
+        throw "candidate package has an invalid installed version: '$installedVersion'"
+    }
+
+    $kind = Get-PluginSpecKind -Spec $ExpectedSpec
+    $resolution = if ($kind -eq 'npm') {
+        if ($ExpectedSpec -in @('latest', 'next', 'beta', 'alpha', 'canary')) {
+            throw "candidate spec '$ExpectedSpec' is a moving dist-tag; request an exact version or range"
+        }
+        if (-not (Test-SemVerRange -Version $installedVersion -Range $ExpectedSpec)) {
+            throw "installed $ExpectedPlugin@$installedVersion does not satisfy requested '$ExpectedSpec'"
+        }
+        'semver-satisfied'
+    } elseif ($kind -in @('file', 'link', 'git', 'workspace')) {
+        'declared-source-spec'
+    } else {
+        throw "candidate spec '$ExpectedSpec' has unsupported source kind '$kind'"
+    }
+
+    return [pscustomobject]@{
+        dependencies = $deps
+        target       = [ordered]@{
+            plugin           = $ExpectedPlugin
+            requestedSpec    = $ExpectedSpec
+            sourceKind       = $kind
+            installedVersion = $installedVersion
+            resolution       = $resolution
+        }
+    }
 }
 
+try { $null = Assert-AutoUpgradeProfileName -Profile $Profile } catch {
+    Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
+}
 if (-not (Test-Path -LiteralPath (Join-Path $liveProfile 'package.json') -PathType Leaf)) {
     Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = "profile '$Profile' not found at live home" }) 1
 }
-if (-not $SkipInstall -and ([string]::IsNullOrWhiteSpace($Plugin) -or [string]::IsNullOrWhiteSpace($Spec))) {
-    Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = 'Plugin and Spec are required unless -SkipInstall is used' }) 1
+if ([string]::IsNullOrWhiteSpace($Plugin) -or [string]::IsNullOrWhiteSpace($Spec)) {
+    Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = 'Plugin and Spec are required for every candidate verification' }) 1
+}
+try { $null = Assert-AutoUpgradePackageName -Package $Plugin } catch {
+    Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
 }
 
 New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
@@ -172,11 +233,10 @@ try {
     $candidateHome = Join-Path $dataDir "shadow\$txnId\home"
     $candidateProfile = Join-Path $candidateHome (Join-Path 'profiles' $Profile)
     $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $Profile -LivePath $liveProfile -CandidatePath $candidateProfile -Now $now -TxnId $txnId
-    $txn['evidenceComplete'] = $false
-    $txn['verificationLevel'] = 'pending'
+    $null = Set-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $txnId
     Save-RecordObject -Record $txn
 
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "CANDIDATE（$txnId）" `
+    $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "CANDIDATE（$txnId）" `
         -Summary '正在隔离 home 中构建并验证候选；生产 profile 未改动。' `
         -ProductionState '未动。候选安装只发生在 shadow/ 下。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
@@ -232,7 +292,9 @@ try {
         }
     }
 
-    $null = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile
+    $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
+        -ExpectedPlugin $Plugin -ExpectedSpec $Spec
+    $txn.target = $shape.target
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
 
     $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome
@@ -243,31 +305,38 @@ try {
     }
 
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok))
-    $verificationLevel = if ($NoBoot) { 'rehearsed' } else { 'verified' }
+    $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } else { 'verified' }
     $readyToPromote = $gatePassed -and -not $NoBoot
 
-    if ($gatePassed) {
-        $txn = Set-AutoUpgradePhase -Record $txn -Phase $verificationLevel -JournalPath $journalPath
-    } else {
+    # Gates may let the candidate host write settings/lock manifests during boot.
+    # Freeze identity only after every gate has settled, then finalize against this value.
+    $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
+
+    if (-not $gatePassed) {
         $txn.phase = 'failed'
         $txn.error = if (-not $dumpGate.ok) { "dump gate: $($dumpGate.error)" } else { "boot gate: $($bootGate.error)" }
         $txn.evidenceComplete = $false
+        $txn.readyToPromote = $false
+        $txn.verificationLevel = 'failed'
         Save-RecordObject -Record $txn
         Add-JournalEntry -Path $journalPath -Phase 'failed' -Target $txnId -Op 'verify.failed' -Ok $false -Detail @{ error = $txn.error }
     }
 
     $report = [ordered]@{
-        schemaVersion     = 1
+        schemaVersion     = 2
         generatedAt       = $now
         mode              = 'verify'
         txnId             = $txnId
         profile           = $Profile
         plugin            = $Plugin
         spec              = $Spec
+        target            = $txn.target
         ok                = $gatePassed
-        verificationLevel = $verificationLevel
+        gatePassed        = $gatePassed
+        finalized         = $gatePassed
+        verificationLevel = $achievedLevel
         readyToPromote    = $readyToPromote
-        evidenceComplete  = $false
+        evidenceComplete  = $gatePassed
         snapshot          = [ordered]@{ id = $snapshot.id; path = $snapshot.path }
         candidate         = $candidateProfile
         gates             = [ordered]@{
@@ -284,22 +353,24 @@ try {
     }
     $jsonPath = Join-Path $reportsDir "$stamp-verify.json"
     $mdPath = Join-Path $reportsDir "$stamp-verify.md"
-    Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")
+    $safeReport = ConvertTo-AutoUpgradeSafeValue -Value $report -DshHome $resolvedHome
+    Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeReport) + "`n")
 
     $bootLine = if ($NoBoot) { '- boot：skipped（rehearsal，不产生可提升候选）' } elseif ($bootGate) { "- boot：$(if ($bootGate.ok) { 'ok' } else { 'failed' })，HTTP $($bootGate.status)，marker=$($bootGate.marker)，$($bootGate.durationMs) ms" } else { '- boot：not run（dump gate failed）' }
     $nextLine = if ($readyToPromote) {
         Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
-    } elseif ($NoBoot) {
+    } elseif ($NoBoot -and $gatePassed) {
         '本次是 rehearsal；去掉 -NoBoot 重新 verify 后才能进入可提升状态。'
     } else {
         '修复后重跑 verify；生产面未改动。'
     }
+    $conclusion = if ($readyToPromote) { '通过，可预演切换' } elseif ($NoBoot -and $gatePassed) { '仅排练，不可提升' } else { '未通过，生产未动' }
     $md = @"
 # 候选验证 · $Profile · $Plugin@$Spec
 
 - 事务：``$txnId``
-- 结论：$(if ($readyToPromote) { '通过，可预演切换' } elseif ($NoBoot) { '仅排练，不可提升' } else { '未通过，生产未动' })
-- 验证级别：$verificationLevel
+- 结论：$conclusion
+- 验证级别：$achievedLevel
 - 快照：``$($snapshot.id)``
 
 ## 闸门
@@ -309,21 +380,22 @@ $bootLine
 ## 下一步
 $nextLine
 "@
-    Write-TextAtomic -Path $mdPath -Text $md
+    Write-TextAtomic -Path $mdPath -Text (ConvertTo-AutoUpgradeSafeText -Text $md -DshHome $resolvedHome)
 
     $phaseLabel = if ($readyToPromote) { 'VERIFIED' } elseif ($NoBoot -and $gatePassed) { 'REHEARSED' } else { 'FAILED' }
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "$phaseLabel（$txnId）" `
+    $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$phaseLabel（$txnId）" `
         -Summary $(if ($readyToPromote) { '候选已通过 dump+boot 闸门，等待人工预演/切换；生产 profile 仍未改动。' } elseif ($NoBoot -and $gatePassed) { '候选只完成 rehearsal（未启动宿主），不可提升；生产未改动。' } else { "候选未通过闸门，生产 profile 未改动：$($txn.error)" }) `
         -ProductionState '未动。候选文件位于 shadow/ 下，可安全重试或回滚。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
         -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `
         -Now $now
+    if (-not $entryResult.written) { throw "verify entry ownership moved to '$($entryResult.skippedFor)'" }
 
     if ($gatePassed) {
-        $txn.evidenceComplete = $true
-        $txn.verificationLevel = $verificationLevel
-        $txn.readyToPromote = $readyToPromote
-        Save-RecordObject -Record $txn
+        $reportHash = Get-FileHashHex -Path $jsonPath
+        $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journalPath -ReadyToPromote $readyToPromote `
+            -ReportPath $jsonPath -ReportHash $reportHash -VerificationLevel $achievedLevel
+        $verificationFinalized = $true
     }
 
     $summary = [ordered]@{
@@ -332,9 +404,12 @@ $nextLine
         txnId             = $txnId
         profile           = $Profile
         report            = $mdPath
+        reportJson        = $jsonPath
+        reportHash        = Get-FileHashHex -Path $jsonPath
         snapshot          = $snapshot.id
-        verificationLevel = $verificationLevel
-        readyToPromote    = $readyToPromote
+        verificationLevel = $achievedLevel
+        evidenceComplete  = [bool]$txn.evidenceComplete
+        readyToPromote    = [bool]$txn.readyToPromote
         gate              = [ordered]@{ dump = $dumpGate.ok; boot = if ($bootGate) { $bootGate.ok } else { $null } }
     }
     Write-Result $summary $(if ($gatePassed) { 0 } else { 2 })
@@ -351,7 +426,7 @@ $nextLine
             $persisted = Get-JsonFile -Path (Join-Path $dataDir "tx\$txnId.json")
             if ($persisted) {
                 $txn = $persisted
-                if ($txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {
+                if (-not $verificationFinalized -and $txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {
                     $txn.phase = 'failed'
                     $txn.error = $message
                     $txn.evidenceComplete = $false
@@ -360,8 +435,20 @@ $nextLine
                 $actualPhase = [string]$txn.phase
             }
         } catch { }
+        if (-not $verificationFinalized -and $null -ne $report -and -not [string]::IsNullOrWhiteSpace($jsonPath) -and
+            (Test-Path -LiteralPath $jsonPath -PathType Leaf)) {
+            try {
+                $report['finalized'] = $false
+                $report['evidenceComplete'] = $false
+                $report['readyToPromote'] = $false
+                $report['verificationLevel'] = 'failed'
+                $report['error'] = (ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome)
+                $safeFailureReport = ConvertTo-AutoUpgradeSafeValue -Value $report -DshHome $resolvedHome
+                Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeFailureReport) + "`n")
+            } catch { }
+        }
         try {
-            Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "FAILED（$txnId · $actualPhase）" `
+            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "FAILED（$txnId · $actualPhase）" `
                 -Summary "候选验证异常终止：$message" `
                 -ProductionState '未动或候选已隔离；先运行恢复命令清理/保留候选，再重试。' `
                 -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
@@ -372,7 +459,12 @@ $nextLine
     try {
         Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.error' -Ok $false -Detail @{ error = $message; txnId = $txnId }
     } catch { }
-    $failure = [ordered]@{ ok = $false; phase = $actualPhase; txnId = $txnId; error = $message }
+    $failure = [ordered]@{
+        ok    = $false
+        phase = $actualPhase
+        txnId = $txnId
+        error = ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome
+    }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure $(if ($txnId) { 2 } else { 1 })
 } finally {

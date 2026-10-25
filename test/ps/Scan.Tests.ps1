@@ -9,6 +9,13 @@ function Invoke-Scan {
     $output = & pwsh -NoProfile -File @Arguments 2>&1 | Out-String
     return [pscustomobject]@{ code = $LASTEXITCODE; text = $output; json = ($output.Trim() -split "`n" | Select-Object -Last 1) } }
 
+function Resolve-ScanReportPath {
+    param($Summary, [string]$HomeDir, [string]$Extension)
+    $leaf = [System.IO.Path]::GetFileName([string]$Summary.report)
+    $name = [System.IO.Path]::ChangeExtension($leaf, $Extension)
+    return (Join-Path $HomeDir "auto-upgrade\reports\$name")
+}
+
 $root = Join-Path $PSScriptRoot '..\..'
 $scan = Join-Path $root 'scripts\Invoke-AutoUpgradeScan.ps1'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
@@ -41,12 +48,16 @@ try {
     $env:FAKE_DUMP_RECORD_HOME = $recordedHome
     Remove-Item Env:FAKE_DUMP_MODE -ErrorAction SilentlyContinue
 
-    $run = Invoke-Scan @($scan, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub, '-DumpTimeoutMs', '5000')
+    $successOutput = Join-Path $tmp 'scan-success.json'
+    $run = Invoke-Scan @($scan, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub, '-DumpTimeoutMs', '5000', '-OutputPath', $successOutput)
     Assert-Equal 0 $run.code 'scan: exit 0'
+    Assert-True ((Get-Content -LiteralPath $successOutput -Raw) -notmatch [regex]::Escape($fixtureHome)) 'scan-cli: OutputPath contains no absolute home path'
     $json = $run.json | ConvertFrom-Json
     Assert-True $json.ok 'scan: ok'
-    $reportJsonPath = [System.IO.Path]::ChangeExtension($json.report, '.json')
+    $reportJsonPath = Resolve-ScanReportPath -Summary $json -HomeDir $fixtureHome -Extension '.json'
     $report = Get-Content -LiteralPath $reportJsonPath -Raw | ConvertFrom-Json
+    Assert-True ($run.text -notmatch [regex]::Escape($fixtureHome)) 'scan-cli: stdout contains no absolute home path'
+    Assert-Match $run.text '\$DSH_HOME' 'scan-cli: stdout uses the home placeholder'
     Assert-Equal 0 $report.profiles.demo.gate.exitCode 'scan: dump exit recorded'
     Assert-True $report.gatesOk 'scan: gate health is reported separately from completion'
     $deps = @($report.profiles.demo.dependencies)
@@ -66,19 +77,76 @@ try {
     $observedHome = if (Test-Path -LiteralPath $recordedHome) { (Get-Content -LiteralPath $recordedHome -Raw).Trim() } else { $null }
     Assert-Equal ([System.IO.Path]::GetFullPath($fixtureHome)) ([System.IO.Path]::GetFullPath($observedHome)) 'scan: dump gate uses explicit home'
 
+    $snapRun = Invoke-Scan @($scan, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-DshCommand', $stub, '-DumpTimeoutMs', '5000')
+    Assert-Equal 0 $snapRun.code 'scan-redaction: snapshot scan succeeds'
+    $snapSummary = $snapRun.json | ConvertFrom-Json
+    $snapReportPath = Resolve-ScanReportPath -Summary $snapSummary -HomeDir $fixtureHome -Extension '.json'
+    $snapRaw = Get-Content -LiteralPath $snapReportPath -Raw
+    Assert-True ($snapRaw -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: JSON report contains no absolute home'
+    Assert-Match $snapRaw '\$DSH_HOME' 'scan-redaction: JSON report uses the home placeholder'
+    $snapMdPath = Resolve-ScanReportPath -Summary $snapSummary -HomeDir $fixtureHome -Extension '.md'
+    $snapMd = Get-Content -LiteralPath $snapMdPath -Raw
+    Assert-True ($snapMd -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: Markdown report contains no absolute home'
+    $latestBaseline = Get-ChildItem -LiteralPath (Join-Path $fixtureHome 'auto-upgrade\baseline') -Filter 'demo-*.json' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    Assert-True ($null -ne $latestBaseline) 'scan-redaction: baseline exists'
+    Assert-True ((Get-Content -LiteralPath $latestBaseline.FullName -Raw) -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: baseline contains no absolute home'
+
     $env:FAKE_DUMP_MODE = 'hang'
     $started = Get-Date
     $slow = Invoke-Scan @($scan, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub, '-DumpTimeoutMs', '1200')
     $elapsed = ((Get-Date) - $started).TotalSeconds
     Assert-Equal 0 $slow.code 'scan: timeout still produces a report'
     $slowSummary = $slow.json | ConvertFrom-Json
-    $slowReportPath = [System.IO.Path]::ChangeExtension($slowSummary.report, '.json')
+    $slowReportPath = Resolve-ScanReportPath -Summary $slowSummary -HomeDir $fixtureHome -Extension '.json'
     $slowJson = Get-Content -LiteralPath $slowReportPath -Raw | ConvertFrom-Json
     Assert-True ($null -eq $slowJson.profiles.demo.gate.exitCode) 'scan: timeout has no exit code'
     Assert-True $slowJson.profiles.demo.gate.timedOut 'scan: timeout flag recorded'
     Assert-Match $slowJson.profiles.demo.gate.note 'timed out' 'scan: timeout reported'
     Assert-True ($slowJson.profiles.demo.gate.durationMs -gt 0) 'scan: gate duration is preserved'
     Assert-True ($elapsed -lt 10) "scan: timeout respected ($([math]::Round($elapsed, 1)) s)"
+
+    # A profile name is a single path segment, never a path traversal primitive.
+    $traversalHome = Join-Path $tmp 'traversal-home'
+    $traversalProfile = Join-Path $traversalHome 'profiles\demo'
+    New-Item -ItemType Directory -Force -Path $traversalProfile | Out-Null
+    Set-Content -Path (Join-Path $traversalProfile 'package.json') -Value '{"name":"demo","dependencies":{}}' -Encoding utf8
+    $traversal = Invoke-Scan @($scan, '-DshHome', $traversalHome, '-Profiles', '..\outside', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 1 $traversal.code 'scan-boundary: traversal profile is rejected'
+    Assert-Match $traversal.text 'invalid profile name' 'scan-boundary: rejection is explicit'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $traversalHome 'auto-upgrade'))) 'scan-boundary: no artifact root is created'
+
+    # Every structured exit must also update an explicit OutputPath.
+    $badProfile = Join-Path $tmp 'bad-home\profiles\bad'
+    New-Item -ItemType Directory -Force -Path $badProfile | Out-Null
+    Set-Content -Path (Join-Path $badProfile 'package.json') -Value '{not-json' -Encoding utf8
+    $failureOutput = Join-Path $tmp 'scan-failure.json'
+    $failureRun = Invoke-Scan @($scan, '-DshHome', (Join-Path $tmp 'bad-home'), '-Profiles', 'bad', '-NoSnapshot', '-DshCommand', $stub, '-OutputPath', $failureOutput)
+    Assert-Equal 1 $failureRun.code 'scan-output: malformed manifest fails'
+    Assert-True (Test-Path -LiteralPath $failureOutput) 'scan-output: failure writes OutputPath'
+    $failureJson = Get-Content -LiteralPath $failureOutput -Raw | ConvertFrom-Json
+    Assert-True (-not $failureJson.ok) 'scan-output: failure file contains the new error'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$failureJson.error)) 'scan-output: failure file is structured'
+
+    $corruptHome = Join-Path $tmp 'corrupt-home'
+    $corruptProfile = Join-Path $corruptHome 'profiles\demo'
+    $corruptTx = Join-Path $corruptHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $corruptProfile, $corruptTx | Out-Null
+    Set-Content -Path (Join-Path $corruptProfile 'package.json') -Value '{"name":"demo","dependencies":{}}' -Encoding utf8
+    Set-Content -Path (Join-Path $corruptTx 'T-corrupt.json') -Value '{bad-json' -Encoding utf8
+    $corruptEntry = Join-Path $corruptHome 'AUTO-UPGRADE-START-HERE.md'
+    Set-Content -Path $corruptEntry -Value 'preserve-existing-recovery' -Encoding utf8
+    $corruptRun = Invoke-Scan @($scan, '-DshHome', $corruptHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 0 $corruptRun.code 'scan-corrupt: scan completes with needs-human status'
+    $corruptSummary = $corruptRun.json | ConvertFrom-Json
+    Assert-Equal 'ATTENTION' $corruptSummary.phase 'scan-corrupt: phase is attention'
+    Assert-Equal 'corrupt-transaction-record' $corruptSummary.attention 'scan-corrupt: corruption is classified'
+    Assert-Equal 1 @($corruptSummary.corruptTransactions).Count 'scan-corrupt: corrupt file is listed'
+    Assert-Equal 'preserve-existing-recovery' (Get-Content -LiteralPath $corruptEntry -Raw).Trim() 'scan-corrupt: existing recovery entry is preserved'
+    $corruptState = Get-Content -LiteralPath (Join-Path $corruptHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'ATTENTION' $corruptState.phase 'scan-corrupt: state is not reset to IDLE'
+    $corruptReportPath = Resolve-ScanReportPath -Summary $corruptSummary -HomeDir $corruptHome -Extension '.json'
+    $corruptReport = Get-Content -LiteralPath $corruptReportPath -Raw | ConvertFrom-Json
+    Assert-True (@($corruptReport.pending | Where-Object { $_.reasonKind -eq 'corrupt-transaction-record' }).Count -eq 1) 'scan-corrupt: pending queue names the corrupt record'
 
     $lockPath = Join-Path $fixtureHome 'auto-upgrade\locks\upgrade.lock'
     $lock = Enter-AutoUpgradeLock -Path $lockPath

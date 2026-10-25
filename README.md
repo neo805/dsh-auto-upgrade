@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.4` (DSH baseline `0.2.1-rc.2`; Web install + RPC scan and Desktop install verified 2026-10-25; producer acceptance and Desktop restart acceptance pending) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.1-rc.5` (DSH baseline `0.2.1-rc.2`; Web RPC + real verify/switch/restore verified 2026-10-25; Desktop installed, restart and producer acceptance pending) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -27,11 +27,11 @@ with a rollback that needs no network and no reinstall.
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
 | Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
 
-Tested end to end on Web with two real upgrades (`clearai-dsh` 0.5.5 → 0.5.6 and
-`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0, one at a time), each followed by a host
-restart and a health check. `0.1.1-rc.4` is covered by 311 PowerShell assertions and 12
-Node tests, including promotion/rollback crash windows and a bounded install fixture.
-The Desktop side is not covered by a real transaction yet.
+Earlier releases were tested end to end on Web with two real upgrades
+(`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
+`0.1.1-rc.5` is covered by 460 PowerShell assertions and 13 Node tests, including stale
+transaction refusal, scan-beside-active, rollback persistence failures, candidate identity
+and report/journal redaction. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -45,7 +45,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.5.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -116,6 +116,8 @@ thing the version gate rejects on upgrade day.
 - Functional regression detection is composition-level today (gates + evidence); a
   tool-level A/B probe matrix is not implemented.
 - Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
+- Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
+  `SkipInstall` shortcut are never promotable without a verified exact target.
 - Not published to npm yet: install from the tarball.
 
 ## Authorship & maintenance

@@ -17,6 +17,20 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 ## Accepted technical residue
 
+- **Process cleanup is observable but not job-object enforced.** `Kill(true)` /
+  `WaitForExit(5000)` results are still not proven by a Job Object, and `BootTimeoutMs`
+  limits URL discovery rather than the whole gate. This must be closed before M2 relies on
+  boot probes; rc.5 records the risk instead of redesigning every gate runner mid-release.
+- **Online scan semantics remain unresolved.** A failed registry lookup can still look like
+  "no update", plugin comparison uses `latest` only, and dump-gate/decision/pending branches
+  are not one decision matrix. Offline remains the default; fix before scheduled online
+  automation.
+- **Candidate completeness is allowlist-based.** Verify copies the shared manifest list,
+  not every possible profile file. Unknown live-only files are neither copied nor rejected
+  as a class; a profile outside the supported layout still needs an explicit inventory check.
+- **Legacy rc.4 transactions have no fingerprints.** They are never used for automatic
+  live-touching Confirm/Commit/Rollback. An in-flight rc.4 transaction should be finished or
+  restored before installing rc.5; otherwise named Restore reports explicit manual recovery.
 - **Host descriptor is not unified.** Host version reads the resolved package on disk; gates
   execute the selected `dsh` command; candidate installs resolve node/pnpm separately. A
   custom `-DshCommand` or unusual portable layout can therefore mix installations. The report

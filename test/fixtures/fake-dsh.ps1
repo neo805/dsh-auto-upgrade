@@ -16,6 +16,11 @@ if ($Rest -contains '--dump-default-config') {
 }
 
 if ($Rest -contains '--port') {
+    if ($env:FAKE_BOOT_WRITE_SETTINGS) {
+        $settings = Join-Path $env:DSH_HOME 'profiles\demo\settings.yaml'
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null
+        Set-Content -LiteralPath $settings -Value "bootWrote: $($env:FAKE_BOOT_WRITE_SETTINGS)" -Encoding utf8
+    }
     if ($env:FAKE_BOOT_MODE -eq 'hang') {
         Start-Sleep -Seconds 600
         exit 0

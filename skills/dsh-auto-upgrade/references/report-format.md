@@ -35,7 +35,7 @@ JSON 侧同一份数据，字段：
     "<name>": {
       "gate": { "gate": "dump-default", "ok": true, "exitCode": 0, "timedOut": false,
                 "warnings": 0, "note": null, "durationMs": 123, "error": null },
-      "snapshot": { "id": "...", "path": "...", "files": 3 },
+      "snapshot": { "id": "...", "path": "$DSH_HOME/auto-upgrade/snapshots/...", "files": 3 },
       "dependencies": [
         { "name": "...", "spec": "...", "kind": "npm|file|git|link|workspace|unknown",
           "installed": "...", "engines": "...", "gate": "ok|version-mismatch|broken|unknown",
@@ -47,6 +47,14 @@ JSON 侧同一份数据，字段：
   "pending": [ { "item": "...", "why": "...", "reasonKind": "...", "options": ["..."] } ]
 }
 ```
+
+## 候选验证报告（`reports/<ts>-verify.json` / `.md`）
+
+`schemaVersion=2`。JSON 以 `gatePassed` 区分闸门结果，以 `finalized` /
+`evidenceComplete` 区分证据是否写完；只有事务记录中显式
+`evidenceComplete=true` 且 `readyToPromote=true` 才可提升。`reportHash` 绑定
+报告文件，报告或事务任一侧不一致都必须拒绝提升。失败报告固定
+`verificationLevel=failed`，不得保留 `verified` / `rehearsed`。
 
 ## 根目录入口文件（`$DSH_HOME/AUTO-UPGRADE-START-HERE.md`）
 

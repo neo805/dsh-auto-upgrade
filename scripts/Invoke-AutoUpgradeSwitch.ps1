@@ -44,14 +44,15 @@ $lock = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    Write-Output (ConvertTo-Json -InputObject $Value -Compress -Depth 8)
+    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
+    Write-Output (ConvertTo-Json -InputObject $safe -Compress -Depth 8)
     exit $Code
 }
 
 function Set-FailureEntry {
     param([string]$Phase, [string]$Summary, [string]$ProductionState, [string[]]$Evidence = @())
     if ($null -eq $record) { return }
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase $Phase `
+    $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase $Phase `
         -Summary $Summary `
         -ProductionState $ProductionState `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)) `
@@ -110,6 +111,7 @@ try {
     # Re-read after acquiring the lock: the phase we saw before waiting may be stale.
     $record = Read-TransactionRecord -Path $recordPath
     $profileName = [string]$record.profile
+    $null = Assert-AutoUpgradeProfileName -Profile $profileName
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $profileName)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
 
@@ -138,36 +140,46 @@ try {
         }
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
         $isAbort = $record.phase -eq 'aborted'
-        Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "IDLE（$(if ($isAbort) { '已终止' } else { '已回滚' }) $TxnId）" `
+        $rollbackEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（$(if ($isAbort) { '已终止' } else { '已回滚' }) $TxnId）" `
             -Summary "事务 $TxnId 已处理：$(if ($isAbort) { '候选已丢弃，生产未动' } else { '生产已恢复为切换前版本' })。" `
             -ProductionState '生产面已恢复；候选/原版证据保留在 auto-upgrade 下。' `
             -RecoveryCommand $recoveryScan `
             -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
             -Now (Get-Date).ToString('o')
+        if (-not $rollbackEntry.written) { throw "rollback entry ownership moved to '$($rollbackEntry.skippedFor)'" }
+        $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
         Write-Result ([ordered]@{ ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId }) 0
     }
 
     if ($mode -eq 'Commit') {
         $completion = Complete-Transaction -Record $record -JournalPath $journalPath
-        Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "IDLE（已提交 $TxnId）" `
+        $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已提交 $TxnId）" `
             -Summary "事务 $TxnId 已提交；现役 profile 保持候选版本。" `
             -ProductionState '已提交：现役目录为已验收版本；原版仍保留在 quarantine/ 下。' `
             -RecoveryCommand $recoveryScan `
             -Evidence ($txEvidence + "`n- 原版：`$DSH_HOME/auto-upgrade/quarantine/$TxnId/original`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
             -Now (Get-Date).ToString('o')
+        if (-not $completion.alreadyCommitted -and -not $entryResult.written) {
+            throw "commit entry ownership moved to '$($entryResult.skippedFor)'"
+        }
+        $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
         Write-Result ([ordered]@{
-                ok = $true; changed = $true; phase = 'committed'; txnId = $TxnId
+                ok = $true; changed = (-not [bool]$completion.alreadyCommitted); phase = 'committed'; txnId = $TxnId
                 alreadyCommitted = [bool]$completion.alreadyCommitted
+                entryUpdated = [bool]$entryResult.written
             }) 0
     }
 
     # -Confirm: promote, optionally postcheck, roll back automatically on failure.
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "SWITCHING（$TxnId）" `
+    $switchEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "SWITCHING（$TxnId）" `
         -Summary "即将执行两次 rename 提升事务 $TxnId。若本文件之后进程中断，生产目录可能停在 rename 之间。" `
         -ProductionState '切换进行中：先不要删除 tx/、shadow/ 或 quarantine/。运行恢复命令判定现场并回退。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)) `
         -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
+    if (-not $switchEntry.written) {
+        throw "switch entry ownership moved to '$($switchEntry.skippedFor)'"
+    }
 
     Invoke-Promote -Record $record -JournalPath $journalPath
 
@@ -180,6 +192,7 @@ try {
                 -Summary "切换后复验失败，已回滚事务 $TxnId。" `
                 -ProductionState '已恢复：现役目录为切换前版本。' `
                 -Evidence @($txEvidence)
+            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
             Write-Result ([ordered]@{
                     ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
                     postcheck = $postcheck; error = 'postcheck failed; rolled back'
@@ -187,12 +200,13 @@ try {
         }
     }
 
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "IDLE（已切换 $TxnId，待复验/提交）" `
+    $promotedEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已切换 $TxnId，待复验/提交）" `
         -Summary "事务 $TxnId 已提升；现役 profile 已是候选版本。确认可用后运行 -Commit 结束事务。" `
         -ProductionState '已动：现役目录已替换，原版在 quarantine/ 下保留。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)) `
         -Evidence ($txEvidence + "`n- 原版：`$DSH_HOME/auto-upgrade/quarantine/$TxnId/original`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
+    if (-not $promotedEntry.written) { throw "promoted entry ownership moved to '$($promotedEntry.skippedFor)'" }
 
     Write-Result ([ordered]@{
             ok        = $true

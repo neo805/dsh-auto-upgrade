@@ -1,0 +1,222 @@
+# Ownership, profile-boundary and fail-closed transaction tests.
+# Run: pwsh -File test/ps/Ownership.Tests.ps1
+
+$ErrorActionPreference = 'Stop'
+. (Join-Path $PSScriptRoot 'TestHarness.ps1')
+
+$root = Join-Path $PSScriptRoot '..\..'
+$coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
+$artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
+$txnModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
+Import-Module $coreModule -Force
+Import-Module $artifactModule -Force
+Import-Module $txnModule -Force
+
+$tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-owner-' + [guid]::NewGuid().ToString('n'))
+$data = Join-Path $tmp 'home\auto-upgrade'
+$journal = Join-Path $data 'journal.jsonl'
+
+function New-ProfileFixture {
+    param([string]$Path, [string]$Version)
+    New-Item -ItemType Directory -Force -Path $Path | Out-Null
+    Set-Content -LiteralPath (Join-Path $Path 'package.json') -Value ('{"name":"demo","dependencies":{"demo-plugin":"' + $Version + '"}}') -Encoding utf8
+}
+
+function Save-RecordFixture {
+    param($Record)
+    Write-TextAtomic -Path $Record.recordPath -Text ((ConvertTo-CanonicalJson -Value $Record) + "`n")
+}
+
+try {
+    # ------------------------------------------------------------ fingerprints
+    $fpProfile = Join-Path $tmp 'fingerprint\profiles\demo'
+    New-ProfileFixture -Path $fpProfile -Version '1.0.0'
+    $fp1 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
+    $fp2 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
+    Assert-Match $fp1 '^[0-9a-f]{64}$' 'fingerprint: full sha256'
+    Assert-Equal $fp1 $fp2 'fingerprint: stable for unchanged manifests'
+    Set-Content -LiteralPath (Join-Path $fpProfile 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
+    $fp3 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
+    Assert-True ($fp1 -ne $fp3) 'fingerprint: content change changes the digest'
+    Remove-Item -LiteralPath (Join-Path $fpProfile 'package.json')
+    $fp4 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
+    Assert-True ($fp3 -ne $fp4) 'fingerprint: missing file is encoded, not ignored'
+
+    # ------------------------------------------------------------ profile boundary
+    foreach ($bad in @('..\outside', '../outside', 'C:\outside', '\\server\share', '.', '..', 'bad/name')) {
+        $threw = $false
+        try { Assert-AutoUpgradeProfileName -Profile $bad } catch { $threw = $true }
+        Assert-True $threw "profile-name: rejects '$bad'"
+    }
+    $goodThrew = $false
+    try { $null = Assert-AutoUpgradeProfileName -Profile 'web-01' } catch { $goodThrew = $true }
+    Assert-True (-not $goodThrew) 'profile-name: accepts a normal single segment'
+
+    # ------------------------------------------------------------ state + entry ownership
+    $stateHome = Join-Path $tmp 'state-home'
+    New-Item -ItemType Directory -Force -Path (Join-Path $stateHome 'auto-upgrade') | Out-Null
+    $null = Set-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'T2'
+    $state = Get-AutoUpgradeState -DshHome $stateHome
+    Assert-Equal 'T2' $state.activeTransaction 'state: active transaction persists'
+
+    $entryPath = Join-Path $stateHome 'AUTO-UPGRADE-START-HERE.md'
+    Set-Content -LiteralPath $entryPath -Value 'placeholder-T2' -Encoding utf8
+    $oldWrite = Set-AutoUpgradeEntryFile -DshHome $stateHome -TxnId 'T1' -Phase 'OLD' -Summary 'old' `
+        -ProductionState 'old' -RecoveryCommand 'restore old' -Evidence 'old' -Now '2026-10-25T00:00:00+08:00'
+    Assert-True (-not $oldWrite.written) 'entry: stale transaction cannot overwrite active entry'
+    Assert-Equal 'placeholder-T2' (Get-Content -LiteralPath $entryPath -Raw).Trim() 'entry: stale write leaves bytes untouched'
+
+    $newWrite = Set-AutoUpgradeEntryFile -DshHome $stateHome -TxnId 'T2' -Phase 'ACTIVE' -Summary 'active' `
+        -ProductionState 'active' -RecoveryCommand 'restore t2' -Evidence 'evidence' -Now '2026-10-25T00:00:01+08:00'
+    Assert-True $newWrite.written 'entry: owning transaction can write'
+    Assert-Match (Get-Content -LiteralPath $entryPath -Raw) 'restore t2' 'entry: owning transaction content present'
+
+    $null = Clear-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'T1'
+    Assert-Equal 'T2' (Get-AutoUpgradeState -DshHome $stateHome).activeTransaction 'state: wrong txn cannot clear active'
+    $null = Clear-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'T2'
+    Assert-Equal $null (Get-AutoUpgradeState -DshHome $stateHome).activeTransaction 'state: owning txn clears active'
+
+    $fallbackHome = Join-Path $tmp 'fallback-home'
+    $fallbackTx = Join-Path $fallbackHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $fallbackTx | Out-Null
+    Set-Content -LiteralPath (Join-Path $fallbackTx 'T2.json') -Value '{"txnId":"T2","phase":"promoted","createdAt":"2026-10-25T03:00:00+08:00"}' -Encoding utf8
+    $fallbackWrite = Set-AutoUpgradeEntryFile -DshHome $fallbackHome -TxnId 'T1' -Phase 'OLD' -Summary 'old' `
+        -ProductionState 'old' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-10-25T03:01:00+08:00'
+    Assert-True (-not $fallbackWrite.written) 'entry: tx records recover ownership when state is missing'
+    Assert-Equal 'T2' $fallbackWrite.skippedFor 'entry: recovered owner is named'
+
+    Set-Content -LiteralPath (Join-Path $fallbackTx 'T2.json') -Value '{"txnId":"T2","phase":"committed","createdAt":"2026-10-25T03:00:00+08:00"}' -Encoding utf8
+    $oldTerminalWrite = Set-AutoUpgradeEntryFile -DshHome $fallbackHome -TxnId 'T1' -Phase 'OLD' -Summary 'old' `
+        -ProductionState 'old' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-10-25T03:02:00+08:00'
+    Assert-True (-not $oldTerminalWrite.written) 'entry: an older retry cannot overwrite a newer terminal entry'
+    $newTerminalWrite = Set-AutoUpgradeEntryFile -DshHome $fallbackHome -TxnId 'T2' -Phase 'NEW' -Summary 'new' `
+        -ProductionState 'new' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-10-25T03:03:00+08:00'
+    Assert-True $newTerminalWrite.written 'entry: the latest terminal transaction can still repair its entry'
+
+    $corruptHome = Join-Path $tmp 'corrupt-home'
+    $corruptTx = Join-Path $corruptHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $corruptTx | Out-Null
+    Set-Content -LiteralPath (Join-Path $corruptTx 'T-corrupt.json') -Value '{bad-json' -Encoding utf8
+    $corruptEntry = Join-Path $corruptHome 'AUTO-UPGRADE-START-HERE.md'
+    Set-Content -LiteralPath $corruptEntry -Value 'preserve-corrupt-entry' -Encoding utf8
+    $corruptWrite = Set-AutoUpgradeEntryFile -DshHome $corruptHome -TxnId 'T1' -Phase 'OLD' -Summary 'old' `
+        -ProductionState 'old' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-10-25T03:04:00+08:00'
+    Assert-True (-not $corruptWrite.written) 'entry: corrupt tx records block an unowned write'
+    Assert-Equal 1 @($corruptWrite.corruptPaths).Count 'entry: corrupt tx path is reported'
+    Assert-Equal 'preserve-corrupt-entry' (Get-Content -LiteralPath $corruptEntry -Raw).Trim() 'entry: corrupt record leaves existing entry untouched'
+
+    # ------------------------------------------------------------ schema + explicit evidence
+    $live = Join-Path $tmp 'tx\profiles\demo'
+    $candidate = Join-Path $data 'shadow\T1\profiles\demo'
+    New-ProfileFixture -Path $live -Version '1.0.0'
+    New-ProfileFixture -Path $candidate -Version '1.1.0'
+    $txn = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $live -CandidatePath $candidate -Now '2026-10-25T01:00:00+08:00' -TxnId 'T1'
+    Assert-Equal 2 $txn.schemaVersion 'txn: schema v2'
+    Assert-Match $txn.baseManifestFingerprint '^[0-9a-f]{64}$' 'txn: base fingerprint recorded'
+    Assert-Equal $false $txn.evidenceComplete 'txn: evidence starts false'
+    Assert-Equal $false $txn.readyToPromote 'txn: ready starts false'
+    $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journal
+    $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
+    Assert-Match $txn.candidateManifestFingerprint '^[0-9a-f]{64}$' 'txn: candidate fingerprint recorded'
+    Assert-True ($txn.baseManifestFingerprint -ne $txn.candidateManifestFingerprint) 'txn: distinct fingerprints'
+    $evidencePath = Join-Path $tmp 'evidence.json'
+    Write-TextAtomic -Path $evidencePath -Text "{`"ok`":true}`n"
+    $evidenceHash = Get-FileHashHex -Path $evidencePath
+
+    $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journal -ReadyToPromote $true `
+        -ReportPath $evidencePath -ReportHash $evidenceHash
+    Assert-Equal 'verified' $txn.phase 'finalizer: phase verified'
+    Assert-Equal $true $txn.evidenceComplete 'finalizer: evidence complete'
+    Assert-Equal $true $txn.readyToPromote 'finalizer: ready true'
+    $plan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True $plan.canExecute 'planner: finalized matching txn is promotable'
+
+    $evidenceBackup = Join-Path $tmp 'evidence-backup.json'
+    Copy-Item -LiteralPath $evidencePath -Destination $evidenceBackup -Force
+    Remove-Item -LiteralPath $evidencePath -Force
+    $missingReportPlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $missingReportPlan.canExecute) 'planner: deleted evidence report is refused'
+    Assert-Match ($missingReportPlan.errors -join ';') 'report' 'planner: missing report is named'
+    Copy-Item -LiteralPath $evidenceBackup -Destination $evidencePath -Force
+    Add-Content -LiteralPath $evidencePath -Value 'tampered' -Encoding utf8
+    $tamperedReportPlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $tamperedReportPlan.canExecute) 'planner: tampered evidence report is refused'
+    Assert-Match ($tamperedReportPlan.errors -join ';') 'hash does not match' 'planner: report hash mismatch is named'
+    Copy-Item -LiteralPath $evidenceBackup -Destination $evidencePath -Force
+
+    $badEvidenceLive = Join-Path $tmp 'bad-evidence\profiles\demo'
+    $badEvidenceCandidate = Join-Path $data 'shadow\bad-evidence\profiles\demo'
+    New-ProfileFixture -Path $badEvidenceLive -Version '3.0.0'
+    New-ProfileFixture -Path $badEvidenceCandidate -Version '3.1.0'
+    $badEvidence = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $badEvidenceLive -CandidatePath $badEvidenceCandidate -Now '2026-10-25T01:30:00+08:00' -TxnId 'T-bad-evidence'
+    $badEvidence = Set-AutoUpgradePhase -Record $badEvidence -Phase 'staged' -JournalPath $journal
+    $badEvidence = Set-AutoUpgradeCandidateFingerprint -Record $badEvidence
+    $hashError = $null
+    try {
+        $null = Complete-AutoUpgradeVerification -Record $badEvidence -JournalPath $journal -ReadyToPromote $true `
+            -ReportPath $evidencePath -ReportHash ('a' * 64)
+    } catch { $hashError = $_.Exception.Message }
+    Assert-Match $hashError 'report hash' 'finalizer: mismatched evidence hash is refused'
+    Assert-Equal 'staged' $badEvidence.phase 'finalizer: refusal leaves the transaction staged'
+
+    $missing = [ordered]@{}
+    foreach ($key in $txn.Keys) { $missing[$key] = $txn[$key] }
+    $missing.Remove('evidenceComplete')
+    $missing.Remove('readyToPromote')
+    $missingPlan = Get-AutoUpgradePromotePlan -Record $missing
+    Assert-True (-not $missingPlan.canExecute) 'planner: missing evidence fields fail closed'
+    Assert-Match ($missingPlan.errors -join ';') 'evidenceComplete' 'planner: missing evidence is named'
+
+    $same = [ordered]@{}
+    foreach ($key in $txn.Keys) { $same[$key] = $txn[$key] }
+    $same['candidateManifestFingerprint'] = $same['baseManifestFingerprint']
+    $samePlan = Get-AutoUpgradePromotePlan -Record $same
+    Assert-True (-not $samePlan.canExecute) 'planner: identical fingerprints are ambiguous'
+
+    Set-Content -LiteralPath (Join-Path $live 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}' -Encoding utf8
+    $stalePlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $stalePlan.canExecute) 'planner: changed live is stale'
+    Assert-Match ($stalePlan.errors -join ';') 'stale' 'planner: stale error is explicit'
+
+    # Restore the matching live before testing quarantine preflight.
+    Set-Content -LiteralPath (Join-Path $live 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    New-Item -ItemType Directory -Force -Path $txn.quarantinePath | Out-Null
+    $quarantinePlan = Get-AutoUpgradePromotePlan -Record $txn
+    Assert-True (-not $quarantinePlan.canExecute) 'planner: existing quarantine target is refused'
+    Remove-Item -Recurse -Force $txn.quarantinePath
+
+    # ------------------------------------------------------------ stale recovery ownership
+    $staleLive = Join-Path $tmp 'stale\profiles\demo'
+    $staleCandidate = Join-Path $tmp 'stale-candidate'
+    New-ProfileFixture -Path $staleLive -Version '1.0.0'
+    New-ProfileFixture -Path $staleCandidate -Version '1.1.0'
+    $stale = New-AutoUpgradeTransaction -DataDir (Join-Path $tmp 'stale-data') -Profile 'demo' -LivePath $staleLive -CandidatePath $staleCandidate -Now '2026-10-25T02:00:00+08:00' -TxnId 'S1'
+    $stale = Set-AutoUpgradePhase -Record $stale -Phase 'staged' -JournalPath (Join-Path $tmp 'stale-data\journal.jsonl')
+    $stale = Set-AutoUpgradeCandidateFingerprint -Record $stale
+    $stale = Complete-AutoUpgradeVerification -Record $stale -JournalPath (Join-Path $tmp 'stale-data\journal.jsonl') -ReadyToPromote $true -ReportPath $evidencePath -ReportHash $evidenceHash
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $stale.quarantinePath) | Out-Null
+    Move-Item -LiteralPath $staleLive -Destination $stale.quarantinePath
+    Move-Item -LiteralPath $staleCandidate -Destination $staleLive
+    $stale.phase = 'promoted'
+    $stale.error = $null
+    Save-RecordFixture -Record $stale
+    # A newer transaction has replaced the live manifest after S1 was promoted.
+    Set-Content -LiteralPath (Join-Path $staleLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"2.0.0"}}' -Encoding utf8
+    $stalePlan = Get-AutoUpgradeRecoveryPlan -Record $stale
+    Assert-Equal 'manual' $stalePlan.action 'recovery: stale live is not treated as this transaction'
+    Assert-Match $stalePlan.reason 'stale|belong|fingerprint' 'recovery: stale reason is explicit'
+
+    $active = @(Get-AutoUpgradeActiveTransactions -DataDir $data)
+    Assert-True ($active.Count -ge 1) 'active: non-terminal transactions are discoverable'
+    Assert-True ($active[0].phase -ne 'committed') 'active: terminal phases are excluded'
+} finally {
+    Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
+}
+
+if ($script:Failures.Count -gt 0) {
+    Write-Host "FAIL ownership: $($script:Failures.Count)/$($script:Assertions) assertions failed" -ForegroundColor Red
+    $script:Failures | ForEach-Object { Write-Host "  ✗ $_" -ForegroundColor Red }
+    exit 1
+}
+Write-Host "PASS ownership: $($script:Assertions) assertions" -ForegroundColor Green
+exit 0

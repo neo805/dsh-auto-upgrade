@@ -29,6 +29,10 @@ Assert-Equal '2' (ConvertTo-CanonicalJson -Value 2) 'canonical: integer'
 Assert-Equal '[]' (ConvertTo-CanonicalJson -Value @()) 'canonical: empty array'
 Assert-Equal '{}' (ConvertTo-CanonicalJson -Value @{}) 'canonical: empty object'
 
+# ---------------------------------------------------------------- safe projection
+$safeShape = ConvertTo-AutoUpgradeSafeValue -Value ([ordered]@{ empty = @(); one = @('x'); two = @('a', 'b') })
+Assert-Equal '{"empty":[],"one":["x"],"two":["a","b"]}' (ConvertTo-CanonicalJson -Value $safeShape) 'safe-value: empty and single-item arrays stay arrays'
+
 # ---------------------------------------------------------------- hashing
 Assert-Equal 'e3b0c442' (Get-ShortHash -Text '' -Length 8) 'hash: empty string sha256 prefix'
 $h1 = Get-ShortHash -Text 'abc'
@@ -113,6 +117,15 @@ try {
 
     $missing = Read-Journal -Path (Join-Path $tmp 'nope.jsonl')
     Assert-Equal 0 $missing.entries.Count 'journal: missing file yields empty'
+
+    $secureHome = Join-Path $tmp 'secure-home'
+    $secureJournal = Join-Path $secureHome 'auto-upgrade\journal.jsonl'
+    Add-JournalEntry -Path $secureJournal -Phase 'CANDIDATE' -Target 'web' -Op 'test.secret' -Ok $false `
+        -Detail @{ error = "token=top-secret under $secureHome\shadow" }
+    $secureText = Get-Content -LiteralPath $secureJournal -Raw
+    Assert-True ($secureText -notmatch 'top-secret') 'journal: credential values are redacted'
+    Assert-True ($secureText -notmatch [regex]::Escape($secureHome)) 'journal: DSH_HOME is replaced'
+    Assert-Match $secureText '\$DSH_HOME' 'journal: placeholder is persisted'
 
     # ------------------------------------------------------------ lock
     $lockPath = Join-Path $tmp 'upgrade.lock'

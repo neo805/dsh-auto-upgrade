@@ -23,6 +23,8 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:PromotablePhases = @('verified')
+$script:TerminalPhases = @('committed', 'rolled-back', 'aborted')
+$script:CurrentSchemaVersion = 2
 
 function Add-Step {
     param($Record, [string]$Name, [hashtable]$Fields = @{})
@@ -34,6 +36,17 @@ function Add-Step {
 function Save-Record {
     param($Record)
     Write-TextAtomic -Path $Record.recordPath -Text ((ConvertTo-CanonicalJson -Value $Record) + "`n")
+}
+
+function Get-RecordField {
+    param($Record, [string]$Name)
+    if ($Record -is [System.Collections.IDictionary]) {
+        if ($Record.Contains($Name)) { return $Record[$Name] }
+        return $null
+    }
+    $prop = $Record.PSObject.Properties[$Name]
+    if ($null -ne $prop) { return $prop.Value }
+    return $null
 }
 
 function Get-VolumeIdentity {
@@ -133,6 +146,43 @@ function Test-ActivatedShape {
     }
 }
 
+function Get-AutoUpgradeFingerprintOwnership {
+    <#
+    .SYNOPSIS  Compare the live/candidate/quarantine manifests with this transaction's proof.
+    .DESCRIPTION  A state pointer is never sufficient: only these raw-byte fingerprints can
+                  prove that a directory still belongs to the transaction about to touch it.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+
+    $base = [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')
+    $candidate = [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')
+    $present = -not [string]::IsNullOrWhiteSpace($base) -and -not [string]::IsNullOrWhiteSpace($candidate)
+    $liveFp = $null
+    $candidateFp = $null
+    $quarantineFp = $null
+    if (Test-Path -LiteralPath $Record.livePath -PathType Container) {
+        $liveFp = Get-ProfileManifestFingerprint -ProfilePath $Record.livePath
+    }
+    if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
+        $candidateFp = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
+    }
+    if (Test-Path -LiteralPath $Record.quarantinePath -PathType Container) {
+        $quarantineFp = Get-ProfileManifestFingerprint -ProfilePath $Record.quarantinePath
+    }
+    return [pscustomobject]@{
+        fingerprintsPresent          = $present
+        base                         = $base
+        candidate                    = $candidate
+        live                         = $liveFp
+        quarantine                   = $quarantineFp
+        liveMatchesBase              = ($present -and $null -ne $liveFp -and $liveFp -eq $base)
+        liveMatchesCandidate         = ($present -and $null -ne $liveFp -and $liveFp -eq $candidate)
+        candidateMatchesVerified     = ($present -and $null -ne $candidateFp -and $candidateFp -eq $candidate)
+        quarantineMatchesBase        = ($present -and $null -ne $quarantineFp -and $quarantineFp -eq $base)
+        distinctFingerprints         = ($present -and $base -ne $candidate)
+    }
+}
+
 function New-AutoUpgradeTransaction {
     <#
     .SYNOPSIS  Create and persist a transaction record in phase `created`.
@@ -147,6 +197,7 @@ function New-AutoUpgradeTransaction {
         [string]$TxnId
     )
 
+    $null = Assert-AutoUpgradeProfileName -Profile $Profile
     $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMddHHmmss')
     $seed = "$Profile|$LivePath|$Now"
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
@@ -157,17 +208,26 @@ function New-AutoUpgradeTransaction {
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
 
     $record = [ordered]@{
-        schemaVersion  = 1
-        txnId          = $TxnId
-        profile        = $Profile
-        phase          = 'created'
-        createdAt      = $Now
-        livePath       = ([System.IO.Path]::GetFullPath($LivePath))
-        candidatePath  = ([System.IO.Path]::GetFullPath($CandidatePath))
-        quarantinePath = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\original")))
-        discardedPath  = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\discarded")))
-        recordPath     = ([System.IO.Path]::GetFullPath((Join-Path $txDir "$TxnId.json")))
-        steps          = @()
+        schemaVersion              = $script:CurrentSchemaVersion
+        fingerprintVersion         = 'manifest-v1'
+        txnId                      = $TxnId
+        profile                    = $Profile
+        phase                      = 'created'
+        createdAt                  = $Now
+        livePath                   = ([System.IO.Path]::GetFullPath($LivePath))
+        candidatePath              = ([System.IO.Path]::GetFullPath($CandidatePath))
+        quarantinePath             = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\original")))
+        discardedPath              = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\discarded")))
+        recordPath                 = ([System.IO.Path]::GetFullPath((Join-Path $txDir "$TxnId.json")))
+        baseManifestFingerprint    = (Get-ProfileManifestFingerprint -ProfilePath $LivePath)
+        candidateManifestFingerprint = $null
+        evidenceComplete           = $false
+        readyToPromote             = $false
+        verificationLevel          = 'pending'
+        reportPath                 = $null
+        reportHash                 = $null
+        target                     = $null
+        steps                      = @()
     }
     Add-Step -Record $record -Name 'create'
     Save-Record -Record $record
@@ -177,7 +237,7 @@ function New-AutoUpgradeTransaction {
 function Set-AutoUpgradePhase {
     param(
         [Parameter(Mandatory = $true)]$Record,
-        [Parameter(Mandatory = $true)][ValidateSet('created', 'staged', 'rehearsed', 'verified', 'aborted')][string]$Phase,
+        [Parameter(Mandatory = $true)][ValidateSet('created', 'staged', 'rehearsed', 'aborted')][string]$Phase,
         [Parameter(Mandatory = $true)][string]$JournalPath
     )
     $Record.phase = $Phase
@@ -185,6 +245,79 @@ function Set-AutoUpgradePhase {
     Save-Record -Record $Record
     Add-JournalEntry -Path $JournalPath -Phase $Phase -Target $Record.txnId -Op "phase.$Phase" -Ok $true
     return $Record
+}
+
+function Set-AutoUpgradeCandidateFingerprint {
+    <# .SYNOPSIS Freeze the staged candidate identity after installation finishes. #>
+    param([Parameter(Mandatory = $true)]$Record)
+    $Record.candidateManifestFingerprint = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
+    Add-Step -Record $Record -Name 'candidate-fingerprint'
+    Save-Record -Record $Record
+    return $Record
+}
+
+function Complete-AutoUpgradeVerification {
+    <#
+    .SYNOPSIS  The only transition into verified/rehearsed, after report and entry exist.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][bool]$ReadyToPromote,
+        [Parameter(Mandatory = $true)][string]$ReportPath,
+        [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash,
+        [ValidateSet('verified', 'rehearsed')][string]$VerificationLevel = 'verified'
+    )
+    if ([int](Get-RecordField -Record $Record -Name 'schemaVersion') -ne $script:CurrentSchemaVersion) {
+        throw 'verification: transaction schema is not current'
+    }
+    if ($Record.phase -notin @('staged', 'rehearsed')) {
+        throw "verification: phase '$($Record.phase)' cannot be finalised"
+    }
+    if ([string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')) -or
+        [string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint'))) {
+        throw 'verification: manifest fingerprints are incomplete'
+    }
+    $currentCandidate = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
+    if ($currentCandidate -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
+        throw 'verification: candidate manifest changed after its fingerprint was frozen'
+    }
+    if ($ReadyToPromote -and $VerificationLevel -ne 'verified') {
+        throw 'verification: only a verified transaction can be ready to promote'
+    }
+    if (-not (Test-Path -LiteralPath $ReportPath -PathType Leaf)) {
+        throw 'verification: evidence report does not exist'
+    }
+    $actualReportHash = Get-FileHashHex -Path $ReportPath
+    if ($actualReportHash -cne $ReportHash) {
+        throw 'verification: evidence report hash does not match'
+    }
+    if ($ReadyToPromote) {
+        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+        if (-not $ownership.distinctFingerprints) {
+            throw 'verification: base and candidate manifest fingerprints are identical'
+        }
+    }
+    $Record.phase = $VerificationLevel
+    $Record.verificationLevel = $VerificationLevel
+    $Record.evidenceComplete = $true
+    $Record.readyToPromote = [bool]$ReadyToPromote
+    $Record.reportPath = $ReportPath
+    $Record.reportHash = $ReportHash
+    Add-Step -Record $Record -Name 'verify-finalize'
+    Save-Record -Record $Record
+    Add-JournalEntry -Path $JournalPath -Phase $VerificationLevel -Target $Record.txnId -Op 'verify.finalize' -Ok $true -Detail @{
+        readyToPromote = [bool]$ReadyToPromote
+        reportHash     = $ReportHash
+    }
+    return $Record
+}
+
+function Get-AutoUpgradeActiveTransactions {
+    <# .SYNOPSIS Read non-terminal transaction records; state.json is only a cache. #>
+    param([Parameter(Mandatory = $true)][string]$DataDir)
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir $DataDir
+    return @($inventory.records | Where-Object { [string]$_.phase -notin $script:TerminalPhases })
 }
 
 function Get-AutoUpgradePromotePlan {
@@ -196,33 +329,76 @@ function Get-AutoUpgradePromotePlan {
     $errors = [System.Collections.Generic.List[string]]::new()
     $phase = [string]$Record.phase
     $phaseOk = $script:PromotablePhases -contains $phase
-    $evidenceComplete = $true
-    if ($Record -is [System.Collections.IDictionary] -and $Record.Contains('evidenceComplete')) {
-        $evidenceComplete = [bool]$Record['evidenceComplete']
-    }
+    $schemaVersion = [int](Get-RecordField -Record $Record -Name 'schemaVersion')
+    $evidenceComplete = [bool](Get-RecordField -Record $Record -Name 'evidenceComplete')
+    $readyToPromote = [bool](Get-RecordField -Record $Record -Name 'readyToPromote')
+    $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')
+    $reportHash = [string](Get-RecordField -Record $Record -Name 'reportHash')
     $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container
     $candidateExists = Test-Path -LiteralPath $Record.candidatePath -PathType Container
+    $quarantineExists = Test-Path -LiteralPath $Record.quarantinePath -PathType Container
     $sameVolume = $false
     if ($phaseOk -and $liveExists -and $candidateExists) {
         try { $sameVolume = Test-SameVolume -PathA $Record.livePath -PathB $Record.candidatePath }
         catch { $errors.Add("volume: $($_.Exception.Message)") }
     }
+    if ($schemaVersion -ne $script:CurrentSchemaVersion) { $errors.Add("schemaVersion '$schemaVersion' is not current") }
     if (-not $phaseOk) { $errors.Add("phase '$phase' is not promotable (need 'verified')") }
-    if (-not $evidenceComplete) { $errors.Add('verification evidence has not been finalized') }
+    if (-not $evidenceComplete) { $errors.Add('verification evidence has not been finalized (evidenceComplete)') }
+    if (-not $readyToPromote) { $errors.Add('verification is not ready to promote (readyToPromote)') }
+    if ([string]::IsNullOrWhiteSpace($reportPath)) {
+        $errors.Add('verification report path is missing')
+    } elseif (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+        $errors.Add("verification report is missing at $reportPath")
+    } elseif ([string]::IsNullOrWhiteSpace($reportHash)) {
+        $errors.Add('verification report hash is missing')
+    } else {
+        try {
+            if ((Get-FileHashHex -Path $reportPath) -cne $reportHash) {
+                $errors.Add('verification report hash does not match')
+            }
+        } catch {
+            $errors.Add("verification report cannot be read: $($_.Exception.Message)")
+        }
+    }
     if (-not $liveExists) { $errors.Add("live profile directory is missing at $($Record.livePath)") }
     if (-not $candidateExists) { $errors.Add("candidate directory is missing at $($Record.candidatePath)") }
+    if ($quarantineExists) { $errors.Add("quarantine target already exists at $($Record.quarantinePath)") }
+    if ($liveExists -and $candidateExists -and $phaseOk) {
+        try {
+            $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+            if (-not $ownership.fingerprintsPresent) {
+                $errors.Add('transaction fingerprints are missing; re-run Verify instead of promoting')
+            } else {
+                if (-not $ownership.distinctFingerprints) {
+                    $errors.Add('candidate and live manifest fingerprints are identical; transaction identity is ambiguous')
+                }
+                if (-not $ownership.liveMatchesBase) {
+                    $errors.Add('stale transaction: live manifest no longer matches the verified base')
+                }
+                if (-not $ownership.candidateMatchesVerified) {
+                    $errors.Add('candidate manifest changed after verification')
+                }
+            }
+        } catch {
+            $errors.Add("fingerprint: $($_.Exception.Message)")
+        }
+    }
     if ($liveExists -and $candidateExists -and -not $sameVolume -and $errors.Count -eq 0) {
         $errors.Add('candidate and live profile are on different volumes; refusing a non-atomic swap')
     }
     return [pscustomobject]@{
-        canExecute      = ($errors.Count -eq 0)
-        errors          = $errors.ToArray()
-        phase           = $phase
-        liveExists      = $liveExists
-        candidateExists = $candidateExists
-        sameVolume      = $sameVolume
+        canExecute       = ($errors.Count -eq 0)
+        errors           = $errors.ToArray()
+        phase            = $phase
+        liveExists       = $liveExists
+        candidateExists  = $candidateExists
+        quarantineExists = $quarantineExists
+        sameVolume       = $sameVolume
         evidenceComplete = $evidenceComplete
-        steps           = @(
+        readyToPromote   = $readyToPromote
+        schemaVersion    = $schemaVersion
+        steps            = @(
             "rename $($Record.livePath) -> $($Record.quarantinePath)"
             "rename $($Record.candidatePath) -> $($Record.livePath)"
         )
@@ -325,9 +501,15 @@ function Invoke-Promote {
             $Record.phase = 'rolled-back'
             $Record.error = $promoteError
             Add-Step -Record $Record -Name 'promote-compensated' -Fields @{ compensated = $compensated }
-            Save-Record -Record $Record
-            Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'promote.failed' -Ok $false -Detail @{ error = $promoteError; compensated = $compensated }
-            throw "promote failed: $promoteError"
+            $persistenceError = $null
+            try {
+                Save-Record -Record $Record
+                Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'promote.failed' -Ok $false -Detail @{ error = $promoteError; compensated = $compensated }
+            } catch {
+                $persistenceError = $_.Exception.Message
+            }
+            $suffix = if ($persistenceError) { " / state persistence failed: $persistenceError" } else { '' }
+            throw "promote failed: $promoteError$suffix"
         }
 
         $Record.phase = 'failed'
@@ -337,10 +519,18 @@ function Invoke-Promote {
             compensated       = $compensated
             liveExists        = $liveExists
             quarantineExists  = $quarantineExists
+            originalError     = $promoteError
+            compensationError = $compensationError
         }
-        Save-Record -Record $Record
-        Add-JournalEntry -Path $JournalPath -Phase 'failed' -Target $Record.txnId -Op 'promote.failed' -Ok $false -Detail @{ error = $Record.error; compensated = $compensated }
-        throw "promote failed and did not return production to a known state: $($Record.error)"
+        $persistenceError = $null
+        try {
+            Save-Record -Record $Record
+            Add-JournalEntry -Path $JournalPath -Phase 'failed' -Target $Record.txnId -Op 'promote.failed' -Ok $false -Detail @{ error = $Record.error; compensated = $compensated }
+        } catch {
+            $persistenceError = $_.Exception.Message
+        }
+        $suffix = if ($persistenceError) { " / state persistence failed: $persistenceError" } else { '' }
+        throw "promote failed and did not return production to a known state: $($Record.error)$suffix"
     }
 }
 
@@ -362,6 +552,15 @@ function Get-AutoUpgradeRecoveryPlan {
     $candidateExists = Test-Path -LiteralPath $Record.candidatePath -PathType Container
     $quarantineExists = Test-Path -LiteralPath $Record.quarantinePath -PathType Container
     $discarded = Get-DiscardedEvidence -Record $Record
+    $ownership = $null
+    $ownershipError = $null
+    if ($liveExists -or $quarantineExists) {
+        try { $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record }
+        catch { $ownershipError = $_.Exception.Message }
+    }
+    if ($ownershipError) {
+        return [pscustomobject]@{ action = 'manual'; reason = "fingerprint check failed: $ownershipError" }
+    }
 
     if ($phase -in @('rolled-back', 'aborted')) {
         if (-not $liveExists) {
@@ -384,19 +583,37 @@ function Get-AutoUpgradeRecoveryPlan {
             if ($discarded.exists) {
                 return [pscustomobject]@{ action = 'manual'; reason = 'rollback left live, quarantine and discarded evidence all present' }
             }
+            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'rollback intent has no manifest fingerprints; manual recovery required' }
+            }
+            if (-not $ownership.liveMatchesCandidate -or -not $ownership.quarantineMatchesBase) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback: live/quarantine no longer match this transaction fingerprint' }
+            }
             return [pscustomobject]@{ action = 'rollback-activated'; reason = 'rollback intent exists; retry the interrupted rollback' }
         }
         if ($liveExists -and $discarded.exists) {
+            if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBase) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base fingerprint' }
+            }
             return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'original is live and discarded candidate proves rollback completed before the record was updated' }
         }
         return [pscustomobject]@{ action = 'manual'; reason = 'rollback intent has no quarantine and no complete discarded evidence' }
     }
 
     if ($quarantineExists) {
+        if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.quarantineMatchesBase) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: quarantine no longer matches the verified base fingerprint' }
+        }
         if (-not $liveExists) {
             return [pscustomobject]@{ action = 'restore-original'; reason = 'live is missing; quarantine holds the original' }
         }
         if (-not $candidateExists) {
+            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'legacy transaction has no manifest fingerprints; manual recovery required' }
+            }
+            if (-not $ownership.liveMatchesCandidate) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: live no longer matches the verified candidate fingerprint' }
+            }
             return [pscustomobject]@{ action = 'rollback-activated'; reason = 'candidate is live; quarantine holds the original' }
         }
         return [pscustomobject]@{ action = 'manual'; reason = 'live, candidate and quarantine all exist; refusing to guess' }
@@ -409,6 +626,9 @@ function Get-AutoUpgradeRecoveryPlan {
         return [pscustomobject]@{ action = 'abort'; reason = 'candidate exists but production was never displaced' }
     }
     if ($discarded.exists) {
+        if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBase) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base fingerprint' }
+        }
         return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'live is present and discarded evidence proves an interrupted rollback completed' }
     }
     if ($phase -eq 'promoted') {
@@ -482,33 +702,53 @@ function Invoke-RollbackTransaction {
             }
 
             Move-Directory -From $Record.livePath -To $discarded
-            Add-Step -Record $Record -Name 'rollback-discard' -Fields @{ discarded = $discarded }
-            Save-Record -Record $Record
-            Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.discard' -Ok $true
 
             try {
                 Move-Directory -From $Record.quarantinePath -To $Record.livePath
             } catch {
                 $originalError = $_.Exception.Message
+                $compensationError = $null
                 $restored = $false
                 try {
                     # Put the promoted candidate back so the profile is never missing.
                     Move-Directory -From $discarded -To $Record.livePath
                     $restored = $true
-                } catch { }
+                } catch {
+                    $compensationError = $_.Exception.Message
+                }
 
                 $Record.phase = 'failed'
-                $Record.error = "rollback failed: $originalError / candidate-restored=$restored; recovery required"
-                Add-Step -Record $Record -Name 'rollback-failed' -Fields @{ candidateRestored = $restored }
-                Save-Record -Record $Record
-                Add-JournalEntry -Path $JournalPath -Phase 'failed' -Target $Record.txnId -Op 'rollback.failed' -Ok $false -Detail @{ error = $Record.error }
-                throw $Record.error
+                $detail = if ($compensationError) { " / candidate restore failed: $compensationError" } else { '' }
+                $Record.error = "rollback failed: $originalError / candidate-restored=$restored$detail; recovery required"
+                Add-Step -Record $Record -Name 'rollback-failed' -Fields @{
+                    candidateRestored = $restored
+                    originalError     = $originalError
+                    compensationError = $compensationError
+                }
+                $persistenceError = $null
+                try {
+                    Save-Record -Record $Record
+                    Add-JournalEntry -Path $JournalPath -Phase 'failed' -Target $Record.txnId -Op 'rollback.failed' -Ok $false -Detail @{ error = $Record.error }
+                } catch {
+                    $persistenceError = $_.Exception.Message
+                }
+                $suffix = if ($persistenceError) { " / state persistence failed: $persistenceError" } else { '' }
+                throw ($Record.error + $suffix)
             }
 
+            # Both renames are complete, so production is back on the original. Persist
+            # after the safety-critical restore; a write failure must not widen the window
+            # in which live is missing.
             $Record.phase = 'rolled-back'
+            Add-Step -Record $Record -Name 'rollback-discard' -Fields @{ discarded = $discarded }
             Add-Step -Record $Record -Name 'rollback-restore'
-            Save-Record -Record $Record
-            Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'rollback.restore' -Ok $true
+            try {
+                Save-Record -Record $Record
+                Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.discard' -Ok $true
+                Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'rollback.restore' -Ok $true
+            } catch {
+                throw "rollback restored production but state persistence failed: $($_.Exception.Message)"
+            }
             return
         }
         'close-rolled-back' {
@@ -530,6 +770,12 @@ function Complete-Transaction {
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$JournalPath
     )
+    if ($Record.phase -eq 'committed') {
+        # Idempotent retry is a journal/entry repair only. The live profile may already
+        # belong to a later transaction, so no fingerprint or shape claim is made here.
+        try { Add-JournalEntry -Path $JournalPath -Phase 'committed' -Target $Record.txnId -Op 'commit.retry' -Ok $true } catch { }
+        return [pscustomobject]@{ alreadyCommitted = $true; phase = 'committed' }
+    }
     if ($Record.phase -eq 'promoting') {
         $plan = Get-AutoUpgradeRecoveryPlan -Record $Record
         if ($plan.action -ne 'rollback-activated') {
@@ -546,12 +792,12 @@ function Complete-Transaction {
     if (-not $shape.ok) {
         throw "commit: live/quarantine/candidate shape is not an activated transaction (live=$($shape.liveExists) quarantine=$($shape.quarantineExists) candidate=$($shape.candidateExists))"
     }
-
-    if ($Record.phase -eq 'committed') {
-        # A previous attempt persisted committed but may have died before journal/entry
-        # convergence. It is safe to report success and let the caller rewrite the entry.
-        try { Add-JournalEntry -Path $JournalPath -Phase 'committed' -Target $Record.txnId -Op 'commit.retry' -Ok $true } catch { }
-        return [pscustomobject]@{ alreadyCommitted = $true; phase = 'committed' }
+    $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+    if (-not $ownership.fingerprintsPresent) {
+        throw 'commit: transaction fingerprints are missing; manual recovery required'
+    }
+    if (-not $ownership.liveMatchesCandidate -or -not $ownership.quarantineMatchesBase) {
+        throw 'commit: stale transaction: live/quarantine no longer match this transaction fingerprint'
     }
     if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
 
@@ -573,6 +819,10 @@ Export-ModuleMember -Function @(
     'Test-SameVolume'
     'New-AutoUpgradeTransaction'
     'Set-AutoUpgradePhase'
+    'Set-AutoUpgradeCandidateFingerprint'
+    'Complete-AutoUpgradeVerification'
+    'Get-AutoUpgradeActiveTransactions'
+    'Get-AutoUpgradeFingerprintOwnership'
     'Get-AutoUpgradePromotePlan'
     'Invoke-Promote'
     'Get-AutoUpgradeRecoveryPlan'

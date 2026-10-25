@@ -30,10 +30,12 @@ $journalPath = Join-Path $dataDir 'journal.jsonl'
 $txDir = Join-Path $dataDir 'tx'
 $record = $null
 $lock = $null
+$mutationStarted = $false
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    Write-Output (ConvertTo-Json -InputObject $Value -Compress -Depth 8)
+    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
+    Write-Output (ConvertTo-Json -InputObject $safe -Compress -Depth 8)
     exit $Code
 }
 
@@ -70,6 +72,7 @@ try {
         Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = "transaction '$TxnId' not found" }) 1
     }
     $record = Read-TransactionRecord -Path $recordPath
+    $null = Assert-AutoUpgradeProfileName -Profile ([string]$record.profile)
     $plan = Get-AutoUpgradeRecoveryPlan -Record $record
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $record.profile)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
@@ -88,10 +91,32 @@ try {
             }) 2
     }
 
+    if ($plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')) {
+        $mutationStarted = $true
+    }
     Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
 
     if ($plan.action -eq 'noop') {
-        # Do not let an old terminal transaction overwrite the entry of a newer one.
+        # A previous rollback may have restored the profile but failed to persist its
+        # entry/active cleanup. Repair only when this transaction still owns the pointer;
+        # an older terminal transaction must never overwrite a newer owner.
+        $state = Get-AutoUpgradeState -DshHome $resolvedHome
+        $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+        if ($owner -eq $TxnId) {
+            $restored = $record.phase -eq 'rolled-back'
+            $repairEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
+                -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
+                -ProductionState '生产面可用；入口在失败后已由幂等恢复补齐。' `
+                -RecoveryCommand $recoveryScan `
+                -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now (Get-Date).ToString('o')
+            if (-not $repairEntry.written) { throw "restore entry repair was skipped for '$($repairEntry.skippedFor)'" }
+            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
+            Write-Result ([ordered]@{
+                    ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId
+                    message = 'terminal transaction entry and active owner repaired'
+                }) 0
+        }
         Write-Result ([ordered]@{
                 ok = $true; changed = $false; phase = $record.phase; txnId = $TxnId
                 message = 'transaction was already terminal; entry file left untouched'
@@ -99,12 +124,14 @@ try {
     }
 
     $restored = $record.phase -eq 'rolled-back'
-    Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "IDLE（已恢复 $TxnId）" `
+    $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
         -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
         -ProductionState '生产面可用；如需再次升级，重新跑 verify 生成新候选。' `
         -RecoveryCommand $recoveryScan `
         -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
+    if (-not $entryResult.written) { throw "restore entry ownership moved to '$($entryResult.skippedFor)'" }
+    $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
 
     Write-Result ([ordered]@{ ok = $true; changed = $true; phase = $record.phase; txnId = $TxnId }) 0
 } catch {
@@ -120,7 +147,7 @@ try {
     $entryError = $null
     if ($null -ne $record) {
         try {
-            Set-AutoUpgradeEntryFile -DshHome $resolvedHome -Phase "FAILED（$TxnId · $actualPhase）" `
+            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "FAILED（$TxnId · $actualPhase）" `
                 -Summary "恢复操作失败：$message" `
                 -ProductionState "事务实际阶段为 $actualPhase；先读 tx/journal 判断现场，不要手工删除目录。" `
                 -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun')) `
@@ -129,7 +156,7 @@ try {
         } catch { $entryError = $_.Exception.Message }
     }
     $failure = [ordered]@{
-        ok = $false; changed = $false; phase = $actualPhase; txnId = $TxnId; error = $message
+        ok = $false; changed = [bool]$mutationStarted; phase = $actualPhase; txnId = $TxnId; error = $message
     }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure 2

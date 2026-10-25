@@ -29,9 +29,10 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 ```
 
-脚本输出一行 JSON（`ok / phase / targets / evidence / next`），并在
-`$DSH_HOME/auto-upgrade/reports/` 落一份 Markdown。它**零模型调用**：只读文件、
-只跑 `dsh --dump-default-config` 这类静态闸门。
+脚本输出一行 JSON（`ok / status / gatesOk / phase / generatedAt / dsh / profiles /
+pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**零模型调用**：
+只读文件、只跑 `dsh --dump-default-config` 这类静态闸门。报告中机器路径与凭据值
+已经过持久化脱敏；原始路径只保留在事务记录中供恢复使用。
 
 ## 2. 逐目标过六道门
 

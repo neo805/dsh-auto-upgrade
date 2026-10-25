@@ -16,22 +16,74 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 $script:MaxSnapshotFileBytes = 1MB
 # Only live configuration is worth snapshotting. Profiles accumulate hand-made
 # `*.bak-*` copies and runtime ledgers; capturing them would bloat snapshots and make
-# a restore resurrect stale backups.
-$script:ManifestFileNames = @(
-    'package.json'
-    'cordis.patch.yml'
-    'cordis.yml'
-    'pnpm-workspace.yaml'
-    'pnpm-lock.yaml'
-    'settings.yaml'
-    'compatibility.json'
-)
+# a restore resurrect stale backups. The list lives in Core so snapshots and
+# transaction fingerprints cannot drift.
+$script:ManifestFileNames = @(Get-AutoUpgradeManifestFileNames)
 # Literal placeholder used in generated documents; never expand the real home into them.
 $script:HomePlaceholder = '$DSH_HOME'
 
 function Get-ProfileManifestFileNames {
     <# .SYNOPSIS Shared allowlist of live profile configuration files. #>
     return @($script:ManifestFileNames)
+}
+
+function Get-AutoUpgradeState {
+    <# .SYNOPSIS Read the merged global state; a missing file is an empty state. #>
+    param([Parameter(Mandatory = $true)][string]$DshHome)
+    $path = Join-Path (Join-Path $DshHome 'auto-upgrade') 'state.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        return [ordered]@{ schemaVersion = 1 }
+    }
+    $state = Get-JsonFile -Path $path
+    if ($null -eq $state) { return [ordered]@{ schemaVersion = 1 } }
+    return $state
+}
+
+function Set-AutoUpgradeStateValues {
+    <#
+    .SYNOPSIS  Merge explicit values into state.json; never replace unrelated fields.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Values
+    )
+    $state = Get-AutoUpgradeState -DshHome $DshHome
+    foreach ($key in $Values.Keys) { $state[$key] = $Values[$key] }
+    $state['schemaVersion'] = 1
+    $state['updatedAt'] = (Get-Date).ToString('o')
+    $path = Join-Path (Join-Path $DshHome 'auto-upgrade') 'state.json'
+    Write-TextAtomic -Path $path -Text ((ConvertTo-CanonicalJson -Value $state) + "`n")
+    return $state
+}
+
+function Set-AutoUpgradeActiveTransaction {
+    <# .SYNOPSIS Point global entry ownership at a transaction; callers hold the lock. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$TxnId
+    )
+    return (Set-AutoUpgradeStateValues -DshHome $DshHome -Values ([ordered]@{
+                phase             = 'ACTIVE'
+                activeTransaction = $TxnId
+            }))
+}
+
+function Clear-AutoUpgradeActiveTransaction {
+    <#
+    .SYNOPSIS  Compare-and-clear ownership, so an old transaction cannot erase a newer one.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$TxnId
+    )
+    $state = Get-AutoUpgradeState -DshHome $DshHome
+    $active = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+    if ([string]::IsNullOrWhiteSpace($active) -or $active -ne $TxnId) { return $false }
+    $null = Set-AutoUpgradeStateValues -DshHome $DshHome -Values ([ordered]@{
+            phase             = 'IDLE'
+            activeTransaction = $null
+        })
+    return $true
 }
 
 function New-ProfileSnapshot {
@@ -46,6 +98,7 @@ function New-ProfileSnapshot {
         [AllowNull()][string]$DshVersion
     )
 
+    $null = Assert-AutoUpgradeProfileName -Profile $Profile
     $profileDir = Join-Path $DshHome (Join-Path 'profiles' $Profile)
     if (-not (Test-Path -LiteralPath $profileDir)) {
         throw "snapshot: profile directory not found: $Profile"
@@ -66,7 +119,7 @@ function New-ProfileSnapshot {
 
     $core = [ordered]@{ profile = $Profile; files = $entries }
     $id = New-SnapshotId -Profile $Profile -Now $Now -ManifestJson (ConvertTo-CanonicalJson -Value $core)
-    $snapshotDir = Join-Path $SnapshotRoot $id
+    $snapshotDir = Assert-AutoUpgradePathWithin -Path (Join-Path $SnapshotRoot $id) -Root $SnapshotRoot
     $filesDir = Join-Path $snapshotDir 'files'
     New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
 
@@ -128,7 +181,8 @@ function Write-ScanReport {
     #>
     param(
         [Parameter(Mandatory = $true)]$Result,
-        [Parameter(Mandatory = $true)][string]$Path
+        [Parameter(Mandatory = $true)][string]$Path,
+        [string]$DshHome
     )
 
     $lines = [System.Collections.Generic.List[string]]::new()
@@ -195,7 +249,8 @@ function Write-ScanReport {
     $lines.Add("---")
     $lines.Add("证据：``$($Result.evidenceRoot)`` · 扫描耗时 $($Result.durationMs) ms")
 
-    Write-TextAtomic -Path $Path -Text (($lines -join "`n") + "`n")
+    $text = ConvertTo-AutoUpgradeSafeText -Text (($lines -join "`n") + "`n") -DshHome $DshHome
+    Write-TextAtomic -Path $Path -Text $text
 }
 
 function Format-AutoUpgradeCommand {
@@ -249,6 +304,26 @@ reports/ 里最新一份报告一起给它。**先别重启 DSH**，让它先读
 "@
 }
 
+function Get-AutoUpgradeEntryOwner {
+    <# .SYNOPSIS Recover entry ownership from tx records when state.json is missing. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [switch]$IncludeTerminal
+    )
+    $state = Get-AutoUpgradeState -DshHome $DshHome
+    $stateOwner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir (Join-Path $DshHome 'auto-upgrade')
+    $corruptPaths = @($inventory.corruptPaths)
+    if (-not [string]::IsNullOrWhiteSpace($stateOwner)) {
+        return [pscustomobject]@{ owner = $stateOwner; stateOwner = $stateOwner; corruptPaths = $corruptPaths }
+    }
+    $candidates = @($inventory.records |
+            Where-Object { $IncludeTerminal -or [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') } |
+            Sort-Object createdAt -Descending)
+    $owner = if ($candidates.Count -gt 0) { [string]$candidates[0].txnId } else { $null }
+    return [pscustomobject]@{ owner = $owner; stateOwner = $null; corruptPaths = $corruptPaths }
+}
+
 function Set-AutoUpgradeEntryFile {
     <#
     .SYNOPSIS  Rewrite $DSH_HOME/AUTO-UPGRADE-START-HERE.md — the four answers, no DSH needed.
@@ -260,16 +335,49 @@ function Set-AutoUpgradeEntryFile {
         [Parameter(Mandatory = $true)][string]$ProductionState,
         [Parameter(Mandatory = $true)][string]$RecoveryCommand,
         [Parameter(Mandatory = $true)][string]$Evidence,
-        [Parameter(Mandatory = $true)][string]$Now
+        [Parameter(Mandatory = $true)][string]$Now,
+        [string]$TxnId
     )
 
-    $text = Format-AutoUpgradeEntryText -Phase $Phase -Summary $Summary -ProductionState $ProductionState `
-        -RecoveryCommand $RecoveryCommand -Evidence $Evidence -Now $Now
+    $ownerInfo = Get-AutoUpgradeEntryOwner -DshHome $DshHome
+    $active = [string]$ownerInfo.owner
+    if (-not [string]::IsNullOrWhiteSpace($active) -and $active -ne $TxnId) {
+        return [pscustomobject]@{ written = $false; skippedFor = $active; owner = $TxnId; corruptPaths = @($ownerInfo.corruptPaths) }
+    }
+    if ([string]::IsNullOrWhiteSpace($ownerInfo.stateOwner) -and @($ownerInfo.corruptPaths).Count -gt 0) {
+        return [pscustomobject]@{
+            written     = $false
+            skippedFor  = $null
+            owner       = $TxnId
+            corruptPaths = @($ownerInfo.corruptPaths)
+            reason      = 'corrupt-transaction-record'
+        }
+    }
+    if ([string]::IsNullOrWhiteSpace($active) -and -not [string]::IsNullOrWhiteSpace($TxnId)) {
+        $latestInfo = Get-AutoUpgradeEntryOwner -DshHome $DshHome -IncludeTerminal
+        $latest = [string]$latestInfo.owner
+        if (-not [string]::IsNullOrWhiteSpace($latest) -and $latest -ne $TxnId) {
+            return [pscustomobject]@{ written = $false; skippedFor = $latest; owner = $TxnId; corruptPaths = @($latestInfo.corruptPaths) }
+        }
+    }
+
+    $safePhase = ConvertTo-AutoUpgradeSafeText -Text $Phase -DshHome $DshHome
+    $safeSummary = ConvertTo-AutoUpgradeSafeText -Text $Summary -DshHome $DshHome
+    $safeProduction = ConvertTo-AutoUpgradeSafeText -Text $ProductionState -DshHome $DshHome
+    $safeRecovery = ConvertTo-AutoUpgradeSafeText -Text $RecoveryCommand -DshHome $DshHome
+    $safeEvidence = ConvertTo-AutoUpgradeSafeText -Text $Evidence -DshHome $DshHome
+    $text = Format-AutoUpgradeEntryText -Phase $safePhase -Summary $safeSummary -ProductionState $safeProduction `
+        -RecoveryCommand $safeRecovery -Evidence $safeEvidence -Now $Now
     Write-TextAtomic -Path (Join-Path $DshHome 'AUTO-UPGRADE-START-HERE.md') -Text $text
+    return [pscustomobject]@{ written = $true; skippedFor = $null; owner = $TxnId; corruptPaths = @() }
 }
 
 Export-ModuleMember -Function @(
     'Get-ProfileManifestFileNames'
+    'Get-AutoUpgradeState'
+    'Set-AutoUpgradeStateValues'
+    'Set-AutoUpgradeActiveTransaction'
+    'Clear-AutoUpgradeActiveTransaction'
     'New-ProfileSnapshot'
     'Test-SnapshotIntegrity'
     'Write-ScanReport'

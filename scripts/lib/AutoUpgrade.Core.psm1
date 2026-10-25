@@ -17,6 +17,18 @@ Set-StrictMode -Version Latest
 
 $script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false)
 
+# Single source of truth for live profile manifests. Snapshot and transaction
+# fingerprints must use the same list, or two records can describe different states.
+$script:ManifestFileNames = @(
+    'package.json'
+    'cordis.patch.yml'
+    'cordis.yml'
+    'pnpm-workspace.yaml'
+    'pnpm-lock.yaml'
+    'settings.yaml'
+    'compatibility.json'
+)
+
 # ---------------------------------------------------------------- serialization
 
 function ConvertTo-CanonicalJson {
@@ -92,6 +104,154 @@ function Get-ShortHash {
 function Get-FileHashHex {
     param([Parameter(Mandatory = $true)][string]$Path)
     return (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant()
+}
+
+function ConvertTo-AutoUpgradeSafeText {
+    <#
+    .SYNOPSIS  Redact machine paths and credential values before reports/logs are persisted.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text,
+        [string]$DshHome
+    )
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $safe = $Text
+
+    if (-not [string]::IsNullOrWhiteSpace($DshHome)) {
+        $home = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
+        $safe = [regex]::Replace($safe, [regex]::Escape($home), '$DSH_HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $safe = [regex]::Replace($safe, [regex]::Escape($home.Replace('\', '/')), '$DSH_HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+
+    $userHome = [Environment]::GetFolderPath('UserProfile')
+    if (-not [string]::IsNullOrWhiteSpace($userHome)) {
+        $safe = [regex]::Replace($safe, [regex]::Escape($userHome), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $safe = [regex]::Replace($safe, [regex]::Escape($userHome.Replace('\', '/')), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+    $safe = [regex]::Replace($safe, '(?i)[A-Z]:\\Users\\[^\\\s"'']+', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)/Users/[^/\s"'']+|/home/[^/\s"'']+', '$HOME')
+
+    $tempRoot = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
+    if (-not [string]::IsNullOrWhiteSpace($tempRoot)) {
+        $safe = [regex]::Replace($safe, [regex]::Escape($tempRoot), '$TEMP', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+
+    $safe = [regex]::Replace($safe, '(?i)([?&](?:token|api[_-]?key|secret|password|passwd|cookie|authorization)=)[^&\s]+', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)(\b(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)\b\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
+    $safe = [regex]::Replace($safe, '(?i)(Bearer\s+)[A-Za-z0-9._~+/\-=]+', '$1[REDACTED]')
+    return $safe
+}
+
+function ConvertTo-AutoUpgradeSafeValue {
+    <# .SYNOPSIS Recursively project a value through path/credential redaction. #>
+    param([AllowNull()]$Value, [string]$DshHome)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [string]) { return (ConvertTo-AutoUpgradeSafeText -Text $Value -DshHome $DshHome) }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $copy = [ordered]@{}
+        foreach ($key in $Value.Keys) {
+            $copy[[string]$key] = ConvertTo-AutoUpgradeSafeValue -Value $Value[$key] -DshHome $DshHome
+        }
+        return $copy
+    }
+    if ($Value -is [System.Management.Automation.PSCustomObject]) {
+        $copy = [ordered]@{}
+        foreach ($prop in $Value.PSObject.Properties) {
+            $copy[$prop.Name] = ConvertTo-AutoUpgradeSafeValue -Value $prop.Value -DshHome $DshHome
+        }
+        return $copy
+    }
+    if ($Value -is [System.Collections.IEnumerable] -and $Value -isnot [string]) {
+        $items = [System.Collections.Generic.List[object]]::new()
+        foreach ($item in $Value) { $items.Add((ConvertTo-AutoUpgradeSafeValue -Value $item -DshHome $DshHome)) }
+        return ,$items.ToArray()
+    }
+    return $Value
+}
+
+function Get-AutoUpgradeManifestFileNames {
+    <# .SYNOPSIS Shared manifest allowlist used by snapshots and ownership fingerprints. #>
+    return @($script:ManifestFileNames)
+}
+
+function Get-ProfileManifestFingerprint {
+    <#
+    .SYNOPSIS  Manifest-v1 digest proving which live profile state a transaction owns.
+    .DESCRIPTION  Missing files are encoded explicitly. Raw bytes are hashed; no YAML/JSON
+                  semantic normalisation is attempted, so a runtime rewrite is a visible
+                  change and requires a fresh Verify.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+
+    if (-not (Test-Path -LiteralPath $ProfilePath -PathType Container)) {
+        throw "fingerprint: profile directory not found: $ProfilePath"
+    }
+    $records = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in (Get-AutoUpgradeManifestFileNames | Sort-Object Name)) {
+        $path = Join-Path $ProfilePath $name
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            $file = Get-Item -LiteralPath $path
+            $records.Add([ordered]@{
+                    path  = $name
+                    state = 'file'
+                    size  = [long]$file.Length
+                    hash  = Get-FileHashHex -Path $path
+                })
+        } else {
+            $records.Add([ordered]@{
+                    path  = $name
+                    state = 'missing'
+                    size  = $null
+                    hash  = $null
+                })
+        }
+    }
+    $document = [ordered]@{
+        algorithm = 'manifest-v1'
+        files     = @($records)
+    }
+    return (Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64)
+}
+
+function Assert-AutoUpgradeProfileName {
+    <#
+    .SYNOPSIS  Reject names that could escape a profile root or produce invalid artifact paths.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Profile)
+
+    if ([string]::IsNullOrWhiteSpace($Profile)) { throw 'invalid profile name: empty' }
+    if ($Profile -ne $Profile.Trim()) { throw "invalid profile name: surrounding whitespace" }
+    if ($Profile -in @('.', '..')) { throw "invalid profile name: '$Profile'" }
+    if ($Profile -match '[\\/]') { throw "invalid profile name: path separator in '$Profile'" }
+    if ([System.IO.Path]::IsPathRooted($Profile)) { throw "invalid profile name: rooted path '$Profile'" }
+    foreach ($char in [System.IO.Path]::GetInvalidFileNameChars()) {
+        if ($Profile.IndexOf($char) -ge 0) { throw "invalid profile name: invalid filename character in '$Profile'" }
+    }
+    return $Profile
+}
+
+function Assert-AutoUpgradePackageName {
+    <# .SYNOPSIS Accept only a normal or scoped npm package name. #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Package)
+    if ($Package -notmatch '^(?:@[a-z0-9][a-z0-9._-]*/)?[a-z0-9][a-z0-9._-]*$') {
+        throw "invalid package name: '$Package'"
+    }
+    return $Package
+}
+
+function Assert-AutoUpgradePathWithin {
+    <# .SYNOPSIS Refuse a derived path that does not remain under its declared root. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][string]$Root
+    )
+    $fullPath = [System.IO.Path]::GetFullPath($Path)
+    $fullRoot = [System.IO.Path]::GetFullPath($Root).TrimEnd('\', '/') + [System.IO.Path]::DirectorySeparatorChar
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    if (-not $fullPath.StartsWith($fullRoot, $comparison)) {
+        throw "path escapes root: $fullPath not under $fullRoot"
+    }
+    return $fullPath
 }
 
 # ---------------------------------------------------------------- semver
@@ -406,6 +566,34 @@ function Get-PluginSpecKind {
 
 # ---------------------------------------------------------------- journal
 
+function Get-AutoUpgradeTransactionInventory {
+    <#
+    .SYNOPSIS  Read transaction records and report corrupt files instead of silently skipping them.
+    #>
+    param([Parameter(Mandatory = $true)][string]$DataDir)
+    $records = [System.Collections.Generic.List[object]]::new()
+    $corrupt = [System.Collections.Generic.List[string]]::new()
+    $txDir = Join-Path $DataDir 'tx'
+    if (Test-Path -LiteralPath $txDir -PathType Container) {
+        foreach ($file in (Get-ChildItem -LiteralPath $txDir -File -Filter '*.json' | Sort-Object Name)) {
+            try {
+                $record = Get-JsonFile -Path $file.FullName
+                if ($null -eq $record -or -not $record.Contains('txnId') -or -not $record.Contains('phase')) {
+                    $corrupt.Add($file.FullName)
+                    continue
+                }
+                $records.Add($record)
+            } catch {
+                $corrupt.Add($file.FullName)
+            }
+        }
+    }
+    return [pscustomobject]@{
+        records      = $records.ToArray()
+        corruptPaths = $corrupt.ToArray()
+    }
+}
+
 function Add-JournalEntry {
     <#
     .SYNOPSIS  Append one JSONL record; seq is derived from the last line.
@@ -434,15 +622,19 @@ function Add-JournalEntry {
         }
     }
 
+    $journalDataDir = Split-Path -Parent $Path
+    $journalHome = if ((Split-Path -Leaf $journalDataDir) -eq 'auto-upgrade') { Split-Path -Parent $journalDataDir } else { $null }
     $entry = [ordered]@{
         seq    = $seq
         at     = (Get-Date).ToString('o')
         phase  = $Phase
-        target = $Target
+        target = ConvertTo-AutoUpgradeSafeText -Text $Target -DshHome $journalHome
         op     = $Op
         ok     = [bool]$Ok
     }
-    if ($null -ne $Detail) { $entry.detail = $Detail }
+    if ($null -ne $Detail) {
+        $entry.detail = ConvertTo-AutoUpgradeSafeValue -Value $Detail -DshHome $journalHome
+    }
 
     $parent = Split-Path -Parent $Path
     if ($parent -and -not (Test-Path -LiteralPath $parent)) {
@@ -792,10 +984,18 @@ Export-ModuleMember -Function @(
     'ConvertTo-CanonicalJson'
     'Get-ShortHash'
     'Get-FileHashHex'
+    'Get-AutoUpgradeManifestFileNames'
+    'Get-ProfileManifestFingerprint'
+    'ConvertTo-AutoUpgradeSafeText'
+    'ConvertTo-AutoUpgradeSafeValue'
+    'Assert-AutoUpgradeProfileName'
+    'Assert-AutoUpgradePackageName'
+    'Assert-AutoUpgradePathWithin'
     'ConvertTo-SemVer'
     'Compare-SemVer'
     'Test-SemVerRange'
     'Get-PluginSpecKind'
+    'Get-AutoUpgradeTransactionInventory'
     'Add-JournalEntry'
     'Read-Journal'
     'Enter-AutoUpgradeLock'

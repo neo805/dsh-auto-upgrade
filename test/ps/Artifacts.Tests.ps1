@@ -81,6 +81,29 @@ try {
     Assert-True ($report -notmatch [regex]::Escape($fixtureHome)) 'report: absolute home path must not leak'
     Assert-Match $report '\$DSH_HOME/auto-upgrade' 'report: placeholder used'
 
+    $sensitive = [pscustomobject]@{
+        generatedAt  = '2026-10-18T21:00:00+08:00'
+        dsh          = [pscustomobject]@{ version = '0.2.1-rc.2'; source = 'disk' }
+        tooling      = [pscustomobject]@{ git = $false; online = $false }
+        evidenceRoot = '$DSH_HOME/auto-upgrade'
+        durationMs   = 123
+        pending      = @([pscustomobject]@{ item = 'demo'; why = 'token=abc123'; options = @('file:C:\Users\Sample\private.tgz') })
+        profiles     = [ordered]@{
+            web = [ordered]@{
+                gate         = [ordered]@{ exitCode = 1; timedOut = $false; durationMs = 12; warnings = 0; note = "cookie=session-secret at $fixtureHome\profiles\web" }
+                snapshot     = [ordered]@{ id = 'snap'; path = "$fixtureHome\auto-upgrade\snapshots\snap"; files = 2 }
+                dependencies = @([ordered]@{ name = 'p'; kind = 'file'; installed = '1.0.0'; spec = 'file:C:\Users\Sample\private.tgz'; gate = 'ok'; unknownKind = $null; decision = 'hold' })
+            }
+        }
+    }
+    $sensitivePath = Join-Path $tmp 'report-sensitive.md'
+    Write-ScanReport -Result $sensitive -Path $sensitivePath -DshHome $fixtureHome
+    $sensitiveText = Get-Content $sensitivePath -Raw
+    Assert-True ($sensitiveText -notmatch [regex]::Escape($fixtureHome)) 'redaction: custom DSH_HOME is replaced'
+    Assert-True ($sensitiveText -notmatch 'Sample') 'redaction: foreign user directory is replaced'
+    Assert-True ($sensitiveText -notmatch 'abc123|session-secret') 'redaction: credential values are replaced'
+    Assert-Match $sensitiveText '\[REDACTED\]' 'redaction: replacement marker is visible'
+
     # ------------------------------------------------------------ entry file
     Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'IDLE' -Summary 'sum' -ProductionState 'untouched' `
         -RecoveryCommand 'pwsh -File restore.ps1' -Evidence '- journal' -Now '2026-10-18T21:00:00+08:00'
@@ -92,6 +115,15 @@ try {
     Assert-Match $entry '## 3\. 一条恢复命令' 'entry: question 3'
     Assert-Match $entry '## 4\. 证据在哪' 'entry: question 4'
     Assert-True ($entry -notmatch [regex]::Escape($fixtureHome)) 'entry: absolute home path must not leak'
+
+    $null = Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'FAILED' `
+        -Summary "error at $fixtureHome\profiles\web token=top-secret" `
+        -ProductionState 'untouched file:C:\Users\Sample\private.tgz' `
+        -RecoveryCommand 'pwsh -File restore.ps1' -Evidence '- journal' -Now '2026-10-18T21:00:00+08:00'
+    $sensitiveEntry = Get-Content $entryPath -Raw
+    Assert-True ($sensitiveEntry -notmatch [regex]::Escape($fixtureHome)) 'entry-redaction: custom DSH_HOME is replaced'
+    Assert-True ($sensitiveEntry -notmatch 'Sample') 'entry-redaction: foreign user directory is replaced'
+    Assert-True ($sensitiveEntry -notmatch 'top-secret') 'entry-redaction: credentials are replaced'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

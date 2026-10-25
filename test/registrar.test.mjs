@@ -107,7 +107,23 @@ test("apply deploys the executor scripts outside the package", async () => {
     assert.ok(existsSync(join(tmp, "auto-upgrade", "scripts", "lib", "AutoUpgrade.Core.psm1")));
     const stamp = (await readFile(join(tmp, "auto-upgrade", ".scripts-version"), "utf8")).trim();
     const pkg = JSON.parse(await readFile(`${pkgRoot}/package.json`, "utf8"));
-    assert.equal(stamp, pkg.version);
+    assert.match(stamp, new RegExp(`^${pkg.version.replaceAll(".", "\\.")} [0-9a-f]{64}$`));
+  });
+});
+
+test("same version but changed scripts are redeployed", async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const deployed = join(tmp, "auto-upgrade", "scripts", "Invoke-AutoUpgradeScan.ps1");
+    await rm(deployed);
+    const stampPath = join(tmp, "auto-upgrade", ".scripts-version");
+    const pkg = JSON.parse(await readFile(`${pkgRoot}/package.json`, "utf8"));
+    await writeFile(stampPath, `${pkg.version} stale\n`, "utf8");
+    mod.apply({ skills: { registerProvider() {} } });
+    assert.ok(existsSync(deployed), "missing deployed script must be restored");
+    const stamp = (await readFile(stampPath, "utf8")).trim();
+    assert.notEqual(stamp, `${pkg.version} stale`);
+    assert.match(stamp, new RegExp(`^${pkg.version.replaceAll(".", "\\.")} [0-9a-f]{64}$`));
   });
 });
 
