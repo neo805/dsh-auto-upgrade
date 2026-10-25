@@ -32,6 +32,15 @@ Assert-Equal '{}' (ConvertTo-CanonicalJson -Value @{}) 'canonical: empty object'
 # ---------------------------------------------------------------- safe projection
 $safeShape = ConvertTo-AutoUpgradeSafeValue -Value ([ordered]@{ empty = @(); one = @('x'); two = @('a', 'b') })
 Assert-Equal '{"empty":[],"one":["x"],"two":["a","b"]}' (ConvertTo-CanonicalJson -Value $safeShape) 'safe-value: empty and single-item arrays stay arrays'
+$userinfoSafe = ConvertTo-AutoUpgradeSafeText -Text 'https://user:demo-secret@example.invalid/repo.git'
+Assert-True ($userinfoSafe -notmatch 'demo-secret|user:') 'redaction: URL userinfo credentials are removed'
+Assert-Match $userinfoSafe '\[REDACTED\]@example\.invalid/repo\.git' 'redaction: URL host remains useful'
+$spacedUserSafe = ConvertTo-AutoUpgradeSafeText -Text 'C:\Users\John Doe\private\demo.tgz'
+Assert-True ($spacedUserSafe -notmatch 'John Doe|Doe\\private') 'redaction: spaced foreign user path is fully removed'
+Assert-Match $spacedUserSafe '\$HOME\\private\\demo\.tgz' 'redaction: path suffix remains readable'
+$forwardUserSafe = ConvertTo-AutoUpgradeSafeText -Text 'file:C:/Users/John Doe/private/demo.tgz'
+Assert-True ($forwardUserSafe -notmatch 'John Doe|Doe/private') 'redaction: forward-slash spaced user path is fully removed'
+Assert-Match $forwardUserSafe '\$HOME/private/demo\.tgz' 'redaction: forward-slash suffix remains readable'
 
 # ---------------------------------------------------------------- hashing
 Assert-Equal 'e3b0c442' (Get-ShortHash -Text '' -Length 8) 'hash: empty string sha256 prefix'
@@ -70,6 +79,16 @@ Assert-True (Get-RangeResult '1.2.3' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: OR alt
 Assert-True (Get-RangeResult '3.1.0' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: second OR alternative'
 Assert-Equal '__THREW__' (Get-RangeResult '0.2.1-rc.2' 'not-a-range') 'range: invalid input is rejected, not accepted'
 
+# Full versions must be as strict as range parsing.
+foreach ($invalidVersion in @('01.0.0', '1.0.0-01', '1.0.0-alpha..1', '1.0.0-', '1.0.0+meta..1')) {
+    Assert-Equal $null (ConvertTo-SemVer -Version $invalidVersion) "semver-strict: rejects '$invalidVersion'"
+}
+Assert-True ($null -ne (ConvertTo-SemVer -Version '1.0.0-alpha.1+build.2')) 'semver-strict: valid prerelease/build remains accepted'
+$longPreLeft = '1.0.0-123456789012345678901234567890'
+$longPreRight = '1.0.0-123456789012345678901234567889'
+$longCompare = try { Compare-SemVer -Left $longPreLeft -Right $longPreRight } catch { "threw: $($_.Exception.Message)" }
+Assert-Equal 1 $longCompare 'semver-strict: long numeric prerelease compares without int64 overflow'
+
 # compatibility must fail closed when a declaration cannot be evaluated
 $badRange = Test-PluginCompatibility -Dependency ([pscustomobject]@{ present = $true; engines = 'not-a-range'; peers = @() }) -DshVersion '0.2.1-rc.2'
 Assert-Equal 'unknown' $badRange.gate 'compat: invalid range is unknown'
@@ -89,6 +108,9 @@ Assert-Equal 'version-mismatch' $tildeMismatch.gate 'compat: supported tilde ran
 # ---------------------------------------------------------------- spec kinds
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.3') 'spec: bare version'
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec '^0.2.0') 'spec: caret'
+Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.x') 'spec: x-range'
+Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.x') 'spec: partial x-range'
+Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.3 - 2.0.0') 'spec: hyphen range'
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec 'latest') 'spec: dist tag'
 Assert-Equal 'file' (Get-PluginSpecKind -Spec 'file:C:/x/y.tgz') 'spec: file'
 Assert-Equal 'link' (Get-PluginSpecKind -Spec 'link:../pkg') 'spec: link'

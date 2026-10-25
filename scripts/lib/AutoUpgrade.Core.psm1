@@ -29,6 +29,16 @@ $script:ManifestFileNames = @(
     'compatibility.json'
 )
 
+# Post-activation ownership deliberately excludes files the host may rewrite during
+# a normal boot/postcheck. Full manifest-v1 remains the pre-promotion stale guard.
+$script:OwnershipFileNames = @(
+    'package.json'
+    'cordis.patch.yml'
+    'cordis.yml'
+    'pnpm-workspace.yaml'
+    'pnpm-lock.yaml'
+)
+
 # ---------------------------------------------------------------- serialization
 
 function ConvertTo-CanonicalJson {
@@ -128,14 +138,19 @@ function ConvertTo-AutoUpgradeSafeText {
         $safe = [regex]::Replace($safe, [regex]::Escape($userHome), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
         $safe = [regex]::Replace($safe, [regex]::Escape($userHome.Replace('\', '/')), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
-    $safe = [regex]::Replace($safe, '(?i)[A-Z]:\\Users\\[^\\\s"'']+', '$HOME')
-    $safe = [regex]::Replace($safe, '(?i)/Users/[^/\s"'']+|/home/[^/\s"'']+', '$HOME')
+    # A username may contain spaces; stop at the next path separator and keep the suffix.
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/"''\r\n]+(?=[\\/])', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/"''\r\n]+(?=/)', '$HOME')
+    # The no-space forms also cover a user directory at the end of the text.
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/\s"'']+', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/\s"'']+', '$HOME')
 
     $tempRoot = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
     if (-not [string]::IsNullOrWhiteSpace($tempRoot)) {
         $safe = [regex]::Replace($safe, [regex]::Escape($tempRoot), '$TEMP', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
 
+    $safe = [regex]::Replace($safe, '(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@', '$1[REDACTED]@')
     $safe = [regex]::Replace($safe, '(?i)([?&](?:token|api[_-]?key|secret|password|passwd|cookie|authorization)=)[^&\s]+', '$1[REDACTED]')
     $safe = [regex]::Replace($safe, '(?i)(\b(?:token|api[_-]?key|secret|password|passwd|cookie|authorization)\b\s*[:=]\s*)(?:"[^"]*"|''[^'']*''|[^\s,;]+)', '$1[REDACTED]')
     $safe = [regex]::Replace($safe, '(?i)(Bearer\s+)[A-Za-z0-9._~+/\-=]+', '$1[REDACTED]')
@@ -174,20 +189,51 @@ function Get-AutoUpgradeManifestFileNames {
     return @($script:ManifestFileNames)
 }
 
-function Get-ProfileManifestFingerprint {
+function Write-AutoUpgradeCliJson {
     <#
-    .SYNOPSIS  Manifest-v1 digest proving which live profile state a transaction owns.
-    .DESCRIPTION  Missing files are encoded explicitly. Raw bytes are hashed; no YAML/JSON
-                  semantic normalisation is attempted, so a runtime rewrite is a visible
-                  change and requires a fresh Verify.
+    .SYNOPSIS  Project and emit a CLI result without letting -OutputPath throw.
+    .DESCRIPTION  stdout is always produced. An optional file failure is reported as
+                  outputError and changes a zero exit code to 1; it never escapes to the
+                  transaction catch block and never rewrites entry/transaction state.
     #>
-    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    param(
+        [Parameter(Mandatory = $true)]$Value,
+        [string]$DshHome,
+        [string]$OutputPath,
+        [int]$Code = 0
+    )
+    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $DshHome
+    if ($OutputPath) {
+        try {
+            Write-TextAtomic -Path $OutputPath -Text (((ConvertTo-Json -InputObject $safe -Compress -Depth 8)) + "`n")
+        } catch {
+            $outputError = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message -DshHome $DshHome
+            Remove-Item -LiteralPath "$OutputPath.tmp" -Force -ErrorAction SilentlyContinue
+            $safe['outputError'] = $outputError
+            if ($Code -eq 0) { $Code = 1 }
+        }
+    }
+    $json = ConvertTo-Json -InputObject $safe -Compress -Depth 8
+    return [pscustomobject]@{ Json = $json; Code = $Code; Value = $safe }
+}
+
+function Get-ManifestFingerprint {
+    <#
+    .SYNOPSIS  Digest a declared subset of profile manifests.
+    .DESCRIPTION  Missing files are encoded explicitly. Raw bytes are hashed; no YAML/JSON
+                  semantic normalisation is attempted.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [Parameter(Mandatory = $true)][string[]]$Names,
+        [Parameter(Mandatory = $true)][string]$Algorithm
+    )
 
     if (-not (Test-Path -LiteralPath $ProfilePath -PathType Container)) {
         throw "fingerprint: profile directory not found: $ProfilePath"
     }
     $records = [System.Collections.Generic.List[object]]::new()
-    foreach ($name in (Get-AutoUpgradeManifestFileNames | Sort-Object Name)) {
+    foreach ($name in ($Names | Sort-Object Name)) {
         $path = Join-Path $ProfilePath $name
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $file = Get-Item -LiteralPath $path
@@ -207,10 +253,30 @@ function Get-ProfileManifestFingerprint {
         }
     }
     $document = [ordered]@{
-        algorithm = 'manifest-v1'
+        algorithm = $Algorithm
         files     = @($records)
     }
     return (Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64)
+}
+
+function Get-ProfileManifestFingerprint {
+    <#
+    .SYNOPSIS  Manifest-v1 digest proving which live profile state a transaction owns.
+    .DESCRIPTION  This is the strict pre-promotion guard: runtime config such as
+                  settings.yaml participates, so any live rewrite requires a fresh Verify.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    return (Get-ManifestFingerprint -ProfilePath $ProfilePath -Names (Get-AutoUpgradeManifestFileNames) -Algorithm 'manifest-v1')
+}
+
+function Get-ProfileOwnershipFingerprint {
+    <#
+    .SYNOPSIS  Ownership-v1 digest for post-activation Commit/Rollback decisions.
+    .DESCRIPTION  Only install/control manifests participate. Host-written runtime state
+                  (settings.yaml, compatibility.json) is evidence, not transaction identity.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    return (Get-ManifestFingerprint -ProfilePath $ProfilePath -Names $script:OwnershipFileNames -Algorithm 'ownership-v1')
 }
 
 function Assert-AutoUpgradeProfileName {
@@ -259,17 +325,28 @@ function Assert-AutoUpgradePathWithin {
 function ConvertTo-SemVer {
     <#
     .SYNOPSIS  Parse major.minor.patch[-prerelease][+build]; $null when unparsable.
+    .DESCRIPTION  Strict SemVer 2 identifiers: numeric core and numeric prerelease
+                  identifiers reject leading zeroes, empty identifiers and empty build
+                  identifiers are rejected.
     #>
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Version)
 
-    if ($Version -notmatch '^v?(\d+)\.(\d+)\.(\d+)(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?$') {
+    $pattern = '^v?(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$'
+    if ($Version -notmatch $pattern) { return $null }
+    $major = 0
+    $minor = 0
+    $patch = 0
+    if (-not [int]::TryParse($Matches[1], [ref]$major) -or
+        -not [int]::TryParse($Matches[2], [ref]$minor) -or
+        -not [int]::TryParse($Matches[3], [ref]$patch)) {
         return $null
     }
     return [pscustomobject]@{
-        Major = [int]$Matches[1]
-        Minor = [int]$Matches[2]
-        Patch = [int]$Matches[3]
-        Pre   = $Matches[4]
+        Major = $major
+        Minor = $minor
+        Patch = $patch
+        Pre   = if ($Matches[4]) { $Matches[4] } else { $null }
+        Build = if ($Matches[5]) { $Matches[5] } else { $null }
         Raw   = $Version
     }
 }
@@ -307,7 +384,9 @@ function Compare-SemVer {
         $xn = $x -match '^\d+$'
         $yn = $y -match '^\d+$'
         if ($xn -and $yn) {
-            $c = [Math]::Sign([int64]$x - [int64]$y)
+            # Strict SemVer forbids leading zeroes, so length then ordinal is numeric order
+            # for arbitrary-length identifiers without an int64 ceiling.
+            $c = if ($x.Length -ne $y.Length) { [Math]::Sign($x.Length - $y.Length) } else { [Math]::Sign([string]::CompareOrdinal($x, $y)) }
         } elseif ($xn) {
             $c = -1
         } elseif ($yn) {
@@ -326,11 +405,25 @@ function Get-SemVerPartial {
     #>
     param([Parameter(Mandatory = $true)][string]$Version)
 
-    $pattern = '^[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.\-]+))?(?:\+[0-9A-Za-z.\-]+)?$'
+    $pattern = '^[vV]?(\d+|[xX*])(?:\.(\d+|[xX*]))?(?:\.(\d+|[xX*]))?(?:-([0-9A-Za-z.\-]+))?(?:\+([0-9A-Za-z.\-]+))?$'
     if ($Version -notmatch $pattern) { throw "semver: unparsable version or partial '$Version'" }
 
     $raw = @($Matches[1], $Matches[2], $Matches[3])
     $pre = $Matches[4]
+    $build = $Matches[5]
+    if ($pre) {
+        foreach ($identifier in $pre.Split('.')) {
+            if ($identifier -eq '') { throw "semver: empty prerelease identifier in '$Version'" }
+            if ($identifier -match '^\d+$' -and $identifier -match '^0\d') {
+                throw "semver: leading zero in prerelease identifier '$identifier'"
+            }
+        }
+    }
+    if ($build) {
+        foreach ($identifier in $build.Split('.')) {
+            if ($identifier -eq '') { throw "semver: empty build identifier in '$Version'" }
+        }
+    }
     $values = @($null, $null, $null)
     $wildcardSeen = $false
     $explicit = 0
@@ -425,12 +518,14 @@ function Get-CaretComparators {
     if (-not $Partial.Pre -and $Partial.Explicit -lt 3) { $lower += '-0' }
     if ($Partial.Major -gt 0) {
         $upper = "$($Partial.Major + 1).0.0-0"
-    } elseif ($null -eq $Partial.Minor -or $Partial.Minor -gt 0) {
-        if ($null -eq $Partial.Minor) { $upper = '1.0.0-0' } else { $upper = "0.$($Partial.Minor + 1).0-0" }
-    } elseif ($null -eq $Partial.Patch -or $Partial.Patch -ge 0) {
-        if ($null -eq $Partial.Patch) { $upper = '0.1.0-0' } else { $upper = "0.0.$($Partial.Patch + 1)-0" }
+    } elseif ($null -eq $Partial.Minor) {
+        $upper = '1.0.0-0'
+    } elseif ($Partial.Minor -gt 0) {
+        $upper = "0.$($Partial.Minor + 1).0-0"
+    } elseif ($null -eq $Partial.Patch) {
+        $upper = '0.1.0-0'
     } else {
-        throw 'semver: cannot derive caret upper bound'
+        $upper = "0.0.$($Partial.Patch + 1)-0"
     }
     return @((New-SemVerComparator '>=' $lower), (New-SemVerComparator '<' $upper))
 }
@@ -559,9 +654,12 @@ function Get-PluginSpecKind {
     if ($s -match '^(git\+|git:|github:|gitlab:|bitbucket:|ssh://)') { return 'git' }
     if ($s -match '^https?://.+\.git(#.*)?$') { return 'git' }
     if ($s -in @('latest', 'next', 'beta', 'alpha', 'canary')) { return 'npm' }
-    if ($s -match '^[v^~=<>*]?\d+(\.\d+){0,2}(-[0-9A-Za-z.\-]+)?(\+[0-9A-Za-z.\-]+)?$') { return 'npm' }
-    if ($s -match '^[v^~=<>*]') { return 'npm' }
-    return 'unknown'
+    try {
+        $null = Get-SemVerRangeAlternatives -Range $s
+        return 'npm'
+    } catch {
+        return 'unknown'
+    }
 }
 
 # ---------------------------------------------------------------- journal
@@ -985,7 +1083,9 @@ Export-ModuleMember -Function @(
     'Get-ShortHash'
     'Get-FileHashHex'
     'Get-AutoUpgradeManifestFileNames'
+    'Write-AutoUpgradeCliJson'
     'Get-ProfileManifestFingerprint'
+    'Get-ProfileOwnershipFingerprint'
     'ConvertTo-AutoUpgradeSafeText'
     'ConvertTo-AutoUpgradeSafeValue'
     'Assert-AutoUpgradeProfileName'

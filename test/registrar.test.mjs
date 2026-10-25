@@ -127,11 +127,36 @@ test("same version but changed scripts are redeployed", async () => {
   });
 });
 
+test("a correct stamp never hides a missing, modified or stale executor tree", async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const target = join(tmp, "auto-upgrade", "scripts");
+    const scan = join(target, "Invoke-AutoUpgradeScan.ps1");
+    const sourceScan = await readFile(join(pkgRoot, "scripts", "Invoke-AutoUpgradeScan.ps1"), "utf8");
+
+    await rm(scan);
+    mod.apply({ skills: { registerProvider() {} } });
+    assert.ok(existsSync(scan), "missing file must be restored even when the stamp matches");
+
+    await writeFile(scan, "tampered executor\n", "utf8");
+    mod.apply({ skills: { registerProvider() {} } });
+    assert.equal(await readFile(scan, "utf8"), sourceScan, "modified file must be restored byte for byte");
+
+    const retired = join(target, "Retired-Executor.ps1");
+    const sourceRetired = join(pkgRoot, "scripts", "Retired-Executor.ps1");
+    await writeFile(retired, "stale file that no longer exists in the source tree\n", "utf8");
+    assert.equal(existsSync(sourceRetired), false);
+    mod.apply({ skills: { registerProvider() {} } });
+    assert.equal(existsSync(retired), false, "files absent from the source tree must not survive");
+  });
+});
+
 test("deployment failure is best-effort and never blocks skill registration", async () => {
   await withTempDshHome(async (tmp) => {
     await writeFile(join(tmp, "auto-upgrade"), "not a directory", "utf8");
     let registered = 0;
     mod.apply({ skills: { registerProvider() { registered += 1; } } });
     assert.equal(registered, 1);
+    assert.equal(existsSync(join(tmp, "auto-upgrade", ".scripts-version")), false, "a failed deployment must not write a success stamp");
   });
 });

@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.1-rc.5` (DSH baseline `0.2.1-rc.2`; Web RPC + real verify/switch/restore verified 2026-10-25; Desktop installed, restart and producer acceptance pending) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.1-rc.6` (DSH baseline `0.2.1-rc.2`; quality hardening for postcheck, phase-aware transaction ownership, evidence finalization, executor deployment and gate budgets; installation and real-machine verification recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -18,10 +18,11 @@ with a rollback that needs no network and no reinstall.
 | Area | State |
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), shape check, dump gate, isolated boot gate, bounded install | ✅ |
+| Candidate build in an isolated home (own `node_modules`), shape check, dump gate, isolated boot gate, whole-gate deadline, bounded install | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
+| Post-switch check: `-Postcheck` really boots the live host and rolls back on failure; runtime settings do not break later Commit | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun never writes; lock contention returns `status=locked` | ✅ |
-| Executor deployment: `scripts/` copied to `$DSH_HOME/auto-upgrade/scripts/` on mount | ✅ |
+| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ planned (M2) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -29,9 +30,11 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.1-rc.5` is covered by 460 PowerShell assertions and 13 Node tests, including stale
-transaction refusal, scan-beside-active, rollback persistence failures, candidate identity
-and report/journal redaction. The Desktop side is not covered by a real transaction yet.
+`0.1.1-rc.6` is covered by 529 PowerShell assertions and 14 Node tests, including the
+postcheck success/failure loop, phase-aware ownership fingerprints, two-stage evidence
+finalization, OutputPath failure, Job Object process cleanup, executor target repair,
+stale-quarantine refusal and report/journal/state redaction. The Desktop side is not
+covered by a real transaction yet.
 
 ## Requirements
 
@@ -45,7 +48,7 @@ and report/journal redaction. The Desktop side is not covered by a real transact
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.5.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.6.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -54,9 +57,10 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profil
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-# 4) stop the host, preview, switch, start the host again, prove it serves
+# 4) stop the host, preview, switch and run the post-switch boot probe
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
+# then start the host normally and confirm it serves
 
 # 5) keep it, or go back
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
@@ -64,9 +68,10 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ```
 
 The switch does **not** stop the host for you: a running DSH keeps its files open, so
-stop it first (on this machine: stop `dsh web`, run
-`$DSH_HOME\DSH-Hidden-Launcher.vbs` afterwards). A failure inside the switch compensates
-back to the previous state; nothing is ever deleted.
+stop it first. `-Postcheck` starts a short-lived host on the new live profile, probes it,
+then kills that process tree; start the normal host afterwards (on this machine:
+`$DSH_HOME\DSH-Hidden-Launcher.vbs`). A postcheck failure rolls back automatically. A
+failure inside the switch compensates back to the previous state; nothing is ever deleted.
 
 ## How it is put together
 

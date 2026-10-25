@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.1-rc.5`（DSH 基线 `0.2.1-rc.2`；Web RPC 与真实 verify/switch/restore 已于 2026-10-25 验证；Desktop 已安装，重启与出品人验收待完成）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.1-rc.6`（DSH 基线 `0.2.1-rc.2`；本版收束 postcheck、阶段化事务所有权、证据最终化、执行器部署与门禁预算；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -17,10 +17,11 @@
 | 能力 | 状态 |
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、结构校验、dump 闸门、隔离启动闸门、安装超时 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、结构校验、dump 闸门、隔离启动闸门、整门 deadline、安装超时 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
+| 切换后复验：`-Postcheck` 真正启动生产宿主，失败自动回滚；运行时 settings 不破坏后续 Commit | ✅ |
 | 失效即拒绝：Switch 每次只接受一个动作；DryRun 不写盘；锁忙返回 `status=locked` | ✅ |
-| 执行器部署：挂载时把 `scripts/` 复制到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
+| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ 计划中（M2） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -28,8 +29,9 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.1-rc.5` 由 **460 条 PowerShell 断言 + 13 个 Node 测试**覆盖，包含 stale 事务拒绝、
-活动事务旁扫描、回滚持久化故障、候选真实性与报告/日志脱敏；Desktop 尚未执行真实事务。
+`0.1.1-rc.6` 由 **529 条 PowerShell 断言 + 14 个 Node 测试**覆盖，包含 postcheck 成功/失败
+闭环、阶段化所有权指纹、证据两段最终化、OutputPath 故障、进程 Job Object 清理、
+执行器目标自愈、stale quarantine 拒绝与报告/日志/state 脱敏；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -43,7 +45,7 @@
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.5.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.1-rc.6.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -52,18 +54,20 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profil
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin clearai-dsh -Spec 0.5.6
 
-# 4) 停宿主 → 预演 → 切换 → 再起宿主，确认能正常服务
+# 4) 停宿主 → 预演 → 切换并跑切换后启动探针
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
+# 随后按平时方式启动宿主并确认服务正常
 
 # 5) 确认可用后提交；或退回
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
 ```
 
-切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它（本机是停掉 `dsh web`，
-之后用 `$DSH_HOME\DSH-Hidden-Launcher.vbs` 起回来）。切换过程中任何一步失败都会补偿
-回原状态；全程不删除——被换下的目录移进 `quarantine/`。
+切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它。`-Postcheck` 会在新的
+现役 profile 上临时启动宿主、探活后杀掉整棵进程树，随后仍需按平时方式启动宿主（本机用
+`$DSH_HOME\DSH-Hidden-Launcher.vbs`）。postcheck 失败会自动回滚；切换过程中任何一步
+失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。
 
 ## 它怎么组成
 

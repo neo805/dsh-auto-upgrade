@@ -43,15 +43,14 @@ if (-not [string]::IsNullOrWhiteSpace($TxnId) -and ($TxnId -match '[\\/]' -or $T
     Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = 'invalid transaction id' }) 1
 }
 
-$lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
-if ($null -eq $lock) {
-    Write-Result ([ordered]@{
-            ok = $false; phase = 'RESTORE'; status = 'locked'
-            hint = 'another transaction holds locks/upgrade.lock'
-        }) 3
-}
-
 try {
+    $lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
+    if ($null -eq $lock) {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'RESTORE'; status = 'locked'
+                hint = 'another transaction holds locks/upgrade.lock'
+            }) 3
+    }
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
         if (-not (Test-Path -LiteralPath $txDir -PathType Container)) {
             Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = 'no transactions recorded' }) 1

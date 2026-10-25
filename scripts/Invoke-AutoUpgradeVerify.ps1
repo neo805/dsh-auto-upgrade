@@ -68,11 +68,9 @@ $jsonPath = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
-    $json = ConvertTo-Json -InputObject $safe -Compress -Depth 8
-    if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
-    Write-Output $json
-    exit $Code
+    $result = Write-AutoUpgradeCliJson -Value $Value -DshHome $resolvedHome -OutputPath $OutputPath -Code $Code
+    Write-Output $result.Json
+    exit $result.Code
 }
 
 function Save-RecordObject {
@@ -217,13 +215,12 @@ try { $null = Assert-AutoUpgradePackageName -Package $Plugin } catch {
     Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
 }
 
-New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
-$lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
-if ($null -eq $lock) {
-    Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'locked'; hint = 'another transaction holds locks/upgrade.lock' }) 3
-}
-
 try {
+    New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
+    $lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
+    if ($null -eq $lock) {
+        Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'locked'; hint = 'another transaction holds locks/upgrade.lock' }) 3
+    }
     Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.start' -Ok $true
 
     # Snapshot before anything else, so a bad candidate always has a rollback point.
@@ -234,7 +231,6 @@ try {
     $candidateProfile = Join-Path $candidateHome (Join-Path 'profiles' $Profile)
     $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $Profile -LivePath $liveProfile -CandidatePath $candidateProfile -Now $now -TxnId $txnId
     $null = Set-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $txnId
-    Save-RecordObject -Record $txn
 
     $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "CANDIDATE（$txnId）" `
         -Summary '正在隔离 home 中构建并验证候选；生产 profile 未改动。' `
@@ -323,7 +319,7 @@ try {
     }
 
     $report = [ordered]@{
-        schemaVersion     = 2
+        schemaVersion     = 3
         generatedAt       = $now
         mode              = 'verify'
         txnId             = $txnId
@@ -333,10 +329,10 @@ try {
         target            = $txn.target
         ok                = $gatePassed
         gatePassed        = $gatePassed
-        finalized         = $gatePassed
-        verificationLevel = $achievedLevel
-        readyToPromote    = $readyToPromote
-        evidenceComplete  = $gatePassed
+        finalized         = $false
+        verificationLevel = if ($gatePassed) { 'pending' } else { 'failed' }
+        readyToPromote    = $false
+        evidenceComplete  = $false
         snapshot          = [ordered]@{ id = $snapshot.id; path = $snapshot.path }
         candidate         = $candidateProfile
         gates             = [ordered]@{
@@ -351,21 +347,68 @@ try {
         }
         evidence          = '$DSH_HOME/auto-upgrade'
     }
+    if (-not $gatePassed) { $report['error'] = $txn.error }
     $jsonPath = Join-Path $reportsDir "$stamp-verify.json"
     $mdPath = Join-Path $reportsDir "$stamp-verify.md"
     $safeReport = ConvertTo-AutoUpgradeSafeValue -Value $report -DshHome $resolvedHome
     Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeReport) + "`n")
 
     $bootLine = if ($NoBoot) { '- boot：skipped（rehearsal，不产生可提升候选）' } elseif ($bootGate) { "- boot：$(if ($bootGate.ok) { 'ok' } else { 'failed' })，HTTP $($bootGate.status)，marker=$($bootGate.marker)，$($bootGate.durationMs) ms" } else { '- boot：not run（dump gate failed）' }
-    $nextLine = if ($readyToPromote) {
-        Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
-    } elseif ($NoBoot -and $gatePassed) {
-        '本次是 rehearsal；去掉 -NoBoot 重新 verify 后才能进入可提升状态。'
+    $nextLine = if ($gatePassed) {
+        '- 证据最终化中；完成后本文件会被更新。'
     } else {
         '修复后重跑 verify；生产面未改动。'
     }
-    $conclusion = if ($readyToPromote) { '通过，可预演切换' } elseif ($NoBoot -and $gatePassed) { '仅排练，不可提升' } else { '未通过，生产未动' }
+    $conclusion = if ($gatePassed) { '闸门已通过，等待证据最终化' } else { '未通过，生产未动' }
     $md = @"
+# 候选验证 · $Profile · $Plugin@$Spec
+
+- 事务：``$txnId``
+- 结论：$conclusion
+- 验证级别：pending
+- 快照：``$($snapshot.id)``
+
+## 闸门
+- dump-default：exit=$($dumpGate.exitCode)，timedOut=$($dumpGate.timedOut)，warnings=$($dumpGate.warnings)$(if ($dumpGate.error) { "，error=$($dumpGate.error)" })
+$bootLine
+
+## 下一步
+$nextLine
+"@
+    Write-TextAtomic -Path $mdPath -Text (ConvertTo-AutoUpgradeSafeText -Text $md -DshHome $resolvedHome)
+
+    $pendingPhase = if ($gatePassed) { 'FINALIZING' } else { 'FAILED' }
+    $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$pendingPhase（$txnId）" `
+        -Summary $(if ($gatePassed) { '候选已通过 dump+boot 闸门，正在最终化证据；生产 profile 未改动。' } else { "候选未通过闸门，生产 profile 未改动：$($txn.error)" }) `
+        -ProductionState '未动。候选文件位于 shadow/ 下，可安全重试或回滚。' `
+        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
+        -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `
+        -Now $now
+    if (-not $entryResult.written) { throw "verify entry ownership moved to '$($entryResult.skippedFor)'" }
+
+    if ($gatePassed) {
+        $pendingHash = Get-FileHashHex -Path $jsonPath
+        $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journalPath -ReadyToPromote $readyToPromote `
+            -ReportPath $jsonPath -ReportHash $pendingHash -VerificationLevel $achievedLevel
+
+        $report['finalized'] = $true
+        $report['verificationLevel'] = $achievedLevel
+        $report['readyToPromote'] = [bool]$readyToPromote
+        $report['evidenceComplete'] = $true
+        $safeFinalReport = ConvertTo-AutoUpgradeSafeValue -Value $report -DshHome $resolvedHome
+        Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeFinalReport) + "`n")
+        $finalHash = Get-FileHashHex -Path $jsonPath
+        $txn = Update-AutoUpgradeVerificationEvidence -Record $txn -JournalPath $journalPath `
+            -ReportPath $jsonPath -ReportHash $finalHash
+        $verificationFinalized = $true
+
+        $nextLine = if ($readyToPromote) {
+            Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
+        } else {
+            '本次是 rehearsal；去掉 -NoBoot 重新 verify 后才能进入可提升状态。'
+        }
+        $conclusion = if ($readyToPromote) { '通过，可预演切换' } elseif ($NoBoot) { '仅排练，不可提升' } else { '未通过，生产未动' }
+        $md = @"
 # 候选验证 · $Profile · $Plugin@$Spec
 
 - 事务：``$txnId``
@@ -380,24 +423,23 @@ $bootLine
 ## 下一步
 $nextLine
 "@
-    Write-TextAtomic -Path $mdPath -Text (ConvertTo-AutoUpgradeSafeText -Text $md -DshHome $resolvedHome)
+        Write-TextAtomic -Path $mdPath -Text (ConvertTo-AutoUpgradeSafeText -Text $md -DshHome $resolvedHome)
 
-    $phaseLabel = if ($readyToPromote) { 'VERIFIED' } elseif ($NoBoot -and $gatePassed) { 'REHEARSED' } else { 'FAILED' }
-    $entryResult = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$phaseLabel（$txnId）" `
-        -Summary $(if ($readyToPromote) { '候选已通过 dump+boot 闸门，等待人工预演/切换；生产 profile 仍未改动。' } elseif ($NoBoot -and $gatePassed) { '候选只完成 rehearsal（未启动宿主），不可提升；生产未改动。' } else { "候选未通过闸门，生产 profile 未改动：$($txn.error)" }) `
-        -ProductionState '未动。候选文件位于 shadow/ 下，可安全重试或回滚。' `
-        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
-        -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `
-        -Now $now
-    if (-not $entryResult.written) { throw "verify entry ownership moved to '$($entryResult.skippedFor)'" }
-
-    if ($gatePassed) {
-        $reportHash = Get-FileHashHex -Path $jsonPath
-        $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journalPath -ReadyToPromote $readyToPromote `
-            -ReportPath $jsonPath -ReportHash $reportHash -VerificationLevel $achievedLevel
-        $verificationFinalized = $true
+        $phaseLabel = if ($readyToPromote) { 'VERIFIED' } elseif ($NoBoot) { 'REHEARSED' } else { 'FAILED' }
+        $finalEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$phaseLabel（$txnId）" `
+            -Summary $(if ($readyToPromote) { '候选已通过 dump+boot 闸门，等待人工预演/切换；生产 profile 仍未改动。' } elseif ($NoBoot) { '候选只完成 rehearsal（未启动宿主），不可提升；生产未改动。' } else { "候选未通过闸门，生产 profile 未改动：$($txn.error)" }) `
+            -ProductionState '未动。候选文件位于 shadow/ 下，可安全重试或回滚。' `
+            -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
+            -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `
+            -Now (Get-Date).ToString('o')
+        if (-not $finalEntry.written) { throw "final verify entry ownership moved to '$($finalEntry.skippedFor)'" }
     }
 
+    $summaryHash = if (-not [string]::IsNullOrWhiteSpace([string]$txn.reportHash)) {
+        [string]$txn.reportHash
+    } else {
+        Get-FileHashHex -Path $jsonPath
+    }
     $summary = [ordered]@{
         ok                = $gatePassed
         phase             = $txn.phase
@@ -405,9 +447,9 @@ $nextLine
         profile           = $Profile
         report            = $mdPath
         reportJson        = $jsonPath
-        reportHash        = Get-FileHashHex -Path $jsonPath
+        reportHash        = $summaryHash
         snapshot          = $snapshot.id
-        verificationLevel = $achievedLevel
+        verificationLevel = $txn.verificationLevel
         evidenceComplete  = [bool]$txn.evidenceComplete
         readyToPromote    = [bool]$txn.readyToPromote
         gate              = [ordered]@{ dump = $dumpGate.ok; boot = if ($bootGate) { $bootGate.ok } else { $null } }
@@ -447,14 +489,18 @@ $nextLine
                 Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeFailureReport) + "`n")
             } catch { }
         }
-        try {
-            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "FAILED（$txnId · $actualPhase）" `
-                -Summary "候选验证异常终止：$message" `
-                -ProductionState '未动或候选已隔离；先运行恢复命令清理/保留候选，再重试。' `
-                -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
-                -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
-                -Now (Get-Date).ToString('o')
-        } catch { $entryError = $_.Exception.Message }
+        if (-not $verificationFinalized) {
+            try {
+                $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "FAILED（$txnId · $actualPhase）" `
+                    -Summary "候选验证异常终止：$message" `
+                    -ProductionState '未动或候选已隔离；先运行恢复命令清理/保留候选，再重试。' `
+                    -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
+                    -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                    -Now (Get-Date).ToString('o')
+            } catch { $entryError = $_.Exception.Message }
+        } else {
+            $entryError = "evidence was finalized, but the final entry update failed: $message"
+        }
     }
     try {
         Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.error' -Ok $false -Detail @{ error = $message; txnId = $txnId }
@@ -464,6 +510,9 @@ $nextLine
         phase = $actualPhase
         txnId = $txnId
         error = ConvertTo-AutoUpgradeSafeText -Text $message -DshHome $resolvedHome
+    }
+    if ($actualPhase -in @('verified', 'rehearsed')) {
+        $failure.next = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
     }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure $(if ($txnId) { 2 } else { 1 })

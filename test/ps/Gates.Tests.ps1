@@ -70,6 +70,40 @@ try {
     Assert-Match $hung.error 'did not print' 'boot: timeout reported'
     Assert-True ($hung.durationMs -lt 20000) "boot: timeout respected ($($hung.durationMs) ms)"
 
+    $probeHang = With-Env @{ FAKE_BOOT_PROBE_HANG = '1' } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 1500 -ProbeTimeoutSeconds 10 -SettleSeconds 0
+    }
+    Assert-True (-not $probeHang.ok) 'boot-budget: hanging probe fails the whole gate'
+    Assert-True $probeHang.timedOut 'boot-budget: probe overrun is a timeout'
+    Assert-True ($probeHang.durationMs -lt 5000) "boot-budget: whole gate respects the budget ($($probeHang.durationMs) ms)"
+
+    # ------------------------------------------------------------ process-tree cleanup and environment isolation
+    $parent = Join-Path $PSScriptRoot '..\fixtures\fake-orphan-parent.ps1'
+    $child = Join-Path $PSScriptRoot '..\fixtures\fake-stubborn-child.ps1'
+    $pidFile = Join-Path $tmp 'orphan-child.pid'
+    $parentEnv = $env:DSH_HOME
+    $env:DSH_HOME = 'parent-home'
+    try {
+        $run = Invoke-ProcessWithTimeout -FilePath ([Environment]::ProcessPath) `
+            -Arguments @('-NoProfile', '-File', $parent, '-ChildScript', $child, '-PidFile', $pidFile) `
+            -TimeoutMs 10000 -Environment @{ DSH_HOME = 'child-home' }
+        Assert-Equal 'parent-home' $env:DSH_HOME 'process-env: parent environment is never mutated'
+        Assert-Equal 0 $run.exitCode 'process-env: parent exits cleanly'
+    } finally {
+        $env:DSH_HOME = $parentEnv
+    }
+    Assert-True (Test-Path -LiteralPath $pidFile) 'job-object: child pid was published'
+    $childPid = [int](Get-Content -LiteralPath $pidFile -Raw)
+    try {
+        Start-Sleep -Milliseconds 700
+        $alive = Get-Process -Id $childPid -ErrorAction SilentlyContinue
+        Assert-True ($null -eq $alive) 'job-object: child is killed after the launcher exits'
+    } finally {
+        if ($null -ne (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
+            Stop-Process -Id $childPid -Force -ErrorAction SilentlyContinue
+        }
+    }
+
     # ------------------------------------------------------------ npm shim resolution
     # On this machine `Get-Command dsh` resolves to dsh.ps1. Start-Process cannot launch a
     # .ps1 ("not a valid Win32 application"), so the gate must prefer the sibling dsh.cmd.

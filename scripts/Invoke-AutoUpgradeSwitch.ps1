@@ -41,6 +41,7 @@ $journalPath = Join-Path $dataDir 'journal.jsonl'
 $entryPath = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
 $record = $null
 $lock = $null
+$actionStartPhase = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -50,12 +51,21 @@ function Write-Result {
 }
 
 function Set-FailureEntry {
-    param([string]$Phase, [string]$Summary, [string]$ProductionState, [string[]]$Evidence = @())
+    param(
+        [string]$Phase,
+        [string]$Summary,
+        [string]$ProductionState,
+        [string[]]$Evidence = @(),
+        [string]$RecoveryCommand
+    )
     if ($null -eq $record) { return }
+    if ([string]::IsNullOrWhiteSpace($RecoveryCommand)) {
+        $RecoveryCommand = Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)
+    }
     $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase $Phase `
         -Summary $Summary `
         -ProductionState $ProductionState `
-        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)) `
+        -RecoveryCommand $RecoveryCommand `
         -Evidence (($Evidence -join "`n") + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
 }
@@ -93,23 +103,23 @@ if ($Postcheck -and $mode -ne 'Confirm') {
 $isMutation = $mode -ne 'DryRun'
 $recordPath = Join-Path $dataDir "tx\$TxnId.json"
 
-if ($isMutation) {
-    $lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
-    if ($null -eq $lock) {
-        Write-Result ([ordered]@{
-                ok = $false; phase = 'SWITCH'; txnId = $TxnId; status = 'locked'
-                hint = 'another transaction holds locks/upgrade.lock'
-            }) 3
-    }
-}
-
 try {
+    if ($isMutation) {
+        $lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
+        if ($null -eq $lock) {
+            Write-Result ([ordered]@{
+                    ok = $false; phase = 'SWITCH'; txnId = $TxnId; status = 'locked'
+                    hint = 'another transaction holds locks/upgrade.lock'
+                }) 3
+        }
+    }
     if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
         Write-Result ([ordered]@{ ok = $false; phase = 'SWITCH'; txnId = $TxnId; error = "transaction '$TxnId' not found" }) 1
     }
 
     # Re-read after acquiring the lock: the phase we saw before waiting may be stale.
     $record = Read-TransactionRecord -Path $recordPath
+    $actionStartPhase = [string]$record.phase
     $profileName = [string]$record.profile
     $null = Assert-AutoUpgradeProfileName -Profile $profileName
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $profileName)
@@ -183,10 +193,10 @@ try {
 
     Invoke-Promote -Record $record -JournalPath $journalPath
 
-    $postcheck = $null
+    $postcheckResult = $null
     if ($Postcheck) {
-        $postcheck = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
-        if (-not $postcheck.ok) {
+        $postcheckResult = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
+        if (-not $postcheckResult.ok) {
             Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
             Set-FailureEntry -Phase "IDLE（复验失败，已回滚 $TxnId）" `
                 -Summary "切换后复验失败，已回滚事务 $TxnId。" `
@@ -195,7 +205,7 @@ try {
             $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $TxnId
             Write-Result ([ordered]@{
                     ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
-                    postcheck = $postcheck; error = 'postcheck failed; rolled back'
+                    postcheck = ConvertTo-GateEvidence -Gate $postcheckResult; error = 'postcheck failed; rolled back'
                 }) 2
         }
     }
@@ -213,7 +223,7 @@ try {
             changed   = $true
             phase     = $record.phase
             txnId     = $TxnId
-            postcheck = if ($postcheck) { [ordered]@{ ok = $postcheck.ok; status = $postcheck.status } } else { $null }
+            postcheck = if ($postcheckResult) { [ordered]@{ ok = $postcheckResult.ok; status = $postcheckResult.status } } else { $null }
             next      = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $TxnId, '-Commit'))
         }) 0
 } catch {
@@ -229,16 +239,22 @@ try {
         $actualPhase = [string]$persisted.phase
     } catch { }
     $entryError = $null
+    $nextCommand = Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId)
+    if ($actualPhase -eq 'committed') {
+        $nextCommand = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $TxnId, '-Commit')
+    }
     if ($null -ne $record) {
         try {
             Set-FailureEntry -Phase "FAILED（$TxnId · $actualPhase）" `
                 -Summary "切换操作失败：$message" `
                 -ProductionState "事务实际阶段为 $actualPhase；先读 entry/journal，不要手工删除目录。" `
-                -Evidence @($txEvidence)
+                -Evidence @($txEvidence) -RecoveryCommand $nextCommand
         } catch { $entryError = $_.Exception.Message }
     }
+    $changed = $null -ne $actionStartPhase -and $actualPhase -ne $actionStartPhase
     $failure = [ordered]@{
-        ok = $false; changed = $isMutation; phase = $actualPhase; txnId = $TxnId; error = $message
+        ok = $false; changed = [bool]$changed; phase = $actualPhase; txnId = $TxnId; error = $message
+        next = $nextCommand
     }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure 2

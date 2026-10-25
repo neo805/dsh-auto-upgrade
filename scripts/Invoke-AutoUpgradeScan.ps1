@@ -50,11 +50,9 @@ $script:TagCache = @{}
 
 function Write-ScanResult {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
-    $safe = ConvertTo-AutoUpgradeSafeValue -Value $Value -DshHome $resolvedHome
-    $json = ConvertTo-Json -InputObject $safe -Compress -Depth 8
-    if ($OutputPath) { Write-TextAtomic -Path $OutputPath -Text ($json + "`n") }
-    Write-Output $json
-    exit $Code
+    $result = Write-AutoUpgradeCliJson -Value $Value -DshHome $resolvedHome -OutputPath $OutputPath -Code $Code
+    Write-Output $result.Json
+    exit $result.Code
 }
 
 function Get-NpmDistTags {
@@ -106,22 +104,22 @@ $baselineDir = Join-Path $dataDir 'baseline'
 $snapshotRoot = Join-Path $dataDir 'snapshots'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $lockPath = Join-Path $dataDir 'locks\upgrade.lock'
-New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRoot | Out-Null
-
-$lock = Enter-AutoUpgradeLock -Path $lockPath
-if ($null -eq $lock) {
-    $busy = [ordered]@{
-        ok          = $false
-        phase       = 'SCANNING'
-        status      = 'locked'
-        generatedAt = $now
-        skipped     = 'locked'
-        message     = 'another transaction holds the lock'
-    }
-    Write-ScanResult $busy 3
-}
+$lock = $null
 
 try {
+    New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRoot | Out-Null
+    $lock = Enter-AutoUpgradeLock -Path $lockPath
+    if ($null -eq $lock) {
+        $busy = [ordered]@{
+            ok          = $false
+            phase       = 'SCANNING'
+            status      = 'locked'
+            generatedAt = $now
+            skipped     = 'locked'
+            message     = 'another transaction holds the lock'
+        }
+        Write-ScanResult $busy 3
+    }
     Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.start' -Ok $true
 
     $dsh = Get-DshVersion -DshHome $resolvedHome
@@ -298,6 +296,7 @@ try {
 
     $reportJson = Join-Path $reportsDir "$stamp-scan.json"
     $reportMd = Join-Path $reportsDir "$stamp-scan.md"
+    $reportRef = '$DSH_HOME/auto-upgrade/reports/' + (Split-Path -Leaf $reportMd)
     $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
     Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
     Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
@@ -317,7 +316,7 @@ try {
                 phase        = 'ATTENTION'
                 attention    = 'corrupt-transaction-record'
                 lastScan     = $now
-                lastReport   = $reportMd
+                lastReport   = $reportRef
                 lastScanOk   = $result.ok
                 lastGatesOk  = $gatesOk
                 profile      = $profileList
@@ -338,7 +337,7 @@ try {
                 phase             = [string]$activeRecord.phase
                 activeTransaction = $activeId
                 lastScan          = $now
-                lastReport        = $reportMd
+                lastReport        = $reportRef
                 lastScanOk        = $result.ok
                 lastGatesOk       = $gatesOk
                 profile           = $profileList
@@ -359,7 +358,7 @@ try {
                 phase             = 'IDLE'
                 activeTransaction = $null
                 lastScan          = $now
-                lastReport        = $reportMd
+                lastReport        = $reportRef
                 lastScanOk        = $result.ok
                 lastGatesOk       = $gatesOk
                 profile           = $profileList

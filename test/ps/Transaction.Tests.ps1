@@ -14,10 +14,16 @@ function Set-VerifiedFixture {
     param($Record, [switch]$Rehearsal)
     $Record = Set-AutoUpgradePhase -Record $Record -Phase 'staged' -JournalPath $journal
     $Record = Set-AutoUpgradeCandidateFingerprint -Record $Record
-    if (-not (Test-Path -LiteralPath $evidencePath)) { Write-TextAtomic -Path $evidencePath -Text '{}' }
+    $level = if ($Rehearsal) { 'rehearsed' } else { 'verified' }
+    $ready = -not $Rehearsal
+    $evidence = [ordered]@{
+        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        readyToPromote = $ready; verificationLevel = $level
+    }
+    Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidence) + "`n")
     return (Complete-AutoUpgradeVerification -Record $Record -JournalPath $journal `
-            -ReadyToPromote (-not $Rehearsal) -ReportPath $evidencePath -ReportHash (Get-FileHashHex -Path $evidencePath) `
-            -VerificationLevel $(if ($Rehearsal) { 'rehearsed' } else { 'verified' }))
+            -ReadyToPromote $ready -ReportPath $evidencePath -ReportHash (Get-FileHashHex -Path $evidencePath) `
+            -VerificationLevel $level)
 }
 
 function Invoke-WithPersistenceFailure {
@@ -122,7 +128,11 @@ try {
     try { Invoke-Promote -Record $txn -JournalPath $journal } catch { $unsafeError = $_.Exception.Message }
     Assert-True ($null -ne $unsafeError) 'evidence: unfinalized promotion is refused'
     Assert-File (Join-Path $live 'package.json') '{"v":"old"}' 'evidence: refused promotion leaves live untouched'
-    if (-not (Test-Path -LiteralPath $evidencePath)) { Write-TextAtomic -Path $evidencePath -Text '{}' }
+    $mainEvidence = [ordered]@{
+        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        readyToPromote = $true; verificationLevel = 'verified'
+    }
+    Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $mainEvidence) + "`n")
     $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journal -ReadyToPromote $true `
         -ReportPath $evidencePath -ReportHash (Get-FileHashHex -Path $evidencePath)
     Invoke-Promote -Record $txn -JournalPath $journal
@@ -131,7 +141,8 @@ try {
     Assert-File (Join-Path $txn.quarantinePath 'package.json') '{"v":"old"}' 'promote: original quarantined'
     Assert-True (-not (Test-Path $candidate)) 'promote: candidate consumed'
 
-    # ------------------------------------------------------------ rollback
+    # ------------------------------------------------------------ rollback ignores runtime-only writes
+    Set-Content -Path (Join-Path $live 'settings.yaml') -Value 'runtime: promoted' -Encoding utf8
     Invoke-RollbackTransaction -Record $txn -JournalPath $journal
     Assert-Equal 'rolled-back' $txn.phase 'rollback: phase'
     Assert-File (Join-Path $live 'package.json') '{"v":"old"}' 'rollback: live restored'
@@ -210,6 +221,7 @@ try {
     $txn4 = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4' -LivePath $live4 -CandidatePath $cand4 -Now '2026-10-18T23:15:00+08:00'
     $txn4 = Set-VerifiedFixture -Record $txn4
     Invoke-Promote -Record $txn4 -JournalPath $journal
+    Set-Content -Path (Join-Path $live4 'settings.yaml') -Value 'runtime: committed' -Encoding utf8
     Complete-Transaction -Record $txn4 -JournalPath $journal
     Assert-Equal 'committed' $txn4.phase 'commit: phase'
     Assert-True (Test-Path $txn4.quarantinePath) 'commit: quarantine kept as evidence'
@@ -234,6 +246,21 @@ try {
     Assert-True ($null -ne $invalidCommitError) 'commit-shape: missing quarantine is refused'
     Assert-Equal 'promoted' $txn4b.phase 'commit-shape: refusal does not write committed'
     [System.IO.Directory]::Move($savedQuarantine, $txn4b.quarantinePath)
+
+    # ------------------------------------------------------------ post-activation install changes stay fail-closed
+    $live4c = Join-Path $tmp 'home4c\profiles\demo4c'
+    $cand4c = Join-Path $data 'shadow\demo4c-1\profiles\demo4c'
+    New-Item -ItemType Directory -Force -Path $live4c, $cand4c | Out-Null
+    Set-Content -Path (Join-Path $live4c 'package.json') -Value '{"v":"old4c"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand4c 'package.json') -Value '{"v":"new4c"}' -Encoding utf8
+    $txn4c = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo4c' -LivePath $live4c -CandidatePath $cand4c -Now '2026-10-18T23:17:00+08:00'
+    $txn4c = Set-VerifiedFixture -Record $txn4c
+    Invoke-Promote -Record $txn4c -JournalPath $journal
+    Set-Content -Path (Join-Path $live4c 'package.json') -Value '{"v":"external4c"}' -Encoding utf8
+    $staleCommit = $null
+    try { Complete-Transaction -Record $txn4c -JournalPath $journal } catch { $staleCommit = $_.Exception.Message }
+    Assert-True ($null -ne $staleCommit) 'commit: post-activation package mutation is refused'
+    Assert-Equal 'promoted' $txn4c.phase 'commit: stale refusal does not write committed'
 
     # ------------------------------------------------------------ failed candidate can be aborted
     $live5 = Join-Path $tmp 'home5\profiles\demo5'
@@ -269,6 +296,35 @@ try {
     Assert-File (Join-Path $live6 'package.json') '{"v":"live6"}' 'recovery: first-rename restores live'
     Assert-True (-not (Test-Path $txn6.quarantinePath)) 'recovery: first-rename quarantine consumed'
     Assert-File (Join-Path $cand6 'package.json') '{"v":"cand6"}' 'recovery: first-rename keeps candidate'
+
+    # ------------------------------------------------------------ stale quarantine is never moved into live
+    $live6s = Join-Path $tmp 'home6s\profiles\demo6s'
+    $cand6s = Join-Path $data 'shadow\demo6s-1\profiles\demo6s'
+    New-Item -ItemType Directory -Force -Path $live6s, $cand6s | Out-Null
+    Set-Content -Path (Join-Path $live6s 'package.json') -Value '{"v":"orig6s"}' -Encoding utf8
+    Set-Content -Path (Join-Path $cand6s 'package.json') -Value '{"v":"cand6s"}' -Encoding utf8
+    $txn6s = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo6s' -LivePath $live6s -CandidatePath $cand6s -Now '2026-10-18T23:27:00+08:00'
+    $txn6s = Set-VerifiedFixture -Record $txn6s
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $txn6s.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($live6s, $txn6s.quarantinePath)
+    Set-Content -Path (Join-Path $txn6s.quarantinePath 'package.json') -Value '{"v":"tampered6s"}' -Encoding utf8
+    $txn6s.phase = 'rolling-back'
+    Write-TextAtomic -Path $txn6s.recordPath -Text ((ConvertTo-CanonicalJson -Value $txn6s) + "`n")
+    $staleQuarantinePlan = Get-AutoUpgradeRecoveryPlan -Record $txn6s
+    Assert-Equal 'manual' $staleQuarantinePlan.action 'recovery: stale quarantine is manual'
+    $staleQuarantineError = $null
+    try { Invoke-RollbackTransaction -Record $txn6s -JournalPath $journal } catch { $staleQuarantineError = $_.Exception.Message }
+    Assert-True ($null -ne $staleQuarantineError) 'recovery: stale quarantine restore is refused'
+    Assert-True (-not (Test-Path -LiteralPath $live6s)) 'recovery: stale quarantine performs zero live move'
+    Assert-True (Test-Path -LiteralPath $txn6s.quarantinePath) 'recovery: stale quarantine evidence is retained'
+
+    $legacy6s = [ordered]@{}
+    foreach ($key in $txn6s.Keys) { $legacy6s[$key] = $txn6s[$key] }
+    foreach ($field in @('baseOwnershipFingerprint', 'candidateOwnershipFingerprint')) {
+        if ($legacy6s.Contains($field)) { $legacy6s.Remove($field) }
+    }
+    $legacyPlan = Get-AutoUpgradeRecoveryPlan -Record $legacy6s
+    Assert-Equal 'manual' $legacyPlan.action 'recovery: legacy fingerprints never auto-restore'
 
     # ------------------------------------------------------------ interrupted after second rename
     $live7 = Join-Path $tmp 'home7\profiles\demo7'

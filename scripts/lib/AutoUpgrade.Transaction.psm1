@@ -24,7 +24,7 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:PromotablePhases = @('verified')
 $script:TerminalPhases = @('committed', 'rolled-back', 'aborted')
-$script:CurrentSchemaVersion = 2
+$script:CurrentSchemaVersion = 3
 
 function Add-Step {
     param($Record, [string]$Name, [hashtable]$Fields = @{})
@@ -156,30 +156,50 @@ function Get-AutoUpgradeFingerprintOwnership {
 
     $base = [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')
     $candidate = [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')
-    $present = -not [string]::IsNullOrWhiteSpace($base) -and -not [string]::IsNullOrWhiteSpace($candidate)
+    $baseOwnership = [string](Get-RecordField -Record $Record -Name 'baseOwnershipFingerprint')
+    $candidateOwnership = [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')
+    $fullPresent = -not [string]::IsNullOrWhiteSpace($base) -and -not [string]::IsNullOrWhiteSpace($candidate)
+    $ownershipPresent = -not [string]::IsNullOrWhiteSpace($baseOwnership) -and -not [string]::IsNullOrWhiteSpace($candidateOwnership)
+    $present = $fullPresent -and $ownershipPresent
     $liveFp = $null
     $candidateFp = $null
     $quarantineFp = $null
+    $liveOwnership = $null
+    $candidateOwnershipFp = $null
+    $quarantineOwnership = $null
     if (Test-Path -LiteralPath $Record.livePath -PathType Container) {
         $liveFp = Get-ProfileManifestFingerprint -ProfilePath $Record.livePath
+        $liveOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.livePath
     }
     if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
         $candidateFp = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
+        $candidateOwnershipFp = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
     }
     if (Test-Path -LiteralPath $Record.quarantinePath -PathType Container) {
         $quarantineFp = Get-ProfileManifestFingerprint -ProfilePath $Record.quarantinePath
+        $quarantineOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.quarantinePath
     }
     return [pscustomobject]@{
         fingerprintsPresent          = $present
+        fullFingerprintsPresent      = $fullPresent
+        ownershipFingerprintsPresent = $ownershipPresent
         base                         = $base
         candidate                    = $candidate
+        baseOwnership                = $baseOwnership
+        candidateOwnership           = $candidateOwnership
         live                         = $liveFp
+        liveOwnership                = $liveOwnership
         quarantine                   = $quarantineFp
-        liveMatchesBase              = ($present -and $null -ne $liveFp -and $liveFp -eq $base)
-        liveMatchesCandidate         = ($present -and $null -ne $liveFp -and $liveFp -eq $candidate)
-        candidateMatchesVerified     = ($present -and $null -ne $candidateFp -and $candidateFp -eq $candidate)
-        quarantineMatchesBase        = ($present -and $null -ne $quarantineFp -and $quarantineFp -eq $base)
-        distinctFingerprints         = ($present -and $base -ne $candidate)
+        quarantineOwnership          = $quarantineOwnership
+        liveMatchesBase              = ($fullPresent -and $null -ne $liveFp -and $liveFp -eq $base)
+        liveMatchesCandidate         = ($fullPresent -and $null -ne $liveFp -and $liveFp -eq $candidate)
+        candidateMatchesVerified     = ($fullPresent -and $null -ne $candidateFp -and $candidateFp -eq $candidate)
+        quarantineMatchesBase        = ($fullPresent -and $null -ne $quarantineFp -and $quarantineFp -eq $base)
+        liveMatchesBaseOwnership     = ($ownershipPresent -and $null -ne $liveOwnership -and $liveOwnership -eq $baseOwnership)
+        liveMatchesCandidateOwnership = ($ownershipPresent -and $null -ne $liveOwnership -and $liveOwnership -eq $candidateOwnership)
+        candidateMatchesOwnership    = ($ownershipPresent -and $null -ne $candidateOwnershipFp -and $candidateOwnershipFp -eq $candidateOwnership)
+        quarantineMatchesBaseOwnership = ($ownershipPresent -and $null -ne $quarantineOwnership -and $quarantineOwnership -eq $baseOwnership)
+        distinctFingerprints         = ($fullPresent -and $base -ne $candidate)
     }
 }
 
@@ -209,7 +229,7 @@ function New-AutoUpgradeTransaction {
 
     $record = [ordered]@{
         schemaVersion              = $script:CurrentSchemaVersion
-        fingerprintVersion         = 'manifest-v1'
+        fingerprintVersion         = 'manifest-v1+ownership-v1'
         txnId                      = $TxnId
         profile                    = $Profile
         phase                      = 'created'
@@ -220,7 +240,9 @@ function New-AutoUpgradeTransaction {
         discardedPath              = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\discarded")))
         recordPath                 = ([System.IO.Path]::GetFullPath((Join-Path $txDir "$TxnId.json")))
         baseManifestFingerprint    = (Get-ProfileManifestFingerprint -ProfilePath $LivePath)
+        baseOwnershipFingerprint   = (Get-ProfileOwnershipFingerprint -ProfilePath $LivePath)
         candidateManifestFingerprint = $null
+        candidateOwnershipFingerprint = $null
         evidenceComplete           = $false
         readyToPromote             = $false
         verificationLevel          = 'pending'
@@ -251,6 +273,7 @@ function Set-AutoUpgradeCandidateFingerprint {
     <# .SYNOPSIS Freeze the staged candidate identity after installation finishes. #>
     param([Parameter(Mandatory = $true)]$Record)
     $Record.candidateManifestFingerprint = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
+    $Record.candidateOwnershipFingerprint = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
     Add-Step -Record $Record -Name 'candidate-fingerprint'
     Save-Record -Record $Record
     return $Record
@@ -274,13 +297,18 @@ function Complete-AutoUpgradeVerification {
     if ($Record.phase -notin @('staged', 'rehearsed')) {
         throw "verification: phase '$($Record.phase)' cannot be finalised"
     }
-    if ([string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')) -or
-        [string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint'))) {
-        throw 'verification: manifest fingerprints are incomplete'
+    foreach ($field in @('baseManifestFingerprint', 'baseOwnershipFingerprint', 'candidateManifestFingerprint', 'candidateOwnershipFingerprint')) {
+        if ([string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name $field))) {
+            throw "verification: transaction fingerprint '$field' is incomplete"
+        }
     }
     $currentCandidate = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
     if ($currentCandidate -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: candidate manifest changed after its fingerprint was frozen'
+    }
+    $currentOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
+    if ($currentOwnership -cne [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')) {
+        throw 'verification: candidate ownership changed after its fingerprint was frozen'
     }
     if ($ReadyToPromote -and $VerificationLevel -ne 'verified') {
         throw 'verification: only a verified transaction can be ready to promote'
@@ -309,6 +337,51 @@ function Complete-AutoUpgradeVerification {
     Add-JournalEntry -Path $JournalPath -Phase $VerificationLevel -Target $Record.txnId -Op 'verify.finalize' -Ok $true -Detail @{
         readyToPromote = [bool]$ReadyToPromote
         reportHash     = $ReportHash
+    }
+    return $Record
+}
+
+function Update-AutoUpgradeVerificationEvidence {
+    <#
+    .SYNOPSIS  Bind the final report hash after the finalizer has made the tx authoritative.
+    .DESCRIPTION  The initial report is deliberately pending. Only this transition may
+                  replace its hash, and it refuses a report that does not describe the same
+                  finalized transaction. A crash therefore leaves pending/hash-mismatch
+                  evidence rather than a report that says ready while the tx is not.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][string]$ReportPath,
+        [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash
+    )
+    if ([int](Get-RecordField -Record $Record -Name 'schemaVersion') -ne $script:CurrentSchemaVersion) {
+        throw 'verification: transaction schema is not current'
+    }
+    if ($Record.phase -notin @('verified', 'rehearsed') -or -not [bool]$Record.evidenceComplete) {
+        throw "verification: phase '$($Record.phase)' is not prepared for final evidence"
+    }
+    if (-not (Test-Path -LiteralPath $ReportPath -PathType Leaf)) {
+        throw 'verification: final evidence report does not exist'
+    }
+    if ((Get-FileHashHex -Path $ReportPath) -cne $ReportHash) {
+        throw 'verification: final evidence report hash does not match'
+    }
+    $report = Get-JsonFile -Path $ReportPath
+    if ($null -eq $report -or
+        -not $report.Contains('finalized') -or -not [bool]$report['finalized'] -or
+        -not $report.Contains('evidenceComplete') -or -not [bool]$report['evidenceComplete'] -or
+        -not $report.Contains('gatePassed') -or -not [bool]$report['gatePassed'] -or
+        -not $report.Contains('readyToPromote') -or [bool]$report['readyToPromote'] -ne [bool]$Record.readyToPromote -or
+        -not $report.Contains('verificationLevel') -or [string]$report['verificationLevel'] -cne [string]$Record.verificationLevel) {
+        throw 'verification: final evidence report disagrees with the finalized transaction'
+    }
+    $Record.reportPath = $ReportPath
+    $Record.reportHash = $ReportHash
+    Add-Step -Record $Record -Name 'verify-evidence-final'
+    Save-Record -Record $Record
+    Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op 'verify.evidence-final' -Ok $true -Detail @{
+        reportHash = $ReportHash
     }
     return $Record
 }
@@ -356,6 +429,16 @@ function Get-AutoUpgradePromotePlan {
         try {
             if ((Get-FileHashHex -Path $reportPath) -cne $reportHash) {
                 $errors.Add('verification report hash does not match')
+            } else {
+                $report = Get-JsonFile -Path $reportPath
+                if ($null -eq $report -or
+                    -not $report.Contains('finalized') -or -not [bool]$report['finalized'] -or
+                    -not $report.Contains('evidenceComplete') -or -not [bool]$report['evidenceComplete'] -or
+                    -not $report.Contains('gatePassed') -or -not [bool]$report['gatePassed'] -or
+                    -not $report.Contains('readyToPromote') -or [bool]$report['readyToPromote'] -ne $readyToPromote -or
+                    -not $report.Contains('verificationLevel') -or [string]$report['verificationLevel'] -cne $phase) {
+                    $errors.Add('verification report is not the finalized evidence for this transaction')
+                }
             }
         } catch {
             $errors.Add("verification report cannot be read: $($_.Exception.Message)")
@@ -367,8 +450,10 @@ function Get-AutoUpgradePromotePlan {
     if ($liveExists -and $candidateExists -and $phaseOk) {
         try {
             $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
-            if (-not $ownership.fingerprintsPresent) {
-                $errors.Add('transaction fingerprints are missing; re-run Verify instead of promoting')
+            if (-not $ownership.fullFingerprintsPresent) {
+                $errors.Add('transaction manifest fingerprints are missing; re-run Verify instead of promoting')
+            } elseif (-not $ownership.ownershipFingerprintsPresent) {
+                $errors.Add('transaction ownership fingerprints are missing; re-run Verify instead of promoting')
             } else {
                 if (-not $ownership.distinctFingerprints) {
                     $errors.Add('candidate and live manifest fingerprints are identical; transaction identity is ambiguous')
@@ -378,6 +463,9 @@ function Get-AutoUpgradePromotePlan {
                 }
                 if (-not $ownership.candidateMatchesVerified) {
                     $errors.Add('candidate manifest changed after verification')
+                }
+                if (-not $ownership.candidateMatchesOwnership) {
+                    $errors.Add('candidate ownership changed after verification')
                 }
             }
         } catch {
@@ -577,23 +665,26 @@ function Get-AutoUpgradeRecoveryPlan {
             return [pscustomobject]@{ action = 'manual'; reason = 'multiple discarded candidates exist; refusing to guess' }
         }
         if ($quarantineExists) {
+            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'rollback intent has no complete manifest/ownership fingerprints; manual recovery required' }
+            }
+            if (-not $ownership.quarantineMatchesBaseOwnership) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback: quarantine no longer matches the verified base ownership fingerprint' }
+            }
             if (-not $liveExists) {
-                return [pscustomobject]@{ action = 'restore-original'; reason = 'rollback was interrupted after discarding the candidate; quarantine holds the original' }
+                return [pscustomobject]@{ action = 'restore-original'; reason = 'rollback was interrupted after discarding the candidate; verified quarantine holds the original' }
             }
             if ($discarded.exists) {
                 return [pscustomobject]@{ action = 'manual'; reason = 'rollback left live, quarantine and discarded evidence all present' }
             }
-            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
-                return [pscustomobject]@{ action = 'manual'; reason = 'rollback intent has no manifest fingerprints; manual recovery required' }
-            }
-            if (-not $ownership.liveMatchesCandidate -or -not $ownership.quarantineMatchesBase) {
-                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback: live/quarantine no longer match this transaction fingerprint' }
+            if (-not $ownership.liveMatchesCandidateOwnership) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback: live no longer matches the verified candidate ownership fingerprint' }
             }
             return [pscustomobject]@{ action = 'rollback-activated'; reason = 'rollback intent exists; retry the interrupted rollback' }
         }
         if ($liveExists -and $discarded.exists) {
-            if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBase) {
-                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base fingerprint' }
+            if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBaseOwnership) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base ownership fingerprint' }
             }
             return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'original is live and discarded candidate proves rollback completed before the record was updated' }
         }
@@ -601,18 +692,18 @@ function Get-AutoUpgradeRecoveryPlan {
     }
 
     if ($quarantineExists) {
-        if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.quarantineMatchesBase) {
-            return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: quarantine no longer matches the verified base fingerprint' }
+        if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'legacy transaction has no complete manifest/ownership fingerprints; manual recovery required' }
+        }
+        if (-not $ownership.quarantineMatchesBaseOwnership) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: quarantine no longer matches the verified base ownership fingerprint' }
         }
         if (-not $liveExists) {
-            return [pscustomobject]@{ action = 'restore-original'; reason = 'live is missing; quarantine holds the original' }
+            return [pscustomobject]@{ action = 'restore-original'; reason = 'live is missing; verified quarantine holds the original' }
         }
         if (-not $candidateExists) {
-            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
-                return [pscustomobject]@{ action = 'manual'; reason = 'legacy transaction has no manifest fingerprints; manual recovery required' }
-            }
-            if (-not $ownership.liveMatchesCandidate) {
-                return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: live no longer matches the verified candidate fingerprint' }
+            if (-not $ownership.liveMatchesCandidateOwnership) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'stale transaction: live no longer matches the verified candidate ownership fingerprint' }
             }
             return [pscustomobject]@{ action = 'rollback-activated'; reason = 'candidate is live; quarantine holds the original' }
         }
@@ -794,10 +885,10 @@ function Complete-Transaction {
     }
     $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
     if (-not $ownership.fingerprintsPresent) {
-        throw 'commit: transaction fingerprints are missing; manual recovery required'
+        throw 'commit: transaction manifest/ownership fingerprints are missing; manual recovery required'
     }
-    if (-not $ownership.liveMatchesCandidate -or -not $ownership.quarantineMatchesBase) {
-        throw 'commit: stale transaction: live/quarantine no longer match this transaction fingerprint'
+    if (-not $ownership.liveMatchesCandidateOwnership -or -not $ownership.quarantineMatchesBaseOwnership) {
+        throw 'commit: stale transaction: live/quarantine no longer match this transaction ownership fingerprint'
     }
     if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
 
@@ -821,6 +912,7 @@ Export-ModuleMember -Function @(
     'Set-AutoUpgradePhase'
     'Set-AutoUpgradeCandidateFingerprint'
     'Complete-AutoUpgradeVerification'
+    'Update-AutoUpgradeVerificationEvidence'
     'Get-AutoUpgradeActiveTransactions'
     'Get-AutoUpgradeFingerprintOwnership'
     'Get-AutoUpgradePromotePlan'

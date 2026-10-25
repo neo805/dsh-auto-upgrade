@@ -38,6 +38,14 @@ try {
     Set-Content -LiteralPath (Join-Path $fpProfile 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
     $fp3 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
     Assert-True ($fp1 -ne $fp3) 'fingerprint: content change changes the digest'
+    $own1 = Get-ProfileOwnershipFingerprint -ProfilePath $fpProfile
+    Assert-Match $own1 '^[0-9a-f]{64}$' 'ownership: full sha256'
+    Set-Content -LiteralPath (Join-Path $fpProfile 'settings.yaml') -Value 'runtime: changed' -Encoding utf8
+    $own2 = Get-ProfileOwnershipFingerprint -ProfilePath $fpProfile
+    Assert-Equal $own1 $own2 'ownership: runtime settings do not change install identity'
+    Set-Content -LiteralPath (Join-Path $fpProfile 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"2.0.0"}}' -Encoding utf8
+    $own3 = Get-ProfileOwnershipFingerprint -ProfilePath $fpProfile
+    Assert-True ($own2 -ne $own3) 'ownership: package change changes install identity'
     Remove-Item -LiteralPath (Join-Path $fpProfile 'package.json')
     $fp4 = Get-ProfileManifestFingerprint -ProfilePath $fpProfile
     Assert-True ($fp3 -ne $fp4) 'fingerprint: missing file is encoded, not ignored'
@@ -111,16 +119,22 @@ try {
     New-ProfileFixture -Path $live -Version '1.0.0'
     New-ProfileFixture -Path $candidate -Version '1.1.0'
     $txn = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $live -CandidatePath $candidate -Now '2026-10-25T01:00:00+08:00' -TxnId 'T1'
-    Assert-Equal 2 $txn.schemaVersion 'txn: schema v2'
+    Assert-Equal 3 $txn.schemaVersion 'txn: schema v3'
     Assert-Match $txn.baseManifestFingerprint '^[0-9a-f]{64}$' 'txn: base fingerprint recorded'
+    Assert-Match $txn.baseOwnershipFingerprint '^[0-9a-f]{64}$' 'txn: base ownership fingerprint recorded'
     Assert-Equal $false $txn.evidenceComplete 'txn: evidence starts false'
     Assert-Equal $false $txn.readyToPromote 'txn: ready starts false'
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journal
     $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
     Assert-Match $txn.candidateManifestFingerprint '^[0-9a-f]{64}$' 'txn: candidate fingerprint recorded'
+    Assert-Match $txn.candidateOwnershipFingerprint '^[0-9a-f]{64}$' 'txn: candidate ownership fingerprint recorded'
     Assert-True ($txn.baseManifestFingerprint -ne $txn.candidateManifestFingerprint) 'txn: distinct fingerprints'
     $evidencePath = Join-Path $tmp 'evidence.json'
-    Write-TextAtomic -Path $evidencePath -Text "{`"ok`":true}`n"
+    $evidenceFixture = [ordered]@{
+        schemaVersion = 3; gatePassed = $true; finalized = $true; evidenceComplete = $true
+        readyToPromote = $true; verificationLevel = 'verified'
+    }
+    Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidenceFixture) + "`n")
     $evidenceHash = Get-FileHashHex -Path $evidencePath
 
     $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journal -ReadyToPromote $true `
@@ -130,6 +144,20 @@ try {
     Assert-Equal $true $txn.readyToPromote 'finalizer: ready true'
     $plan = Get-AutoUpgradePromotePlan -Record $txn
     Assert-True $plan.canExecute 'planner: finalized matching txn is promotable'
+
+    $pendingPath = Join-Path $tmp 'evidence-pending.json'
+    $pendingFixture = [ordered]@{
+        schemaVersion = 3; gatePassed = $true; finalized = $false; evidenceComplete = $false
+        readyToPromote = $false; verificationLevel = 'pending'
+    }
+    Write-TextAtomic -Path $pendingPath -Text ((ConvertTo-CanonicalJson -Value $pendingFixture) + "`n")
+    $pendingRecord = [ordered]@{}
+    foreach ($key in $txn.Keys) { $pendingRecord[$key] = $txn[$key] }
+    $pendingRecord['reportPath'] = $pendingPath
+    $pendingRecord['reportHash'] = Get-FileHashHex -Path $pendingPath
+    $pendingPlan = Get-AutoUpgradePromotePlan -Record $pendingRecord
+    Assert-True (-not $pendingPlan.canExecute) 'planner: matching-hash pending report is still refused'
+    Assert-Match ($pendingPlan.errors -join ';') 'not the finalized evidence' 'planner: pending evidence is named'
 
     $evidenceBackup = Join-Path $tmp 'evidence-backup.json'
     Copy-Item -LiteralPath $evidencePath -Destination $evidenceBackup -Force

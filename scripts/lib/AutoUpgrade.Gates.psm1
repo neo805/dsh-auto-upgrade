@@ -21,6 +21,7 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:DefaultTimeoutMs = 30000
+$script:Utf8NoBom = [System.Text.UTF8Encoding]::new($false, $false)
 
 function New-GateReport {
     param([string]$Gate)
@@ -85,56 +86,313 @@ function Resolve-DshCommand {
     return $source
 }
 
-function Invoke-ProcessWithTimeout {
+if (-not ('AutoUpgrade.JobObject' -as [type])) {
+    Add-Type -TypeDefinition @'
+using System;
+using System.ComponentModel;
+using System.Runtime.InteropServices;
+
+namespace AutoUpgrade
+{
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct JOBOBJECT_BASIC_LIMIT_INFORMATION
+    {
+        public long PerProcessUserTimeLimit;
+        public long PerJobUserTimeLimit;
+        public uint LimitFlags;
+        public UIntPtr MinimumWorkingSetSize;
+        public UIntPtr MaximumWorkingSetSize;
+        public uint ActiveProcessLimit;
+        public UIntPtr Affinity;
+        public uint PriorityClass;
+        public uint SchedulingClass;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct IO_COUNTERS
+    {
+        public ulong ReadOperationCount;
+        public ulong WriteOperationCount;
+        public ulong OtherOperationCount;
+        public ulong ReadTransferCount;
+        public ulong WriteTransferCount;
+        public ulong OtherTransferCount;
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal struct JOBOBJECT_EXTENDED_LIMIT_INFORMATION
+    {
+        public JOBOBJECT_BASIC_LIMIT_INFORMATION BasicLimitInformation;
+        public IO_COUNTERS IoInfo;
+        public UIntPtr ProcessMemoryLimit;
+        public UIntPtr JobMemoryLimit;
+        public UIntPtr PeakProcessMemoryUsed;
+        public UIntPtr PeakJobMemoryUsed;
+    }
+
+    public sealed class JobObject : IDisposable
+    {
+        private const int JobObjectExtendedLimitInformation = 9;
+        private const uint JobObjectLimitKillOnJobClose = 0x00002000;
+        private IntPtr handle;
+
+        public JobObject()
+        {
+            handle = CreateJobObject(IntPtr.Zero, null);
+            if (handle == IntPtr.Zero) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+            var info = new JOBOBJECT_EXTENDED_LIMIT_INFORMATION();
+            info.BasicLimitInformation.LimitFlags = JobObjectLimitKillOnJobClose;
+            int length = Marshal.SizeOf(typeof(JOBOBJECT_EXTENDED_LIMIT_INFORMATION));
+            IntPtr buffer = Marshal.AllocHGlobal(length);
+            try
+            {
+                Marshal.StructureToPtr(info, buffer, false);
+                if (!SetInformationJobObject(handle, JobObjectExtendedLimitInformation, buffer, (uint)length))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+            }
+            finally
+            {
+                Marshal.FreeHGlobal(buffer);
+            }
+        }
+
+        public void Assign(IntPtr processHandle)
+        {
+            if (handle == IntPtr.Zero) throw new ObjectDisposedException(nameof(JobObject));
+            if (!AssignProcessToJobObject(handle, processHandle))
+            {
+                throw new Win32Exception(Marshal.GetLastWin32Error());
+            }
+        }
+
+        public void Dispose()
+        {
+            if (handle != IntPtr.Zero)
+            {
+                CloseHandle(handle);
+                handle = IntPtr.Zero;
+            }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern IntPtr CreateJobObject(IntPtr lpJobAttributes, string lpName);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetInformationJobObject(IntPtr hJob, int infoClass, IntPtr info, uint length);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool AssignProcessToJobObject(IntPtr hJob, IntPtr hProcess);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+    }
+}
+'@
+}
+
+function New-AutoUpgradeJobObject {
+    if (-not $IsWindows) { throw 'process job objects are supported on Windows only' }
+    return [AutoUpgrade.JobObject]::new()
+}
+
+function Start-ManagedProcess {
     <#
-    .SYNOPSIS  Run a command with output redirected to temp files; kill the tree on timeout.
+    .SYNOPSIS  Start a process with per-process environment, captured files and a job object.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$FilePath,
         [string[]]$Arguments = @(),
-        [int]$TimeoutMs = 30000,
         [hashtable]$Environment = @{},
         [string]$WorkingDirectory
     )
 
     $stdout = [System.IO.Path]::GetTempFileName()
     $stderr = [System.IO.Path]::GetTempFileName()
-    $saved = @{}
-    foreach ($key in $Environment.Keys) {
-        $saved[$key] = [Environment]::GetEnvironmentVariable($key)
-        [Environment]::SetEnvironmentVariable($key, [string]$Environment[$key])
-    }
-    $started = Get-Date
     $proc = $null
+    $job = $null
+    $stdoutStream = $null
+    $stderrStream = $null
+    $stdoutTask = $null
+    $stderrTask = $null
     try {
-        $startArgs = @{
-            FilePath               = $FilePath
-            ArgumentList           = $Arguments
-            RedirectStandardOutput = $stdout
-            RedirectStandardError  = $stderr
-            PassThru               = $true
-            WindowStyle            = 'Hidden'
-            ErrorAction            = 'Stop'
+        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+        $startInfo.FileName = $FilePath
+        $startInfo.UseShellExecute = $false
+        $startInfo.CreateNoWindow = $true
+        $startInfo.RedirectStandardOutput = $true
+        $startInfo.RedirectStandardError = $true
+        foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add([string]$argument) }
+        foreach ($key in $Environment.Keys) {
+            $startInfo.Environment[[string]$key] = [string]$Environment[$key]
         }
         if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
-            $startArgs.WorkingDirectory = $WorkingDirectory
+            $startInfo.WorkingDirectory = $WorkingDirectory
         }
-        $proc = Start-Process @startArgs
-        if (-not $proc.WaitForExit($TimeoutMs)) {
-            try { $proc.Kill($true) } catch { }
-            $null = $proc.WaitForExit(5000)
-            return [pscustomobject]@{ exitCode = $null; timedOut = $true; stdout = (Get-Content $stdout -Raw -ErrorAction SilentlyContinue); stderr = (Get-Content $stderr -Raw -ErrorAction SilentlyContinue); durationMs = [int]((Get-Date) - $started).TotalMilliseconds }
+
+        $proc = [System.Diagnostics.Process]::new()
+        $proc.StartInfo = $startInfo
+        if (-not $proc.Start()) { throw 'process failed to start' }
+
+        $job = New-AutoUpgradeJobObject
+        try {
+            if (-not $proc.HasExited) { $job.Assign($proc.Handle) }
+        } catch {
+            throw "process job assignment failed: $($_.Exception.Message)"
         }
+
+        # An unbuffered async file makes each child write visible to the incremental boot
+        # reader without waiting for the CopyToAsync task to finish.
+        $stdoutStream = [System.IO.FileStream]::new($stdout, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite, 1, [System.IO.FileOptions]::Asynchronous)
+        $stderrStream = [System.IO.FileStream]::new($stderr, [System.IO.FileMode]::Create, [System.IO.FileAccess]::Write, [System.IO.FileShare]::ReadWrite, 1, [System.IO.FileOptions]::Asynchronous)
+        $stdoutTask = $proc.StandardOutput.BaseStream.CopyToAsync($stdoutStream)
+        $stderrTask = $proc.StandardError.BaseStream.CopyToAsync($stderrStream)
+
         return [pscustomobject]@{
-            exitCode   = $proc.ExitCode
-            timedOut   = $false
-            stdout     = (Get-Content $stdout -Raw -ErrorAction SilentlyContinue)
-            stderr     = (Get-Content $stderr -Raw -ErrorAction SilentlyContinue)
+            Process      = $proc
+            Job          = $job
+            StdoutPath   = $stdout
+            StderrPath   = $stderr
+            StdoutStream = $stdoutStream
+            StderrStream = $stderrStream
+            StdoutTask   = $stdoutTask
+            StderrTask   = $stderrTask
+        }
+    } catch {
+        if ($null -ne $proc -and -not $proc.HasExited) { try { $proc.Kill($true) } catch { } }
+        if ($null -ne $job) { $job.Dispose() }
+        foreach ($stream in @($stdoutStream, $stderrStream)) {
+            if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
+        }
+        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+        throw
+    }
+}
+
+function Close-ManagedProcess {
+    param([Parameter(Mandatory = $true)]$Managed, [switch]$Force)
+    if ($null -ne $Managed.Process -and -not $Managed.Process.HasExited) {
+        try { $Managed.Process.Kill($true) } catch { }
+        try { $null = $Managed.Process.WaitForExit(5000) } catch { }
+    }
+    if ($null -ne $Managed.Job) { try { $Managed.Job.Dispose() } catch { } }
+    foreach ($task in @($Managed.StdoutTask, $Managed.StderrTask)) {
+        if ($null -ne $task) { try { $null = $task.Wait(5000) } catch { } }
+    }
+    foreach ($stream in @($Managed.StdoutStream, $Managed.StderrStream)) {
+        if ($null -ne $stream) { try { $stream.Flush() } catch { }; try { $stream.Dispose() } catch { } }
+    }
+}
+
+function Read-TextFileTail {
+    param([string]$Path, [int]$MaxBytes = 262144)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $length = [long]$stream.Length
+        if ($length -le 0) { return '' }
+        $count = [int][Math]::Min([long]$MaxBytes, $length)
+        $null = $stream.Seek($length - $count, [System.IO.SeekOrigin]::Begin)
+        $buffer = [byte[]]::new($count)
+        $read = 0
+        while ($read -lt $count) {
+            $chunk = $stream.Read($buffer, $read, $count - $read)
+            if ($chunk -le 0) { break }
+            $read += $chunk
+        }
+        return $script:Utf8NoBom.GetString($buffer, 0, $read)
+    } catch {
+        return ''
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+
+function Read-NewTextFileChunk {
+    param([string]$Path, [ref]$Offset, [int]$MaxBytes = 262144)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { return '' }
+    $stream = $null
+    try {
+        $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        $length = [long]$stream.Length
+        if ($Offset.Value -ge $length) { return '' }
+        $count = [int][Math]::Min([long]$MaxBytes, $length - [long]$Offset.Value)
+        $null = $stream.Seek([long]$Offset.Value, [System.IO.SeekOrigin]::Begin)
+        $buffer = [byte[]]::new($count)
+        $read = 0
+        while ($read -lt $count) {
+            $chunk = $stream.Read($buffer, $read, $count - $read)
+            if ($chunk -le 0) { break }
+            $read += $chunk
+        }
+        $Offset.Value = [long]$Offset.Value + $read
+        return $script:Utf8NoBom.GetString($buffer, 0, $read)
+    } catch {
+        return ''
+    } finally {
+        if ($null -ne $stream) { $stream.Dispose() }
+    }
+}
+
+function Add-BoundedTail {
+    param([string]$Existing, [string]$Chunk, [int]$MaxChars = 8192)
+    $text = [string]$Existing + [string]$Chunk
+    if ($text.Length -le $MaxChars) { return $text }
+    return $text.Substring($text.Length - $MaxChars)
+}
+
+function Get-TailLines {
+    param([string]$Text, [int]$Count = 5)
+    if ([string]::IsNullOrWhiteSpace($Text)) { return '' }
+    return (($Text -split "`n" | Select-Object -Last $Count) -join "`n")
+}
+
+function Invoke-ProcessWithTimeout {
+    <#
+    .SYNOPSIS  Run a command with per-process environment and kill its job on timeout/exit.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$FilePath,
+        [string[]]$Arguments = @(),
+        [int]$TimeoutMs = 30000,
+        [hashtable]$Environment = @{},
+        [string]$WorkingDirectory,
+        [ValidateRange(4096, 16777216)][int]$MaxCaptureBytes = 1048576
+    )
+
+    $started = Get-Date
+    $managed = $null
+    try {
+        $managed = Start-ManagedProcess -FilePath $FilePath -Arguments $Arguments -Environment $Environment -WorkingDirectory $WorkingDirectory
+        $timedOut = $false
+        if (-not $managed.Process.WaitForExit($TimeoutMs)) {
+            $timedOut = $true
+            Close-ManagedProcess -Managed $managed -Force
+        } else {
+            $managed.Process.WaitForExit()
+            # Closing the job kills any child the launcher left behind before output closes.
+            if ($null -ne $managed.Job) { $managed.Job.Dispose(); $managed.Job = $null }
+        }
+        foreach ($task in @($managed.StdoutTask, $managed.StderrTask)) {
+            if ($null -ne $task) { try { $null = $task.Wait(5000) } catch { } }
+        }
+        $stdout = Read-TextFileTail -Path $managed.StdoutPath -MaxBytes $MaxCaptureBytes
+        $stderr = Read-TextFileTail -Path $managed.StderrPath -MaxBytes $MaxCaptureBytes
+        return [pscustomobject]@{
+            exitCode   = if ($timedOut) { $null } else { $managed.Process.ExitCode }
+            timedOut   = $timedOut
+            stdout     = $stdout
+            stderr     = $stderr
             durationMs = [int]((Get-Date) - $started).TotalMilliseconds
         }
     } finally {
-        foreach ($key in $saved.Keys) { [Environment]::SetEnvironmentVariable($key, $saved[$key]) }
-        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
+        if ($null -ne $managed) {
+            Close-ManagedProcess -Managed $managed -Force
+            Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue
+        }
     }
 }
 
@@ -158,7 +416,7 @@ function Invoke-DumpGate {
     }
     try {
         $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments @('--profile', $Profile, '--dump-default-config') `
-            -TimeoutMs $TimeoutMs -Environment @{ DSH_HOME = $DshHome }
+            -TimeoutMs $TimeoutMs -Environment @{ DSH_HOME = $DshHome } -MaxCaptureBytes 16777216
     } catch {
         $report.error = "dump gate could not start: $($_.Exception.Message)"
         $report.note = $report.error
@@ -167,11 +425,11 @@ function Invoke-DumpGate {
     $report.durationMs = $run.durationMs
     $report.exitCode = $run.exitCode
     $report.timedOut = [bool]$run.timedOut
-    $report.stderrTail = if ($run.stderr) { ($run.stderr -split "`n" | Select-Object -Last 5) -join "`n" } else { '' }
+    $report.stderrTail = Get-TailLines -Text $run.stderr -Count 5
     if ($run.timedOut) { $report.error = "dump gate timed out after $TimeoutMs ms"; return $report }
-    if ($null -ne $run.stdout -or $null -ne $run.stderr) {
+    $combined = [string]$run.stdout + "`n" + [string]$run.stderr
+    if ($combined.Trim().Length -gt 0) {
         # Warnings may land on either stream depending on the loader's logging path.
-        $combined = [string]$run.stdout + "`n" + [string]$run.stderr
         $report.warnings = [regex]::Matches($combined, 'patch:\s*entry\s+\S+\s+not found').Count
     }
     if ($run.exitCode -ne 0) {
@@ -179,6 +437,11 @@ function Invoke-DumpGate {
         $report.error = "dump gate exited with $($run.exitCode)"
         if ($first) { $report.note = $first.Trim() }
         return $report
+    }
+    if ($null -eq $run.stdout -or [string]::IsNullOrWhiteSpace([string]$run.stdout)) {
+        # Let an empty but successful dump be judged by the caller; keep the historical
+        # exit-code contract rather than inventing a new hard failure here.
+        $report.note = 'dump gate produced no stdout'
     }
     $report.ok = $true
     return $report
@@ -197,12 +460,16 @@ function Invoke-BootGate {
         [ValidateRange(0, 120)][int]$SettleSeconds = 15
     )
     $report = New-GateReport -Gate 'start'
-    $stdout = [System.IO.Path]::GetTempFileName()
-    $stderr = [System.IO.Path]::GetTempFileName()
-    $previousHome = $env:DSH_HOME
-    $previousTelemetry = $env:DSH_TELEMETRY_DISABLED
     $started = Get-Date
-    $proc = $null
+    $deadline = $started.AddMilliseconds($TimeoutMs)
+    $managed = $null
+    $stdoutTail = ''
+    $stderrTail = ''
+    $stdoutCarry = ''
+    $stderrCarry = ''
+    $stdoutOffset = [long]0
+    $stderrOffset = [long]0
+    $fatalSeen = $null
     try {
         try {
             $exe = Resolve-DshCommand -DshCommand $DshCommand
@@ -210,39 +477,56 @@ function Invoke-BootGate {
             $report.error = $_.Exception.Message
             return $report
         }
-        $env:DSH_HOME = $DshHome
-        $env:DSH_TELEMETRY_DISABLED = '1'
         try {
-            $proc = Start-Process -FilePath $exe -ArgumentList @('--profile', $Profile, '--port', '0', '--no-open') `
-                -RedirectStandardOutput $stdout -RedirectStandardError $stderr -PassThru -WindowStyle Hidden -ErrorAction Stop
+            $managed = Start-ManagedProcess -FilePath $exe -Arguments @('--profile', $Profile, '--port', '0', '--no-open') `
+                -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' }
         } catch {
             $report.error = "boot process could not start: $($_.Exception.Message)"
             return $report
         }
 
         $url = $null
-        $deadline = (Get-Date).AddMilliseconds($TimeoutMs)
         while ((Get-Date) -lt $deadline) {
             Start-Sleep -Milliseconds 250
-            if (Test-Path -LiteralPath $stdout) {
-                $text = Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue
-                if ($text -match 'dsh web:\s*(http://127\.0\.0\.1:\d+)') { $url = $Matches[1]; break }
+            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
+            if ($chunk) {
+                $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
+                $scan = $stdoutCarry + $chunk
+                if ($scan -match 'dsh web:\s*(http://127\.0\.0\.1:\d+)') { $url = $Matches[1] }
+                $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
             }
-            if ($proc.HasExited) { break }
+            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
+            if ($errChunk) {
+                $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
+                $scan = $stderrCarry + $errChunk
+                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
+                $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+            }
+            if ($url) { break }
+            if ($managed.Process.HasExited) { break }
         }
         if ($null -eq $url) {
-            $report.timedOut = -not $proc.HasExited
-            $report.error = if ($proc.HasExited) { 'boot exited before printing a server URL' } else { "boot did not print a server URL within $TimeoutMs ms" }
+            $report.timedOut = -not $managed.Process.HasExited
+            $report.error = if ($managed.Process.HasExited) { 'boot exited before printing a server URL' } else { "boot did not print a server URL within $TimeoutMs ms" }
             return $report
         }
         $report.url = $url
 
+        $remainingMs = [int][Math]::Max(0, ($deadline - (Get-Date)).TotalMilliseconds)
+        if ($remainingMs -le 0) {
+            $report.timedOut = $true
+            $report.error = "boot budget of $TimeoutMs ms was exhausted before the HTTP probe"
+            return $report
+        }
+        $probeSeconds = [Math]::Max(1, [Math]::Min($ProbeTimeoutSeconds, [int][Math]::Ceiling($remainingMs / 1000.0)))
         try {
-            $resp = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec $ProbeTimeoutSeconds
+            $resp = Invoke-WebRequest -Uri $url -SkipHttpErrorCheck -TimeoutSec $probeSeconds
             $report.status = [int]$resp.StatusCode
             $report.marker = ($resp.Content -match '__DSH_BOOT__')
         } catch {
-            $report.error = "probe failed: $($_.Exception.Message)"
+            $report.timedOut = (Get-Date) -ge $deadline
+            $report.error = if ($report.timedOut) { "boot budget of $TimeoutMs ms was exhausted during the HTTP probe" } else { "probe failed: $($_.Exception.Message)" }
             return $report
         }
         if ($report.status -ne 200 -and $report.status -ne 401) {
@@ -252,19 +536,55 @@ function Invoke-BootGate {
 
         # A loader can fail after the HTTP surface is already serving. Give the tree time
         # to settle, then require both a live process and no fatal activation log.
-        if ($SettleSeconds -gt 0) {
-            Start-Sleep -Seconds $SettleSeconds
-            if ($proc.HasExited) {
+        $settleUntil = (Get-Date).AddSeconds($SettleSeconds)
+        while ((Get-Date) -lt $settleUntil) {
+            if ((Get-Date) -ge $deadline) {
+                $report.timedOut = $true
+                $report.error = "boot budget of $TimeoutMs ms was exhausted during the settle window"
+                return $report
+            }
+            if ($managed.Process.HasExited) {
                 $report.error = 'boot exited during the settle window'
                 return $report
             }
+            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
+            if ($chunk) {
+                $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
+                $scan = $stdoutCarry + $chunk
+                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
+                $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+            }
+            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
+            if ($errChunk) {
+                $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
+                $scan = $stderrCarry + $errChunk
+                if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
+                $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+            }
+            Start-Sleep -Milliseconds 250
         }
 
-        $stdoutText = if (Test-Path -LiteralPath $stdout) { Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue } else { '' }
-        $stderrText = if (Test-Path -LiteralPath $stderr) { Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue } else { '' }
-        $combined = [string]$stdoutText + "`n" + [string]$stderrText
-        if ($combined -match '(?im)(fatal load failure|did not activate|fatal error)') {
-            $report.error = "fatal activation log: $($Matches[1])"
+        # Drain bytes written after the last poll without re-reading the whole log.
+        while ($true) {
+            $chunk = Read-NewTextFileChunk -Path $managed.StdoutPath -Offset ([ref]$stdoutOffset)
+            if (-not $chunk) { break }
+            $stdoutTail = Add-BoundedTail -Existing $stdoutTail -Chunk $chunk
+            $scan = $stdoutCarry + $chunk
+            if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
+            $stdoutCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+        }
+        while ($true) {
+            $errChunk = Read-NewTextFileChunk -Path $managed.StderrPath -Offset ([ref]$stderrOffset)
+            if (-not $errChunk) { break }
+            $stderrTail = Add-BoundedTail -Existing $stderrTail -Chunk $errChunk
+            $scan = $stderrCarry + $errChunk
+            if ($scan -match '(?im)(fatal load failure|did not activate|fatal error)') { $fatalSeen = $Matches[1] }
+            $stderrCarry = if ($scan.Length -gt 1024) { $scan.Substring($scan.Length - 1024) } else { $scan }
+        }
+        $report.stdoutTail = Get-TailLines -Text $stdoutTail -Count 5
+        $report.stderrTail = Get-TailLines -Text $stderrTail -Count 5
+        if ($fatalSeen) {
+            $report.error = "fatal activation log: $fatalSeen"
             return $report
         }
         if ($report.status -eq 200 -and -not $report.marker) {
@@ -274,22 +594,13 @@ function Invoke-BootGate {
         $report.ok = $true
         return $report
     } finally {
-        if ($null -ne $proc -and -not $proc.HasExited) {
-            try { $proc.Kill($true) } catch { }
-            $null = $proc.WaitForExit(5000)
-        }
         $report.durationMs = [int]((Get-Date) - $started).TotalMilliseconds
-        if (Test-Path -LiteralPath $stdout) {
-            $text = Get-Content -LiteralPath $stdout -Raw -ErrorAction SilentlyContinue
-            $report.stdoutTail = if ($text) { ($text -split "`n" | Select-Object -Last 5) -join "`n" } else { '' }
+        if ($null -ne $managed) {
+            Close-ManagedProcess -Managed $managed -Force
+            if ([string]::IsNullOrEmpty($report.stdoutTail)) { $report.stdoutTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StdoutPath) -Count 5 }
+            if ([string]::IsNullOrEmpty($report.stderrTail)) { $report.stderrTail = Get-TailLines -Text (Read-TextFileTail -Path $managed.StderrPath) -Count 5 }
+            Remove-Item -LiteralPath $managed.StdoutPath, $managed.StderrPath -Force -ErrorAction SilentlyContinue
         }
-        if (Test-Path -LiteralPath $stderr) {
-            $text = Get-Content -LiteralPath $stderr -Raw -ErrorAction SilentlyContinue
-            $report.stderrTail = if ($text) { ($text -split "`n" | Select-Object -Last 5) -join "`n" } else { '' }
-        }
-        $env:DSH_HOME = $previousHome
-        $env:DSH_TELEMETRY_DISABLED = $previousTelemetry
-        Remove-Item -LiteralPath $stdout, $stderr -Force -ErrorAction SilentlyContinue
     }
 }
 

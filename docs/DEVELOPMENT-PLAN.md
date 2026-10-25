@@ -474,6 +474,38 @@ Desktop 实机安装与出品人验收仍未执行。另补充 §1.7 的 `dsh-un
 - Desktop：经 `plugin_manager` 替换为 rc.5（application=applied），22/22 哈希匹配，
   patch 未变，执行器版本戳 rc.5；Desktop 重启与出品人出口验收待完成。
 
+**进度（2026-10-25）**：`0.1.1-rc.6` 完成 R6 质量收束，不新增产品面。目标是把
+“现有单插件闭环”从测试通过推进到行为可信：
+
+- T1：修复 `-Postcheck` 被同名变量清空的问题；事务 schema v3 同时记录完整
+  `manifest-v1` 与激活后 `ownership-v1` 指纹。运行时 `settings.yaml` 不再让
+  Commit/Rollback 误判 stale；提升前配置变化与提升后 package/patch 变化仍拒绝。
+  `rolling-back` 的 live 缺失恢复必须先验证 quarantine ownership，legacy 记录转 manual。
+- T2：候选报告改为 pending → final 两段发布，planner 同时校验事务与报告内容；
+  `-OutputPath` 失败只产生 `outputError`，不改已验证事务/入口；committed 元数据未收尾时
+  引导幂等 `-Commit` 重试。
+- T3：URL userinfo、带空格外来用户路径与 `state.json.lastReport` 均完成脱敏。
+- T4：执行器部署按源/目标文件树 hash 校验，staging + 受控替换 + 镜像清理，失败不写成功戳。
+- T5：BootGate 使用整门 deadline、进程级环境、Windows Job Object 与增量有界日志；
+  probe 超时不再拖到独立 10 秒，launcher 退出后的子进程可证明被清理。
+- T6：spec 分类复用 range parser；full/partial SemVer 共用严格标识符规则；超长 numeric
+  prerelease 用长度+序数比较；删除 caret 死分支。
+- 测试：**529 条 PowerShell 断言（8 文件）+ 14 个 Node 测试**。
+- 打包：`dsh-auto-upgrade-0.1.1-rc.6.tgz`，22 个文件；SHA-256
+  `CB3CB236E084BF240492EC387A4B72C37CC5B3F409B98964077069C0157FB8EF`。
+- 安装：Web 22/22 文件哈希一致；Desktop 经 `plugin_manager` 得到
+  `application=applied`，22/22 一致，profile patch 未变，部署执行器 stamp 为
+  `0.1.1-rc.6 04d4503c…`，部署 Scan/Gates 与源码树哈希一致。
+- Web 实机（RPC `session-315eaac9-58c5-4759-9a7b-02a4c465c922`）：8/8 PowerShell 文件、
+  **529 条断言**全通过；Node 14/14；部署戳与 Gates 哈希一致；只读扫描 1266 ms、
+  `gatesOk=true`、`pending=6`；证据
+  `$DSH_HOME/auto-upgrade/reports/web-rc6-session-evidence.json`，且无真实 home/用户名。
+  会话未对真实 profile 执行 Verify/Switch/Restore，postcheck 与 committed 重试由 hermetic
+  CLI 测试覆盖；未重启宿主，因此本轮 Web 用时远低于 30 分钟闸门。
+- `plugin_check`：本 bundle 无问题；唯一 finding 属于无关的已安装 `dsh-excel-chat`。
+- 已知残留：事务 inventory 可单次读取、快照 hash/copy TOCTOU、journal O(file size)、
+  online 并发与 Snapshot replay 继续留在 `ROADMAP.md`；rc.4/rc.5 在途事务需先收敛再装 rc.6。
+
 ---
 
 ## 7. M0 任务清单（可直接开工）

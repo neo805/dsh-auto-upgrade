@@ -336,6 +336,104 @@ try {
     Assert-True $dryj7.canExecute 'boot-write: candidate remains promotable after gate writes'
     $v7Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj7.txnId)
     Assert-Equal 0 $v7Cleanup.code 'boot-write: candidate can be aborted'
+
+    # ------------------------------------------------------------ postcheck really runs and survives runtime writes
+    $savedPostcheckSettings = $env:FAKE_BOOT_WRITE_SETTINGS
+    $savedPostcheckMarker = $env:FAKE_BOOT_NO_MARKER
+    try {
+        $candidate8 = Join-Path $tmp 'candidate8'
+        New-Item -ItemType Directory -Force -Path (Join-Path $candidate8 'node_modules\demo-plugin') | Out-Null
+        Set-Content -Path (Join-Path $candidate8 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.8.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $candidate8 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.8.0"}' -Encoding utf8
+        $v8 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.8.0', '-SkipInstall', '-CandidatePath', $candidate8, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $vj8 = $v8.json | ConvertFrom-Json
+        Assert-Equal 0 $v8.code 'postcheck: verification succeeds'
+
+        $env:FAKE_BOOT_WRITE_SETTINGS = 'postcheck-success'
+        Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue
+        $s8 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj8.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+        $sj8 = $s8.json | ConvertFrom-Json
+        Assert-Equal 0 $s8.code ('postcheck: successful switch exits 0 :: ' + $s8.text)
+        Assert-True ($null -ne $sj8.postcheck) 'postcheck: result is present instead of null'
+        Assert-True ($null -ne $sj8.postcheck -and [bool]$sj8.postcheck.ok) 'postcheck: result reports success'
+        Assert-Equal 200 $sj8.postcheck.status 'postcheck: live HTTP probe ran'
+        Assert-True (Test-Path -LiteralPath (Join-Path $profileDir 'settings.yaml')) 'postcheck: live gate really executed'
+        $c8 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj8.txnId, '-Commit')
+        $cj8 = $c8.json | ConvertFrom-Json
+        Assert-Equal 0 $c8.code 'postcheck: commit still succeeds after runtime settings write'
+        Assert-Equal 'committed' $cj8.phase 'postcheck: committed phase after runtime settings write'
+
+        $candidate9 = Join-Path $tmp 'candidate9'
+        New-Item -ItemType Directory -Force -Path (Join-Path $candidate9 'node_modules\demo-plugin') | Out-Null
+        Set-Content -Path (Join-Path $candidate9 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.9.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $candidate9 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.9.0"}' -Encoding utf8
+        $v9 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.9.0', '-SkipInstall', '-CandidatePath', $candidate9, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $vj9 = $v9.json | ConvertFrom-Json
+        Assert-Equal 0 $v9.code 'postcheck-fail: verification succeeds'
+
+        $env:FAKE_BOOT_WRITE_SETTINGS = 'postcheck-failure'
+        $env:FAKE_BOOT_NO_MARKER = '1'
+        $s9 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj9.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+        $sj9 = $s9.json | ConvertFrom-Json
+        Assert-Equal 2 $s9.code 'postcheck-fail: failed postcheck exits 2'
+        Assert-Equal 'rolled-back' $sj9.phase 'postcheck-fail: automatic rollback converges'
+        Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.8.0"}}' 'postcheck-fail: live is back on the previous version'
+        Assert-Match (Get-Content -LiteralPath (Join-Path $profileDir 'settings.yaml') -Raw) 'postcheck-success' 'postcheck-fail: previous runtime settings are restored'
+        Assert-Equal $null (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'postcheck-fail: active ownership is cleared after rollback'
+        $env:FAKE_BOOT_WRITE_SETTINGS = $savedPostcheckSettings
+        $env:FAKE_BOOT_NO_MARKER = $savedPostcheckMarker
+
+        $candidate10 = Join-Path $tmp 'candidate10'
+        New-Item -ItemType Directory -Force -Path (Join-Path $candidate10 'node_modules\demo-plugin') | Out-Null
+        Set-Content -Path (Join-Path $candidate10 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $candidate10 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.10.0"}' -Encoding utf8
+        $v10 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.10.0', '-SkipInstall', '-CandidatePath', $candidate10, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $vj10 = $v10.json | ConvertFrom-Json
+        Assert-Equal 0 $v10.code 'commit-repair: verification succeeds'
+        $s10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Confirm')
+        Assert-Equal 0 $s10.code 'commit-repair: promotion succeeds'
+
+        $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $c10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit')
+        } finally {
+            $entryLock.Dispose()
+        }
+        $cj10 = $c10.json | ConvertFrom-Json
+        Assert-Equal 2 $c10.code 'commit-repair: entry write failure exits 2'
+        Assert-Equal 'committed' $cj10.phase 'commit-repair: transaction is committed before entry failure'
+        Assert-True $cj10.changed 'commit-repair: persisted phase change is reported'
+        Assert-Match $cj10.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Commit' 'commit-repair: guidance points to idempotent Commit, not Restore'
+
+        $c10Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit')
+        $cj10Retry = $c10Retry.json | ConvertFrom-Json
+        Assert-Equal 0 $c10Retry.code 'commit-repair: idempotent Commit retry exits 0'
+        Assert-True ($null -ne $cj10Retry.PSObject.Properties['alreadyCommitted'] -and [bool]$cj10Retry.alreadyCommitted) ('commit-repair: retry reports already committed :: ' + $c10Retry.text)
+        Assert-True ($null -ne $cj10Retry.PSObject.Properties['entryUpdated'] -and [bool]$cj10Retry.entryUpdated) ('commit-repair: retry repairs the entry :: ' + $c10Retry.text)
+        Assert-Equal $null (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'commit-repair: retry clears the active owner'
+
+        $candidate11 = Join-Path $tmp 'candidate11'
+        New-Item -ItemType Directory -Force -Path (Join-Path $candidate11 'node_modules\demo-plugin') | Out-Null
+        Set-Content -Path (Join-Path $candidate11 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.11.0"}}' -Encoding utf8
+        Set-Content -Path (Join-Path $candidate11 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.11.0"}' -Encoding utf8
+        $lockedOutput = Join-Path $tmp 'verify-output-locked.json'
+        Set-Content -Path $lockedOutput -Value '{}' -Encoding utf8
+        $outputLock = [System.IO.File]::Open($lockedOutput, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+        try {
+            $v11 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.11.0', '-SkipInstall', '-CandidatePath', $candidate11, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000', '-OutputPath', $lockedOutput)
+        } finally {
+            $outputLock.Dispose()
+        }
+        $vj11 = $v11.json | ConvertFrom-Json
+        Assert-Equal 1 $v11.code 'output-path: locked file changes the CLI exit code only'
+        Assert-Equal 'verified' $vj11.phase 'output-path: transaction remains verified'
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$vj11.outputError)) 'output-path: error is structured in stdout'
+        Assert-Match (Get-Content -LiteralPath $entryPath -Raw) 'VERIFIED' 'output-path: final entry remains VERIFIED'
+        Assert-True ((Get-Content -LiteralPath $entryPath -Raw) -notmatch 'FAILED') 'output-path: final entry is not downgraded'
+    } finally {
+        $env:FAKE_BOOT_WRITE_SETTINGS = $savedPostcheckSettings
+        $env:FAKE_BOOT_NO_MARKER = $savedPostcheckMarker
+    }
 } finally {
     if ($null -ne $lock) { Exit-AutoUpgradeLock -Lock $lock }
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

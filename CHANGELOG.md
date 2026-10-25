@@ -4,6 +4,85 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.1-rc.6] - 2026-10-25
+
+Quality-only release: the existing single-plugin loop is made trustworthy under postcheck,
+runtime settings writes, evidence crashes and process-tree cleanup. No A/B, body-upgrade,
+dual-end, self-update or UI surface was added.
+
+### Fixed
+
+- **`-Postcheck` now actually executes.** PowerShell variables are case-insensitive, so the
+  previous `$postcheck` result variable overwrote the `[switch]$Postcheck` input and made the
+  whole postcheck branch dead. The result is now `$postcheckResult`, with CLI regressions for
+  success and marker failure.
+- **Transaction ownership is phase-aware.** Schema v3 stores both the strict pre-promotion
+  manifest fingerprint and a post-activation ownership fingerprint that excludes host-written
+  runtime state such as `settings.yaml`. A successful postcheck or normal host boot no longer
+  makes Commit/Rollback report a false stale transaction, while pre-promotion config edits and
+  post-activation package/patch edits still fail closed.
+- **Interrupted rollback cannot restore unverified quarantine.** The `rolling-back` + missing
+  live branch now requires complete fingerprints and a matching quarantine ownership hash;
+  stale or legacy records become `manual` with zero renames.
+- **Verification evidence is published in two stages.** The report starts pending, the
+  transaction is finalized, then the final report hash is bound back. The promotion planner
+  validates both transaction readiness and report content, so a crash can leave pending or
+  hash-mismatch evidence but can never publish `ready=true` for an unready transaction.
+- **Optional output failure no longer rewrites transaction state.** `-OutputPath` errors are
+  reported as structured `outputError` with exit code 1 while stdout remains available and a
+  verified transaction/entry is left intact. A committed record whose entry write failed now
+  directs the caller to idempotent `-Commit` retry instead of a Restore path that must refuse.
+- **Executor deployment verifies the target, not only the stamp.** Mount compares source and
+  target file trees, repairs missing/modified files, removes retired files via a staging
+  mirror and writes the stamp only after successful replacement.
+- **Gate processes use per-process environment and a Windows job object.** `BootTimeoutMs`
+  now bounds URL discovery, HTTP probing and settling together; stdout/stderr are read
+  incrementally with bounded tails; closing the job kills children left behind when a launcher
+  exits. The parent PowerShell environment is no longer mutated.
+- **Redaction covers URL userinfo, spaced user paths and state metadata.** `https://user:secret@…`
+  becomes `[REDACTED]@…`, foreign `Users`/`home` segments with spaces are removed, and
+  `state.json.lastReport` stores `$DSH_HOME/...` instead of an absolute path.
+- **Spec classification and SemVer parsing share one grammar.** `1.x`, `1.2.x` and hyphen
+  ranges are valid npm specs; full versions reject leading-zero or empty identifiers;
+  arbitrarily long numeric prerelease identifiers compare without int64 overflow.
+
+### Changed
+
+- Transaction schema is **v3**. An in-flight or failed rc.4/rc.5 transaction has no ownership
+  fingerprint and is never used for automatic live-touching Commit/Rollback; finish or restore
+  it before installing rc.6.
+- Candidate report schema is **v3** and uses pending → final publication.
+- `BootTimeoutMs` is now the budget for the **whole** boot gate, not only URL discovery.
+
+### Verified
+
+- DSH Web RPC session `session-315eaac9-58c5-4759-9a7b-02a4c465c922` executed the
+  verification runbook: 8/8 PowerShell files passed with 529 assertions, Node passed 14/14,
+  the deployed stamp was `0.1.1-rc.6 04d4503c…`, deployed and repository Gates modules had
+  the same SHA-256, and a deployed read-only scan returned `ok=true`, `gatesOk=true`,
+  `phase=SCANNED`, `pending=6`, 1266 ms. Evidence:
+  `$DSH_HOME/auto-upgrade/reports/web-rc6-session-evidence.json`.
+- The Web session remained read-only: no real-profile Verify/Switch/Restore was executed and
+  no host was restarted. The postcheck success/failure and committed-retry paths are covered
+  by the hermetic `Workflow.Tests.ps1` CLI cases.
+- `plugin_check` reported no problem for this bundle; its one finding belongs to the unrelated
+  installed `dsh-excel-chat` package.
+
+### Tests
+
+- 529 PowerShell assertions across 8 files, plus 14 Node tests.
+
+### Packaging
+
+- `dsh-auto-upgrade-0.1.1-rc.6.tgz`: 22 files (final SHA-256 is recorded in the
+  development plan and delivery report, outside the tarball).
+- Web profile: installed from the tarball; 22/22 packaged files matched, profile
+  `cordis.patch.yml` unchanged. Installation reported only the pre-existing unrelated
+  `billion-context-dsh` compatibility warning.
+- Desktop profile: installed through `plugin_manager` (`application=applied`); 22/22 files
+  matched, profile `cordis.patch.yml` unchanged, deployed executor stamp is
+  `0.1.1-rc.6 04d4503c…`, and deployed Scan/Gates hashes match the source tree.
+
 ## [0.1.1-rc.5] - 2026-10-25
 
 Quality-only release: transaction ownership, evidence truthfulness and report privacy are

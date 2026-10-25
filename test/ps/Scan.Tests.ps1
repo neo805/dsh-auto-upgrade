@@ -76,6 +76,11 @@ try {
     Assert-True (Test-Path -LiteralPath $recordedHome) 'scan: dump gate recorded DSH_HOME'
     $observedHome = if (Test-Path -LiteralPath $recordedHome) { (Get-Content -LiteralPath $recordedHome -Raw).Trim() } else { $null }
     Assert-Equal ([System.IO.Path]::GetFullPath($fixtureHome)) ([System.IO.Path]::GetFullPath($observedHome)) 'scan: dump gate uses explicit home'
+    $statePath = Join-Path $fixtureHome 'auto-upgrade\state.json'
+    $stateRaw = Get-Content -LiteralPath $statePath -Raw
+    Assert-True ($stateRaw -notmatch [regex]::Escape($fixtureHome)) 'scan-state: no absolute home path is persisted'
+    $stateJson = $stateRaw | ConvertFrom-Json
+    Assert-Match $stateJson.lastReport '^\$DSH_HOME/auto-upgrade/reports/' 'scan-state: lastReport uses the home placeholder'
 
     $snapRun = Invoke-Scan @($scan, '-DshHome', $fixtureHome, '-Profiles', 'demo', '-DshCommand', $stub, '-DumpTimeoutMs', '5000')
     Assert-Equal 0 $snapRun.code 'scan-redaction: snapshot scan succeeds'

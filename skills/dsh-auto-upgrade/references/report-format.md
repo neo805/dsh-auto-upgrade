@@ -50,11 +50,18 @@ JSON 侧同一份数据，字段：
 
 ## 候选验证报告（`reports/<ts>-verify.json` / `.md`）
 
-`schemaVersion=2`。JSON 以 `gatePassed` 区分闸门结果，以 `finalized` /
-`evidenceComplete` 区分证据是否写完；只有事务记录中显式
-`evidenceComplete=true` 且 `readyToPromote=true` 才可提升。`reportHash` 绑定
-报告文件，报告或事务任一侧不一致都必须拒绝提升。失败报告固定
-`verificationLevel=failed`，不得保留 `verified` / `rehearsed`。
+`schemaVersion=3`，采用 **pending → final** 两段发布。初始 JSON 的
+`finalized=false`、`evidenceComplete=false`、`readyToPromote=false`；事务 finalize
+后重写最终报告、把最终 hash 绑定回事务。提升时 Switch 同时校验：
+
+- 事务记录为 `verified`，`evidenceComplete=true`、`readyToPromote=true`；
+- 报告 hash 与事务记录一致；
+- 报告自身 `gatePassed=true`、`finalized=true`、`evidenceComplete=true`、
+  `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致。
+
+任一条件不满足都拒绝提升。失败报告固定 `verificationLevel=failed`，不得保留
+`verified` / `rehearsed`。切换后若运行 `-Postcheck`，其成功或失败证据由 Switch
+CLI 返回，并受同一个事务锁保护。
 
 ## 根目录入口文件（`$DSH_HOME/AUTO-UPGRADE-START-HERE.md`）
 

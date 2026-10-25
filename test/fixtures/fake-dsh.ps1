@@ -44,6 +44,10 @@ if ($Rest -contains '--port') {
                 $line = $reader.ReadLine()
                 if ($null -eq $line -or $line -eq '') { break }
             }
+            if ($env:FAKE_BOOT_PROBE_HANG) {
+                Start-Sleep -Seconds 600
+                continue
+            }
             $status = if ($env:FAKE_BOOT_401) { '401 Unauthorized' } else { '200 OK' }
             $body = if ($env:FAKE_BOOT_NO_MARKER -or $env:FAKE_BOOT_401) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
             $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"

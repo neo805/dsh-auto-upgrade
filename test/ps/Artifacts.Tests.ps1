@@ -92,7 +92,7 @@ try {
             web = [ordered]@{
                 gate         = [ordered]@{ exitCode = 1; timedOut = $false; durationMs = 12; warnings = 0; note = "cookie=session-secret at $fixtureHome\profiles\web" }
                 snapshot     = [ordered]@{ id = 'snap'; path = "$fixtureHome\auto-upgrade\snapshots\snap"; files = 2 }
-                dependencies = @([ordered]@{ name = 'p'; kind = 'file'; installed = '1.0.0'; spec = 'file:C:\Users\Sample\private.tgz'; gate = 'ok'; unknownKind = $null; decision = 'hold' })
+                dependencies = @([ordered]@{ name = 'p'; kind = 'git'; installed = '1.0.0'; spec = 'https://user:demo-secret@example.invalid/private.git'; gate = 'ok'; unknownKind = $null; decision = 'hold' })
             }
         }
     }
@@ -101,7 +101,8 @@ try {
     $sensitiveText = Get-Content $sensitivePath -Raw
     Assert-True ($sensitiveText -notmatch [regex]::Escape($fixtureHome)) 'redaction: custom DSH_HOME is replaced'
     Assert-True ($sensitiveText -notmatch 'Sample') 'redaction: foreign user directory is replaced'
-    Assert-True ($sensitiveText -notmatch 'abc123|session-secret') 'redaction: credential values are replaced'
+    Assert-True ($sensitiveText -notmatch 'abc123|session-secret|demo-secret') 'redaction: credential values are replaced'
+    Assert-Match $sensitiveText '\[REDACTED\]@example\.invalid' 'redaction: URL userinfo is replaced in reports'
     Assert-Match $sensitiveText '\[REDACTED\]' 'redaction: replacement marker is visible'
 
     # ------------------------------------------------------------ entry file
