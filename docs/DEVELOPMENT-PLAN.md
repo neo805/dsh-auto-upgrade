@@ -784,8 +784,14 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
   journal 新增 16 条，state `IDLE`、无 active transaction。
 - **Desktop**：同一最终 tarball 已安装，`dsh-auto-upgrade` rc2、24/24 哈希一致；bundle 行
   `auto-upgrade-skill` 已写 `disabled: true`。
-- **未执行**：真实 Web Verify/Switch/Commit/Revert 事务、Desktop 真实事务、push/tag。
-  这些均停在出品人逐项批准闸门前。
+- **真实 Web 事务（获批后）**：`clearai-dsh 0.5.6 → 0.5.7`，T1
+  `web-20261026075355-28fc60` `kind=upgrade/committed`；独立 T2
+  `web-20261026075707-0b3590` `kind=revert/committed`，`revertOf=T1`。两笔
+  Postcheck 均 `passed`（suite `boot-web-v1`，HTTP 200 + marker），T1/T2 后又各启动
+  一次正常 Web 宿主验证 200 + marker；最终 live 回到 `clearai-dsh 0.5.6`，
+  `state=IDLE`、无 active transaction。完整路径与哈希见
+  [WEB-REAL-TRANSACTION-20261026.md](WEB-REAL-TRANSACTION-20261026.md)。
+- **未执行**：Desktop 真实事务、push/tag；这些仍停在出品人逐项批准闸门前。
 - **既有噪声**：`plugin_check` 仅报告 `dsh-excel-chat` 的既有依赖范围问题；本插件无上报。
 
 ---
