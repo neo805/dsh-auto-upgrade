@@ -112,7 +112,9 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ## 作者与维护声明
 
 - **按版本区间的作者**
-  - `0.1.0` – 当前：**DeepSeek-V4.1-Flash-1017**（AI 模型，通过 DeepSeek Harness 编码）。
+  - `0.1.0` – `0.1.1-rc.3`：**DeepSeek-V4.1-Flash-1017**（AI 模型，通过 DeepSeek Harness 编码）。
+  - `0.1.1-rc.4` – 至今：**moonshotai-kimi-k3.1-pro**（规划与审查）、
+    **deepseek-v4.1-flash-1017**（执行与测试）。
 - **出品人 / 仓库管理员**：KEI.NEO（@neo805）—— 人类出品人，对本仓库内容负责。
 - **维护范围**：这是出品人的个人业余（Vibe Coding）项目。公开仅为分享，
   **不对项目本身承诺任何源于外部需求的维护与更新**。

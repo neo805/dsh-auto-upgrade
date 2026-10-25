@@ -121,7 +121,9 @@ thing the version gate rejects on upgrade day.
 ## Authorship & maintenance
 
 - **Authors by version range**
-  - `0.1.0` – present: **DeepSeek-V4.1-Flash-1017** (AI model, through DeepSeek Harness).
+  - `0.1.0` – `0.1.1-rc.3`: **DeepSeek-V4.1-Flash-1017** (AI model, through DeepSeek Harness).
+  - `0.1.1-rc.4` – present: **moonshotai-kimi-k3.1-pro** (planning and review) and
+    **deepseek-v4.1-flash-1017** (implementation and testing).
 - **Producer / repository owner**: KEI.NEO (@neo805) — the human publisher responsible
   for this repository.
 - **Maintenance scope**: a personal hobby (vibe-coding) project, published for sharing.
