@@ -836,12 +836,15 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
   文档包 24 个文件，SHA-256
   `8DCF9E8D044DF0C0987F64A505D19B9FF87CD93C849842829EC415E3BD528C4A`。两者仅
   CHANGELOG 文本不同，代码树相同；最终包已重新安装到 Web/Desktop 并重新做 24/24 比对。
-- **Web**：备份 `$DSH_HOME/auto-upgrade/install-backups/20261026-144404-web/`；24/24
-  文件一致。RPC 会话 `session-1d96b73f-ab3c-4d06-92af-da07c07ecb30` 中
-  `dsh-auto-upgrade` modelInvocable=true、apply=false。仅 web profile 的只读扫描报告
-  `20261026-144750-263-scan.{json,md}`：`ok=true`、`phase=SCANNED`、`gatesOk=true`、
-  6 pending、1,844 ms、collection 1,288 ms、dump 404 ms、snapshot
-  `web.20261026064750263-cc8f1c42`，journal seq 214–219 全 ok，state IDLE。
+- **Web**：备份 `$DSH_HOME/auto-upgrade/install-backups/20261026-144404-web/`；候选包与
+  最终 8DCF 包各做一次 24/24 文件比对，均一致。最终包 RPC 会话
+  `session-51d49178-50e7-4116-9ae5-8cc07f72241b` 中 `dsh-auto-upgrade`
+  modelInvocable=true、apply=false。仅 web profile 的只读扫描报告
+  `20261026-145246-584-scan.{json,md}`：`ok=true`、`phase=SCANNED`、`gatesOk=true`、
+  6 pending、1,852 ms、collection 1,307 ms、dump 411 ms、snapshot
+  `web.20261026065246584-bd41d1df`，journal seq 220–225 全 ok，state IDLE。候选包会话
+  `session-1d96b73f-…` 的 web-only 报告 `20261026-144750-263-scan` 同样通过；最终包重跑
+  用于消除文档版本差异。
 - **Desktop**：备份 `$DSH_HOME/auto-upgrade/install-backups/20261026-144749-desktop/`；
   24/24 文件一致；部署脚本 10/10 一致，stamp
   `0.1.2-rc.3 fc7aa4f6…6153`；`auto-upgrade-skill` 仍 disabled。
