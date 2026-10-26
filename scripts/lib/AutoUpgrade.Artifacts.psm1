@@ -118,7 +118,14 @@ function New-ProfileSnapshot {
         })
 
     $core = [ordered]@{ profile = $Profile; files = $entries }
-    $id = New-SnapshotId -Profile $Profile -Now $Now -ManifestJson (ConvertTo-CanonicalJson -Value $core)
+    $baseId = New-SnapshotId -Profile $Profile -Now $Now -ManifestJson (ConvertTo-CanonicalJson -Value $core)
+    $id = $baseId
+    $collision = 0
+    while (Test-Path -LiteralPath (Join-Path $SnapshotRoot $id)) {
+        $collision++
+        if ($collision -gt 99) { throw "snapshot: cannot allocate an id for $baseId after 99 collisions" }
+        $id = "$baseId-$($collision.ToString('d2'))"
+    }
     $snapshotDir = Assert-AutoUpgradePathWithin -Path (Join-Path $SnapshotRoot $id) -Root $SnapshotRoot
     $filesDir = Join-Path $snapshotDir 'files'
     New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
@@ -261,8 +268,13 @@ function Format-AutoUpgradeCommand {
         [Parameter(Mandatory = $true)][string]$Script,
         [string[]]$Arguments = @()
     )
-    $command = "pwsh -File `$env:DSH_HOME/auto-upgrade/scripts/$Script"
-    if ($Arguments.Count -gt 0) { $command += ' ' + ($Arguments -join ' ') }
+    $command = 'pwsh -File "$env:DSH_HOME/auto-upgrade/scripts/' + $Script + '"'
+    if ($Arguments.Count -gt 0) {
+        $quoted = foreach ($argument in $Arguments) {
+            "'" + ([string]$argument).Replace("'", "''") + "'"
+        }
+        $command += ' ' + ($quoted -join ' ')
+    }
     return $command
 }
 
@@ -319,7 +331,7 @@ function Get-AutoUpgradeEntryOwner {
     }
     $candidates = @($inventory.records |
             Where-Object { $IncludeTerminal -or [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') } |
-            Sort-Object createdAt -Descending)
+            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending)
     $owner = if ($candidates.Count -gt 0) { [string]$candidates[0].txnId } else { $null }
     return [pscustomobject]@{ owner = $owner; stateOwner = $null; corruptPaths = $corruptPaths }
 }
@@ -423,7 +435,6 @@ function Invoke-AutoUpgradeRetention {
         }
     }
 
-    $deleted = 0
     $errors = [System.Collections.Generic.List[string]]::new()
     $journalEntries = [System.Collections.Generic.List[object]]::new()
     $remove = {
@@ -471,7 +482,9 @@ function Invoke-AutoUpgradeRetention {
             } catch { }
         }
         foreach ($profileGroup in @($snapshots | Group-Object Profile)) {
-            foreach ($old in @($profileGroup.Group | Sort-Object CreatedAt -Descending | Select-Object -Skip $SnapshotLimit)) {
+            foreach ($old in @($profileGroup.Group |
+                        Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.CreatedAt } } -Descending |
+                        Select-Object -Skip $SnapshotLimit)) {
                 & $remove $old.Path $snapshotRoot 'snapshot'
             }
         }

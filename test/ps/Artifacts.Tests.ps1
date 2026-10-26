@@ -23,8 +23,13 @@ Set-Content -Path (Join-Path $profileDir 'pnpm-lock.yaml') -Value ('x' * (1MB + 
 try {
     # ------------------------------------------------------------ snapshot
     $snap = New-ProfileSnapshot -DshHome $fixtureHome -Profile web -SnapshotRoot $snapshotRoot -Now '2026-10-18T21:00:00+08:00' -DshVersion '0.2.1-rc.2'
-    Assert-Match $snap.id '^web\.\d{14}-[0-9a-f]{8}$' 'snapshot: id shape'
+    Assert-True ($snap.id -match '^web\.\d{17}-[0-9a-f]{8}$') 'snapshot: id uses UTC milliseconds'
     Assert-True (Test-Path (Join-Path $snap.path 'manifest.json')) 'snapshot: manifest written'
+    $snapRepeat = New-ProfileSnapshot -DshHome $fixtureHome -Profile web -SnapshotRoot $snapshotRoot -Now '2026-10-18T21:00:00+08:00' -DshVersion '0.2.1-rc.2'
+    Assert-True ($snapRepeat.id -ne $snap.id) 'snapshot: identical instant and content do not overwrite prior evidence'
+    Assert-True (Test-Path -LiteralPath (Join-Path $snap.path 'manifest.json')) 'snapshot: first colliding snapshot remains intact'
+    Assert-True (Test-Path -LiteralPath (Join-Path $snapRepeat.path 'manifest.json')) 'snapshot: collision creates a second snapshot'
+    Assert-Equal $snapRepeat.id ([string](Get-Content -LiteralPath (Join-Path $snapRepeat.path 'manifest.json') -Raw | ConvertFrom-Json).snapshotId) 'snapshot: collision manifest names its own directory'
     Assert-True (Test-Path (Join-Path (Join-Path $snap.path 'files') 'package.json')) 'snapshot: file copied'
     Assert-Equal 3 $snap.fileCount 'snapshot: file count includes hash-only files'
     Assert-Equal 2 $snap.storedFileCount 'snapshot: stored file count excludes large files'
@@ -149,6 +154,24 @@ try {
     Assert-True (@(Get-ChildItem -LiteralPath $reportRoot -File).Count -eq 60) 'retention: active transaction deletes nothing'
     Assert-True (Test-Path -LiteralPath (Join-Path $attestationRoot 'blocked-orphan')) 'retention: active transaction also blocks attestation cleanup'
 
+    # "Newest" is an instant comparison, not a lexical comparison of different offsets.
+    $dstHome = Join-Path $tmp 'retention-dst-home'
+    $dstSnapshots = Join-Path $dstHome 'auto-upgrade\snapshots'
+    New-Item -ItemType Directory -Force -Path $dstSnapshots | Out-Null
+    $dstOlder = Join-Path $dstSnapshots 'demo.20261101013000-aaaaaaaa'
+    $dstNewer = Join-Path $dstSnapshots 'demo.20261101011500-bbbbbbbb'
+    New-Item -ItemType Directory -Force -Path $dstOlder, $dstNewer | Out-Null
+    Set-Content -LiteralPath (Join-Path $dstOlder 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{
+                    schemaVersion = 1; profile = 'demo'; createdAt = '2026-11-01T01:30:00-07:00'; files = @()
+                }) -Compress) + "`n") -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $dstNewer 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{
+                    schemaVersion = 1; profile = 'demo'; createdAt = '2026-11-01T01:15:00-08:00'; files = @()
+                }) -Compress) + "`n") -Encoding utf8
+    $dstRetention = Invoke-AutoUpgradeRetention -DshHome $dstHome -JournalPath (Join-Path $dstHome 'auto-upgrade\journal.jsonl') -SnapshotLimit 1
+    Assert-True $dstRetention.ok 'retention-dst: cleanup succeeds'
+    Assert-True (Test-Path -LiteralPath $dstNewer) 'retention-dst: the later UTC instant is retained'
+    Assert-True (-not (Test-Path -LiteralPath $dstOlder)) 'retention-dst: an earlier local-clock string is removed'
+
     # A failed deletion must be journalled as a failure, not as a success before the attempt.
     $failureHome = Join-Path $tmp 'retention-failure-home'
     $failureData = Join-Path $failureHome 'auto-upgrade'
@@ -220,6 +243,40 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $revertReports '20260101-000000-revert.json')) 'retention-revert: newest revert report is kept'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.json'))) 'retention-revert: older revert JSON is bounded'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.md'))) 'retention-revert: older revert Markdown is bounded'
+
+    # ------------------------------------------------------------ recovery command quoting
+    $commandHome = Join-Path $tmp 'home with space'
+    $commandScripts = Join-Path $commandHome 'auto-upgrade\scripts'
+    New-Item -ItemType Directory -Force -Path $commandScripts | Out-Null
+    $capturePath = Join-Path $tmp 'captured arguments.json'
+    $captureScript = Join-Path $commandScripts 'Capture-Args.ps1'
+    Set-Content -LiteralPath $captureScript -Encoding utf8 -Value @'
+param(
+    [Parameter(Mandatory = $true)][string]$Output,
+    [Parameter(ValueFromRemainingArguments = $true)]$Rest
+)
+[ordered]@{ Output = $Output; Rest = @($Rest) } | ConvertTo-Json -Depth 4 -Compress |
+    Set-Content -LiteralPath $Output -Encoding utf8
+'@
+    $specialValue = "profile with space;`$HOME;'quoted'"
+    $command = Format-AutoUpgradeCommand -Script 'Capture-Args.ps1' `
+        -Arguments @('-Output', $capturePath, '-Profiles', $specialValue)
+    Assert-Match $command '"\$env:DSH_HOME' 'command: script path is quoted so a spaced home stays one path'
+    $savedCommandHome = $env:DSH_HOME
+    try {
+        $env:DSH_HOME = $commandHome
+        Invoke-Expression $command | Out-Null
+    } finally {
+        $env:DSH_HOME = $savedCommandHome
+    }
+    if (-not (Test-Path -LiteralPath $capturePath -PathType Leaf)) {
+        Assert-True $false 'command: generated command executed the target script'
+    } else {
+        $capturedArgs = Get-Content -LiteralPath $capturePath -Raw | ConvertFrom-Json
+        Assert-Equal $capturePath ([string]$capturedArgs.Output) 'command: spaced output argument is bound exactly'
+        Assert-Equal '-Profiles' ([string]$capturedArgs.Rest[0]) 'command: switch syntax remains usable'
+        Assert-Equal $specialValue ([string]$capturedArgs.Rest[1]) 'command: spaces, dollar signs, semicolons and quotes round-trip literally'
+    }
 
     # ------------------------------------------------------------ entry file
     Set-AutoUpgradeEntryFile -DshHome $fixtureHome -Phase 'IDLE' -Summary 'sum' -ProductionState 'untouched' `

@@ -26,6 +26,16 @@ Assert-Equal '"he said \"hi\""' (ConvertTo-CanonicalJson -Value 'he said "hi"') 
 Assert-Equal '"a\nb"' (ConvertTo-CanonicalJson -Value "a`nb") 'canonical: newline escaping'
 Assert-Equal '1.5' (ConvertTo-CanonicalJson -Value 1.5) 'canonical: decimal'
 Assert-Equal '2' (ConvertTo-CanonicalJson -Value 2) 'canonical: integer'
+Assert-Equal '42' (ConvertTo-CanonicalJson -Value ([uint16]42)) 'canonical: uint16 stays a JSON number'
+Assert-Equal '255' (ConvertTo-CanonicalJson -Value ([byte]255)) 'canonical: byte stays a JSON number'
+Assert-Equal '79228162514264337593543950335' (
+    ConvertTo-CanonicalJson -Value ([decimal]::MaxValue)
+) 'canonical: decimal maximum keeps full precision'
+foreach ($nonFinite in @([double]::NaN, [double]::PositiveInfinity, [single]::NegativeInfinity)) {
+    $nonFiniteError = $null
+    try { $null = ConvertTo-CanonicalJson -Value $nonFinite } catch { $nonFiniteError = $_.Exception.Message }
+    Assert-True ($null -ne $nonFiniteError) "canonical: non-finite '$nonFinite' is rejected instead of emitting invalid JSON"
+}
 Assert-Equal '[]' (ConvertTo-CanonicalJson -Value @()) 'canonical: empty array'
 Assert-Equal '{}' (ConvertTo-CanonicalJson -Value @{}) 'canonical: empty object'
 
@@ -70,6 +80,24 @@ $ordinaryText = ConvertTo-AutoUpgradeSafeText -Text 'tokenCount=42'
 Assert-Match $ordinaryText '42' 'redaction: ordinary tokenCount text is preserved'
 $queryTail = ConvertTo-AutoUpgradeSafeText -Text 'https://example.invalid/?access_token=dummy-query-token&x=1'
 Assert-Match $queryTail '&x=1' 'redaction: unrelated query parameters survive'
+
+$jsonScalarSecretCases = @(
+    @{ Text = '{"token":123456}'; Secret = '123456'; Name = 'numeric token' }
+    @{ Text = 'prefix {"clientSecret":987654} suffix'; Secret = '987654'; Name = 'embedded numeric clientSecret' }
+    @{ Text = '{"refresh_token":true}'; Secret = '"refresh_token":true'; Name = 'boolean refresh_token' }
+    @{ Text = '{"password":null}'; Secret = '"password":null'; Name = 'null password' }
+)
+foreach ($case in $jsonScalarSecretCases) {
+    $safeText = ConvertTo-AutoUpgradeSafeText -Text $case.Text
+    Assert-True ($safeText -notmatch [regex]::Escape($case.Secret)) "redaction: $($case.Name) value is removed"
+    Assert-Match $safeText '"\[REDACTED\]"' "redaction: $($case.Name) leaves a JSON string marker"
+}
+$unixSpacedSuffix = ConvertTo-AutoUpgradeSafeText -Text '/home/Jane Doe/private/demo.tgz'
+Assert-True ($unixSpacedSuffix -notmatch 'Jane Doe|Doe/private') 'redaction: Unix spaced user path with suffix is fully removed'
+Assert-Match $unixSpacedSuffix '^\$HOME/private/demo\.tgz$' 'redaction: Unix spaced path keeps the suffix and separator'
+$unixSpacedFile = ConvertTo-AutoUpgradeSafeText -Text 'file:/Users/Jane Doe/private/demo.tgz'
+Assert-True ($unixSpacedFile -notmatch 'Jane Doe|Doe/private') 'redaction: Unix file URI spaced path is fully removed'
+Assert-Match $unixSpacedFile '^file:\$HOME/private/demo\.tgz$' 'redaction: Unix file URI keeps its prefix'
 
 # ---------------------------------------------------------------- hashing
 Assert-Equal 'e3b0c442' (Get-ShortHash -Text '' -Length 8) 'hash: empty string sha256 prefix'
@@ -141,7 +169,11 @@ Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.x') 'spec: x-range'
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.x') 'spec: partial x-range'
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec '1.2.3 - 2.0.0') 'spec: hyphen range'
 Assert-Equal 'npm' (Get-PluginSpecKind -Spec 'latest') 'spec: dist tag'
+Assert-Equal 'npm' (Get-PluginSpecKind -Spec 'stable') 'spec: custom npm dist tag'
+Assert-Equal 'npm' (Get-PluginSpecKind -Spec 'team-lts.2026') 'spec: dotted team dist tag'
 Assert-Equal 'file' (Get-PluginSpecKind -Spec 'file:C:/x/y.tgz') 'spec: file'
+Assert-Equal 'unknown' (Get-PluginSpecKind -Spec './local/path') 'spec: unsupported relative path stays unknown'
+Assert-Equal 'unknown' (Get-PluginSpecKind -Spec 'bad tag') 'spec: invalid whitespace token stays unknown'
 Assert-Equal 'link' (Get-PluginSpecKind -Spec 'link:../pkg') 'spec: link'
 Assert-Equal 'git' (Get-PluginSpecKind -Spec 'git+https://github.com/a/b.git') 'spec: git url'
 Assert-Equal 'git' (Get-PluginSpecKind -Spec 'github:a/b#abc123') 'spec: github shorthand'
@@ -239,7 +271,29 @@ try {
 
     # ------------------------------------------------------------ snapshot id
     $sid = New-SnapshotId -Profile 'web' -Now '2026-10-18T21:00:00+08:00' -ManifestJson '{"a":1}'
-    Assert-True ($sid -match '^web\.\d{14}-[0-9a-f]{8}$') "snapshot id shape: $sid"
+    Assert-True ($sid -match '^web\.\d{17}-[0-9a-f]{8}$') "snapshot id uses UTC milliseconds: $sid"
+    $sidFold1 = New-SnapshotId -Profile 'web' -Now '2026-11-01T01:15:00-07:00' -ManifestJson '{"a":1}'
+    $sidFold2 = New-SnapshotId -Profile 'web' -Now '2026-11-01T01:15:00-08:00' -ManifestJson '{"a":1}'
+    Assert-True ($sidFold1 -ne $sidFold2) 'snapshot id: DST fold instants do not collide'
+
+    # ------------------------------------------------------------ deterministic candidate content
+    $fingerprintDir = Join-Path $tmp 'fingerprint-culture'
+    New-Item -ItemType Directory -Force -Path $fingerprintDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $fingerprintDir 'z.txt') -Value 'z' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $fingerprintDir 'ä.txt') -Value 'a-umlaut' -Encoding utf8
+    $savedCulture = [System.Globalization.CultureInfo]::CurrentCulture
+    try {
+        [System.Globalization.CultureInfo]::CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('en-US')
+        $fpEn = Get-ProfileContentFingerprint -ProfilePath $fingerprintDir
+        [System.Globalization.CultureInfo]::CurrentCulture = [System.Globalization.CultureInfo]::GetCultureInfo('sv-SE')
+        $fpSv = Get-ProfileContentFingerprint -ProfilePath $fingerprintDir
+    } finally {
+        [System.Globalization.CultureInfo]::CurrentCulture = $savedCulture
+    }
+    Assert-Equal $fpEn.hash $fpSv.hash 'fingerprint: candidate content hash is culture-independent'
+    Assert-Equal 2 $fpEn.fileCount 'fingerprint: candidate file count'
+    $profileContent = Get-ProfileContentFingerprint -ProfilePath $fingerprintDir
+    Assert-Equal 'candidate-content-v2' ([string]$profileContent.algorithm) 'fingerprint: candidate content algorithm is v2'
 
     # ------------------------------------------------------------ portable host resolution
     # A scan of a portable home must use that home's runtime, not an unrelated global install.

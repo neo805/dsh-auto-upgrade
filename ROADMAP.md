@@ -31,9 +31,27 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Gate children inherit the parent environment.** Only `DSH_HOME` and the telemetry flag are
   overridden. An environment allowlist is deferred because a legitimate host may depend on
   user-level settings; gate tests explicitly control the fixture variables they use.
-- **Overlong unbroken output lines fail the capture.** A single stdout/stderr line above 1 MiB
-  is treated as a capture failure rather than buffered without bound. Valid YAML dumps with
-  very long individual scalar lines above that limit are not supported by the gate.
+- **Executor deployment has a fixed-path rename window.** Deployment moves the old
+  `$DSH_HOME/auto-upgrade/scripts/` directory aside and then moves the staged tree into the
+  fixed path. Between those two renames the executor path does not exist, and concurrent host
+  processes have no cross-process deployment lock. A failed deployment is retried on the next
+  mount and never blocks skill registration, but a complete fix needs either immutable versioned
+  directories plus a thin stable launcher or a crash-safe cross-process protocol. This is
+  deliberately deferred to a separate design round; removing the target hash check is not an
+  acceptable shortcut.
+- **Executor deployment hashes synchronously on the mount path.** `apply()` verifies both the
+  source and deployed tree byte-for-byte on every mount; the stamp cannot replace the target
+  comparison because a correct stamp must not hide missing or modified files. Cold/warm mount
+  latency has not been measured, so asynchronous deployment or caching is deferred until there
+  is a measurement and a clear readiness contract.
+- **Recovery orchestration is duplicated across Switch and Restore.** Both entry points apply a
+  recovery plan, perform owner-aware terminal repair and write the entry. Their final public
+  behavior is covered by tests, but a shared helper is deferred until the R9 recovery matrix has
+  settled further; merging them must not bypass the second planner check after disk inspection.
+- **The recovery planner fingerprints before terminal/no-op branches.** Terminal retries can
+  read manifest/ownership data they do not need, and an unrelated read failure can block a
+  no-op. Lazy per-action identity reads are deferred until the phase × filesystem decision
+  matrix is made the single source of routing.
 - **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
   host starts and answers; it does not prove the normal host restarted, tool-level function,
   A/B equivalence or Desktop/Electron health.
@@ -102,12 +120,26 @@ or explicitly retired; it must not be silently dropped from a release report.
   `attestations[]`). v4 records remain readable: missing `kind` means upgrade and no
   attestations means Postcheck `notRun`; a v4 promoted record can attach new health evidence,
   but no record may bypass the Commit gate.
+- Candidate content identity is `candidate-content-v2`: one global ordinal path sort and JSON
+  canonicalization. Transactions created by rc.3 declare
+  `fingerprintVersion=manifest-v1+ownership-v1+candidate-content-v2`. A non-terminal
+  `candidate-content-v1` record cannot be finalized or promoted; it fails closed with a
+  re-run-Verify instruction rather than a false content-tamper result. Install rc.3 only when
+  there is no active transaction, then re-run Verify for any legacy candidate that must proceed.
+- Snapshot ids use `<profile>.<UTC yyyyMMddHHmmssfff>-<contentHash8>`; an identical instant and
+  content receives a deterministic `-NN` suffix rather than overwriting the earlier directory.
+  Snapshot/owner/retention ordering compares parsed UTC instants, not timestamp strings.
+- Dump/boot capture accepts at most 1,048,576 UTF-16 characters per logical output line, checked
+  both for every completed line and for the trailing carry. This is a character limit, not a
+  UTF-8 byte limit.
 - Candidate verification report schema: v3 (pending → final publication bound to
   txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
   the transaction's `revertOf` and `revertSource.sourceTxnId`).
-- Postcheck attestations: schema v1. Authorization flags (`gatePassed`, `finalized`,
-  `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw `gate.ok`/`gate.marker`) must be
-  real JSON booleans; string or numeric spellings are rejected.
+- Postcheck attestations: schema v1, suite `boot-web-v1` version 1. Authorization flags
+  (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw
+  `gate.ok`/`gate.marker`) must be real JSON booleans; string or numeric spellings are rejected
+  both at the writer boundary and during Commit validation. The canonical plan hash and
+  `artifactIdentity.livePath` are part of the validated binding.
 - Recovery CLI: a `failed` transaction without a provable base requires the explicit
   `Restore-AutoUpgrade.ps1 -CloseFailed` decision; it refuses when live is missing or a
   candidate remains.

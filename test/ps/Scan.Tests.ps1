@@ -25,10 +25,10 @@ $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'
 $recordedHome = Join-Path $tmp 'dump-home.txt'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0"}}'
+$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable"}}'
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value $manifest -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
-foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer')) {
+foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag')) {
     $pkgDir = Join-Path $profileDir "node_modules\$pkg"
     New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
     $packageJson = if ($pkg -eq 'bad-range') {
@@ -62,10 +62,19 @@ try {
     Assert-True $report.gatesOk 'scan: gate health is reported separately from completion'
     Assert-True ($report.PSObject.Properties.Name -contains 'retentionDeleted') 'scan-report: retentionDeleted is persisted'
     Assert-True ($report.PSObject.Properties.Name -contains 'retentionSkipped') 'scan-report: retentionSkipped is persisted'
+    Assert-True ($report.PSObject.Properties.Name -contains 'collectionDurationMs') 'scan-report: collection duration is separately recorded'
+    Assert-True ([int]$report.durationMs -ge [int]$report.collectionDurationMs) 'scan-report: final duration includes post-collection work'
+    Assert-Equal ([int]$report.durationMs) ([int]$json.durationMs) 'scan-report: summary and persisted report share the final duration'
+    $scanEndEntry = @(Get-Content -LiteralPath (Join-Path $fixtureHome 'auto-upgrade\journal.jsonl') |
+            ForEach-Object { $_ | ConvertFrom-Json } | Where-Object { $_.op -eq 'scan.end' })[-1]
+    Assert-Equal ([int]$report.durationMs) ([int]$scanEndEntry.detail.durationMs) 'scan-report: journal shares the final duration'
     $deps = @($report.profiles.demo.dependencies)
     $badRange = $deps | Where-Object { $_.name -eq 'bad-range' }
     $undeclared = $deps | Where-Object { $_.name -eq 'undeclared' }
     $missingPeer = $deps | Where-Object { $_.name -eq 'missing-peer' }
+    $customTag = $deps | Where-Object { $_.name -eq 'custom-tag' }
+    Assert-Equal 'npm' $customTag.kind 'scan: a valid custom dist-tag is classified as npm'
+    Assert-Equal 'no-declaration' $customTag.unknownKind 'scan: custom tag package without a declaration stays hold'
     Assert-Equal 'invalid-range' $badRange.unknownKind 'scan: malformed range is classified as invalid-range'
     Assert-Equal 'pending' $badRange.decision 'scan: malformed range needs evidence'
     Assert-Equal 'no-declaration' $undeclared.unknownKind 'scan: missing declaration is classified separately'

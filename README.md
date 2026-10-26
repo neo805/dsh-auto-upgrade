@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.2` (DSH baseline `0.2.1-rc.2`; a quality-only release hardening recovery truthfulness, evidence binding, credential redaction, full-stream gate capture, CLI failure contracts, and retention/journal behavior; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.3` (DSH baseline `0.2.1-rc.2`; R9 quality-only release: fail-closed recovery matrix, fully bound Postcheck evidence, scalar-credential redaction with a conservative fast path, deterministic `candidate-content-v2` identity, UTC snapshot ordering, bounded capture and quoted recovery commands; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -34,13 +34,12 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.2` is covered by **893 PowerShell assertions across 13 files plus 15 Node tests**,
-including single-active lifecycle and stale-owner refusal, Postcheck attestation/hash/identity
-tamper rejection, v4 compatibility, independent revert and failure recovery, real child-process
-kills in promote/rollback/Postcheck windows, four guard-mutation checks, candidate-content
-tamper rejection, strict JSON authorization flags, full-stream dump capture, bounded log drains,
-composite credential redaction, truthful recovery states, bounded retention and executor
-deployment. The Desktop side is not covered by a real transaction yet.
+`0.1.2-rc.3` is covered by **1,003 PowerShell assertions across 14 files plus 15 Node tests**,
+including the R9 recovery decision matrix, planHash/livePath/suite-version evidence binding,
+strict writer booleans, culture-independent `candidate-content-v2`, UTC snapshot ordering,
+per-line capture limits, quoted recovery commands, and the existing lifecycle, tamper, crash,
+revert, retention and executor-deployment suites. The Desktop side is not covered by a real
+transaction yet.
 
 ## Requirements
 
@@ -54,7 +53,7 @@ deployment. The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.2.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.3.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -95,7 +94,7 @@ Confirm, Postcheck and Commit. It remains a user-only apply action.
 
 | Layer | What it does | Why there |
 |---|---|---|
-| **Bundle** | one `insert` row, a ~110-line skill registrar | ships, enables and disables like any plugin, and can be removed completely |
+| **Bundle** | one `insert` row, a lightweight skill registrar and executor deployment | ships, enables and disables like any plugin, and can be removed completely |
 | **Skill** | judging: compatibility, safety, overlap, local forks; a user-only apply gate | knowledge that has to be rewritten every release |
 | **Scripts** | scan, snapshot, gates, promote, roll back | deterministic, offline, zero tokens |
 

@@ -39,6 +39,11 @@ $script:OwnershipFileNames = @(
     'pnpm-lock.yaml'
 )
 
+# Every path, credential, query, assignment and URL-userinfo rule below needs at least
+# one of these characters; Bearer is the only alphabetical trigger. A string containing
+# none of them cannot change under redaction, so it can bypass the regex pipeline.
+$script:RedactionSignalChars = [char[]]@('\', '/', '?', ':', '=', '&', '@')
+
 # ---------------------------------------------------------------- serialization
 
 function ConvertTo-CanonicalJson {
@@ -55,11 +60,21 @@ function ConvertTo-CanonicalJson {
     if ($Value -is [bool]) {
         if ($Value) { return 'true' } else { return 'false' }
     }
-    if ($Value -is [double] -or $Value -is [single] -or $Value -is [decimal]) {
+    if ($Value -is [decimal]) {
+        # Never round-trip decimal through double: it loses precision above 2^53 and turns
+        # a JSON number into an approximate/exponential spelling.
+        return $Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
+    }
+    if ($Value -is [double] -or $Value -is [single]) {
+        if ([double]::IsNaN($Value) -or [double]::IsInfinity($Value)) {
+            throw 'canonical JSON cannot encode a non-finite number'
+        }
         return ([double]$Value).ToString('R', [System.Globalization.CultureInfo]::InvariantCulture)
     }
-    if ($Value -is [int] -or $Value -is [long] -or $Value -is [int16] -or $Value -is [byte] -or $Value -is [uint32] -or $Value -is [uint64]) {
-        return ([string]$Value)
+    if ($Value -is [sbyte] -or $Value -is [byte] -or $Value -is [int16] -or $Value -is [uint16] -or
+        $Value -is [int] -or $Value -is [uint32] -or $Value -is [long] -or $Value -is [uint64] -or
+        $Value -is [System.Numerics.BigInteger]) {
+        return $Value.ToString([System.Globalization.CultureInfo]::InvariantCulture)
     }
     if ($Value -is [System.Collections.IDictionary]) {
         $pairs = [System.Collections.Generic.List[string]]::new()
@@ -155,6 +170,10 @@ function ConvertTo-AutoUpgradeSafeText {
         [string]$DshHome
     )
     if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    if ($Text.IndexOfAny($script:RedactionSignalChars) -lt 0 -and
+        $Text.IndexOf('Bearer', [System.StringComparison]::OrdinalIgnoreCase) -lt 0) {
+        return $Text
+    }
     $safe = $Text
 
     if (-not [string]::IsNullOrWhiteSpace($DshHome)) {
@@ -170,7 +189,7 @@ function ConvertTo-AutoUpgradeSafeText {
     }
     # A username may contain spaces; stop at the next path separator and keep the suffix.
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/"''\r\n]+(?=[\\/"'']|$)', '$HOME')
-    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/"''\r\n]+(?=/["'']|$)', '$HOME')
+    $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/"''\r\n]+(?=/["'']|$|/)', '$HOME')
     # The no-space forms also cover a user directory at the end of the text.
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/\s"'']+', '$HOME')
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/\s"'']+', '$HOME')
@@ -191,7 +210,13 @@ function ConvertTo-AutoUpgradeSafeText {
         }
         return $match.Value
     }
-    $safe = [regex]::Replace($safe, '(?i)"(?<key>[A-Za-z0-9_.-]+)"\s*:\s*"(?:[^"\\]|\\.)*"', $redactJsonValue)
+    # A raw error string often contains JSON that was never deserialized. Cover every
+    # scalar JSON value (string/number/boolean/null), not only quoted strings.
+    $safe = [regex]::Replace(
+        $safe,
+        '(?i)"(?<key>[A-Za-z0-9_.-]+)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)',
+        $redactJsonValue
+    )
     $redactQueryValue = {
         param($match)
         $key = $match.Groups['key'].Value
@@ -370,7 +395,9 @@ function Get-ProfileContentFingerprint {
 
     while ($pending.Count -gt 0) {
         $dir = $pending.Pop()
-        $entries = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop | Sort-Object -Property Name)
+        # Traversal order is irrelevant: the final ordinal path sort defines the document.
+        # Sorting every directory first was redundant IO/allocation, not part of the hash.
+        $entries = @(Get-ChildItem -LiteralPath $dir -Force -ErrorAction Stop)
         foreach ($entry in $entries) {
             $relative = [System.IO.Path]::GetRelativePath($root, $entry.FullName).Replace('\', '/')
             $isReparse = (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0)
@@ -399,12 +426,16 @@ function Get-ProfileContentFingerprint {
         }
     }
 
-    $sorted = @($records | Sort-Object -Property { $_.path })
+    $records.Sort([System.Comparison[object]] {
+            param($left, $right)
+            [System.StringComparer]::Ordinal.Compare([string]$left.path, [string]$right.path)
+        })
     $document = [ordered]@{
-        algorithm = 'candidate-content-v1'
-        files     = $sorted
+        algorithm = 'candidate-content-v2'
+        files     = @($records)
     }
     return [pscustomobject]@{
+        algorithm = 'candidate-content-v2'
         hash      = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64
         fileCount = $fileCount
         linkCount = $linkCount
@@ -427,6 +458,26 @@ function Assert-AutoUpgradeProfileName {
         if ($Profile.IndexOf($char) -ge 0) { throw "invalid profile name: invalid filename character in '$Profile'" }
     }
     return $Profile
+}
+
+function Assert-AutoUpgradeTransactionId {
+    <#
+    .SYNOPSIS  Validate a transaction/source id before it becomes a path segment.
+    .DESCRIPTION  Transaction ids are joined into tx/, shadow/ and quarantine/ paths. This
+                  validator runs before any directory creation or record write, so an id can
+                  never escape the data root. Context validation reuses the same rule.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Value)
+
+    if ([string]::IsNullOrWhiteSpace($Value)) { throw 'invalid transaction id: empty' }
+    if ($Value -ne $Value.Trim()) { throw 'invalid transaction id: surrounding whitespace' }
+    if ($Value -in @('.', '..')) { throw "invalid transaction id: '$Value'" }
+    if ($Value -match '[\\/]') { throw "invalid transaction id: path separator in '$Value'" }
+    if ([System.IO.Path]::IsPathRooted($Value)) { throw "invalid transaction id: rooted path '$Value'" }
+    foreach ($char in [System.IO.Path]::GetInvalidFileNameChars()) {
+        if ($Value.IndexOf($char) -ge 0) { throw "invalid transaction id: invalid filename character in '$Value'" }
+    }
+    return $Value
 }
 
 function Assert-AutoUpgradePackageName {
@@ -786,11 +837,13 @@ function Get-PluginSpecKind {
     if ($s -match '^npm:') { return 'npm' }
     if ($s -match '^(git\+|git:|github:|gitlab:|bitbucket:|ssh://)') { return 'git' }
     if ($s -match '^https?://.+\.git(#.*)?$') { return 'git' }
-    if ($s -in @('latest', 'next', 'beta', 'alpha', 'canary')) { return 'npm' }
     try {
         $null = Get-SemVerRangeAlternatives -Range $s
         return 'npm'
     } catch {
+        # A bare token that is not a supported range is a legal npm dist-tag (stable, dev,
+        # team-lts.2026, ...). Do not pin the classification to five built-in tag names.
+        if ($s -match '^[A-Za-z0-9][A-Za-z0-9._-]*$') { return 'npm' }
         return 'unknown'
     }
 }
@@ -998,9 +1051,25 @@ function New-SnapshotId {
         [Parameter(Mandatory = $true)][string]$Now,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$ManifestJson
     )
-    $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMddHHmmss')
+    $stamp = ([datetimeoffset]::Parse($Now)).ToUniversalTime().ToString('yyyyMMddHHmmssfff')
     $hash = Get-ShortHash -Text $ManifestJson -Length 8
     return "$Profile.$stamp-$hash"
+}
+
+function Get-AutoUpgradeUtcSortTicks {
+    <# .SYNOPSIS  UTC ticks for a round-trip timestamp, so offsets never affect ordering. #>
+    param([AllowNull()]$Value)
+    if ([string]::IsNullOrWhiteSpace([string]$Value)) { return [long]::MinValue }
+    $parsed = [datetimeoffset]::MinValue
+    if ([datetimeoffset]::TryParse(
+            [string]$Value,
+            [System.Globalization.CultureInfo]::InvariantCulture,
+            [System.Globalization.DateTimeStyles]::RoundtripKind,
+            [ref]$parsed
+        )) {
+        return $parsed.UtcTicks
+    }
+    return [long]::MinValue
 }
 
 # ---------------------------------------------------------------- environment helpers
@@ -1267,6 +1336,7 @@ Export-ModuleMember -Function @(
     'Test-AutoUpgradeSensitiveKey'
     'Test-AutoUpgradeJsonBoolean'
     'Assert-AutoUpgradeProfileName'
+    'Assert-AutoUpgradeTransactionId'
     'Assert-AutoUpgradePackageName'
     'Assert-AutoUpgradePathWithin'
     'ConvertTo-SemVer'
@@ -1281,6 +1351,7 @@ Export-ModuleMember -Function @(
     'Exit-AutoUpgradeLock'
     'Write-TextAtomic'
     'New-SnapshotId'
+    'Get-AutoUpgradeUtcSortTicks'
     'Resolve-DshHome'
     'Get-JsonFile'
     'Get-DshInstallation'

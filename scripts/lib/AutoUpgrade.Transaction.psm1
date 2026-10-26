@@ -158,9 +158,7 @@ function Get-AutoUpgradeTransactionContextProblems {
     $profile = [string](Get-RecordField -Record $Record -Name 'profile')
     $txnId = [string](Get-RecordField -Record $Record -Name 'txnId')
     try { $null = Assert-AutoUpgradeProfileName -Profile $profile } catch { return @($_.Exception.Message) }
-    if ([string]::IsNullOrWhiteSpace($txnId) -or $txnId -match '[\\/]' -or $txnId -in @('.', '..')) {
-        return @('invalid transaction id in record')
-    }
+    try { $null = Assert-AutoUpgradeTransactionId -Value $txnId } catch { return @($_.Exception.Message) }
     $homeFull = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
     $dataFull = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\', '/')
     $kind = [string](Get-RecordField -Record $Record -Name 'kind')
@@ -171,9 +169,7 @@ function Get-AutoUpgradeTransactionContextProblems {
     $candidateExpected = Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
     if ($kind -eq 'revert') {
         $revertOf = [string](Get-RecordField -Record $Record -Name 'revertOf')
-        if ([string]::IsNullOrWhiteSpace($revertOf) -or $revertOf -match '[\\/]' -or $revertOf -in @('.', '..')) {
-            return @('revert transaction has an invalid source transaction id')
-        }
+        try { $null = Assert-AutoUpgradeTransactionId -Value $revertOf } catch { return @("revert transaction source id: $($_.Exception.Message)") }
         $candidateExpected = Join-Path $dataFull "quarantine\$revertOf\original"
     }
     $expected = [ordered]@{
@@ -394,13 +390,21 @@ function New-AutoUpgradeTransaction {
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
         $TxnId = "$Profile-$stamp-" + (Get-ShortHash -Text $seed -Length 6)
     }
+    $null = Assert-AutoUpgradeTransactionId -Value $TxnId
+    if ($Kind -eq 'revert' -and [string]::IsNullOrWhiteSpace($RevertOf)) {
+        throw 'revert transaction requires RevertOf'
+    }
+    if (-not [string]::IsNullOrWhiteSpace($RevertOf)) {
+        $null = Assert-AutoUpgradeTransactionId -Value $RevertOf
+    }
 
-    $txDir = Join-Path $DataDir 'tx'
+    $txDir = [System.IO.Path]::GetFullPath((Join-Path $DataDir 'tx'))
+    $recordPath = Assert-AutoUpgradePathWithin -Path (Join-Path $txDir "$TxnId.json") -Root $txDir
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
 
     $record = [ordered]@{
         schemaVersion              = $script:CurrentSchemaVersion
-        fingerprintVersion         = 'manifest-v1+ownership-v1+candidate-content-v1'
+        fingerprintVersion         = 'manifest-v1+ownership-v1+candidate-content-v2'
         txnId                      = $TxnId
         kind                       = $Kind
         revertOf                   = if ([string]::IsNullOrWhiteSpace($RevertOf)) { $null } else { $RevertOf }
@@ -411,7 +415,7 @@ function New-AutoUpgradeTransaction {
         candidatePath              = ([System.IO.Path]::GetFullPath($CandidatePath))
         quarantinePath             = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\original")))
         discardedPath              = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\discarded")))
-        recordPath                 = ([System.IO.Path]::GetFullPath((Join-Path $txDir "$TxnId.json")))
+        recordPath                 = $recordPath
         baseManifestFingerprint    = (Get-ProfileManifestFingerprint -ProfilePath $LivePath)
         baseOwnershipFingerprint   = (Get-ProfileOwnershipFingerprint -ProfilePath $LivePath)
         candidateManifestFingerprint = $null
@@ -578,6 +582,10 @@ function Complete-AutoUpgradeVerification {
             throw "verification: transaction fingerprint '$field' is incomplete"
         }
     }
+    $fingerprintVersion = [string](Get-RecordField -Record $Record -Name 'fingerprintVersion')
+    if ($fingerprintVersion -notmatch '(^|\+)candidate-content-v2($|\+)') {
+        throw 'verification: legacy candidate-content-v1 fingerprint cannot be finalized; re-run Verify to create a v2 candidate'
+    }
     $currentCandidate = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
     if ($currentCandidate -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: candidate manifest changed after its fingerprint was frozen'
@@ -713,7 +721,7 @@ function Get-AutoUpgradeLifecycleProblems {
         $problems.Add("corrupt transaction record(s): $(($corrupt | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')")
     }
     $active = @($inventory.records | Where-Object { [string]$_.phase -notin $script:TerminalPhases } |
-            Sort-Object createdAt)
+            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } })
     if ($active.Count -gt 1) {
         $problems.Add("multiple non-terminal transactions: $(($active | ForEach-Object { [string]$_.txnId }) -join ', ')")
     }
@@ -746,6 +754,8 @@ function Get-AutoUpgradePromotePlan {
     $phase = [string]$Record.phase
     $phaseOk = $script:PromotablePhases -contains $phase
     $schemaVersion = [int](Get-RecordField -Record $Record -Name 'schemaVersion')
+    $fingerprintVersion = [string](Get-RecordField -Record $Record -Name 'fingerprintVersion')
+    $legacyContentFingerprint = $fingerprintVersion -notmatch '(^|\+)candidate-content-v2($|\+)'
     $evidenceValue = Get-RecordField -Record $Record -Name 'evidenceComplete'
     $readyValue = Get-RecordField -Record $Record -Name 'readyToPromote'
     $evidenceCompleteValid = Test-AutoUpgradeJsonBoolean -Value $evidenceValue
@@ -813,7 +823,9 @@ function Get-AutoUpgradePromotePlan {
                 if (-not $ownership.candidateMatchesOwnership) {
                     $errors.Add('candidate ownership changed after verification')
                 }
-                if (-not $ownership.candidateContentMatchesVerified) {
+                if ($legacyContentFingerprint) {
+                    $errors.Add('candidate content uses legacy candidate-content-v1; re-run Verify instead of promoting this record')
+                } elseif (-not $ownership.candidateContentMatchesVerified) {
                     $errors.Add('candidate content changed after verification')
                 }
             }
@@ -1020,6 +1032,18 @@ function Get-AutoUpgradeRecoveryPlan {
         if ($discarded.ambiguous) {
             return [pscustomobject]@{ action = 'manual'; reason = 'multiple discarded candidates exist; refusing to guess' }
         }
+        # restore-original writes its intent before moving the original back. If the terminal
+        # save then fails, this is the only shape that proves both renames are unnecessary:
+        # original live, candidate still isolated, and no quarantine/discarded residue.
+        if (-not $quarantineExists -and -not $discarded.exists -and $liveExists -and $candidateExists) {
+            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'restore-original intent has no complete ownership proof; manual recovery required' }
+            }
+            if (-not $ownership.liveMatchesBaseOwnership) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'restore-original intent is stale: live no longer matches the verified base ownership' }
+            }
+            return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'restore-original completed before its terminal save; live is the proven base' }
+        }
         if ($quarantineExists) {
             if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
                 return [pscustomobject]@{ action = 'manual'; reason = 'rollback intent has no complete manifest/ownership fingerprints; manual recovery required' }
@@ -1039,7 +1063,10 @@ function Get-AutoUpgradeRecoveryPlan {
             return [pscustomobject]@{ action = 'rollback-activated'; reason = 'rollback intent exists; retry the interrupted rollback' }
         }
         if ($liveExists -and $discarded.exists) {
-            if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBaseOwnership) {
+            if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+                return [pscustomobject]@{ action = 'manual'; reason = 'discarded rollback evidence has no complete ownership proof; manual recovery required' }
+            }
+            if (-not $ownership.liveMatchesBaseOwnership) {
                 return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base ownership fingerprint' }
             }
             return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'original is live and discarded candidate proves rollback completed before the record was updated' }
@@ -1069,17 +1096,23 @@ function Get-AutoUpgradeRecoveryPlan {
     if (-not $liveExists) {
         return [pscustomobject]@{ action = 'manual'; reason = 'live is missing and no quarantine exists' }
     }
+    # A phase that claims activation cannot be downgraded to "never displaced" just because
+    # a candidate-shaped directory reappeared. Production may still be the promoted candidate
+    # and the original may have been lost; that is a human decision, never a silent abort.
+    if ($phase -eq 'promoted' -and -not $quarantineExists) {
+        return [pscustomobject]@{ action = 'manual'; reason = 'transaction claims promoted but quarantine is missing; refusing to classify production as never displaced' }
+    }
     if ($candidateExists) {
         return [pscustomobject]@{ action = 'abort'; reason = 'candidate exists but production was never displaced' }
     }
     if ($discarded.exists) {
-        if ($null -ne $ownership -and $ownership.fingerprintsPresent -and -not $ownership.liveMatchesBase) {
+        if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'discarded rollback evidence has no complete manifest/ownership proof; manual recovery required' }
+        }
+        if (-not $ownership.liveMatchesBase) {
             return [pscustomobject]@{ action = 'manual'; reason = 'stale rollback evidence: live no longer matches the verified base fingerprint' }
         }
         return [pscustomobject]@{ action = 'close-rolled-back'; reason = 'live is present and discarded evidence proves an interrupted rollback completed' }
-    }
-    if ($phase -eq 'promoted') {
-        return [pscustomobject]@{ action = 'manual'; reason = 'transaction claims promoted but quarantine is missing' }
     }
     if ($null -eq $ownership -or -not $ownership.fingerprintsPresent) {
         return [pscustomobject]@{ action = 'manual'; reason = 'candidate is missing and live has no complete ownership proof' }
@@ -1141,6 +1174,15 @@ function Invoke-RollbackTransaction {
             return
         }
         'restore-original' {
+            if ($Record.phase -ne 'rolling-back') {
+                # Persist the recovery intent before the only rename. If the terminal save
+                # fails afterwards, a retry can prove live is the base and converge instead
+                # of misclassifying the restored production path as "never displaced".
+                $Record.phase = 'rolling-back'
+                Add-Step -Record $Record -Name 'rollback-restore-intent'
+                Save-Record -Record $Record
+                Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.restore-intent' -Ok $true
+            }
             Move-Directory -From $Record.quarantinePath -To $Record.livePath
             $Record.phase = 'rolled-back'
             Add-Step -Record $Record -Name 'rollback-restore-original'

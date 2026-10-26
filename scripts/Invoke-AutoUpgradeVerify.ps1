@@ -322,10 +322,6 @@ try {
             $tail = ($installOutput -split "`n" | Select-Object -Last 3) -join ' '
             throw "candidate install failed (exit $($installRun.exitCode)): $tail"
         }
-        $installedManifest = [System.IO.Path]::Combine($candidateProfile, 'node_modules', $Plugin, 'package.json')
-        if (-not (Test-Path -LiteralPath $installedManifest -PathType Leaf)) {
-            throw "candidate install finished but $Plugin is missing from node_modules"
-        }
     }
 
     $expectedFailureCode = 2

@@ -109,7 +109,6 @@ $result = $null
 $reportJson = $null
 $reportMd = $null
 $reportPublished = $false
-$actualPhase = 'SCANNING'
 
 try {
     New-Item -ItemType Directory -Force -Path $reportsDir, $baselineDir, $snapshotRoot | Out-Null
@@ -290,13 +289,21 @@ try {
             })
     }
 
-    $durationMs = [int]((Get-Date) - $started).TotalMilliseconds
+    $attentionKind = if ($corruptPaths.Count -gt 0) {
+        'corrupt-transaction-record'
+    } elseif ($multipleActive) {
+        'multiple-active-transactions'
+    } else {
+        $null
+    }
+    $collectionDurationMs = [int]((Get-Date) - $started).TotalMilliseconds
+    $durationMs = $collectionDurationMs
     $result = [ordered]@{
         ok                 = ($scanned -gt 0)
         status             = if ($scanned -gt 0) { 'completed' } else { 'no-profiles' }
         gatesOk            = $gatesOk
-        phase              = if ($corruptPaths.Count -gt 0 -or $multipleActive) { 'ATTENTION' } else { 'SCANNED' }
-        attention          = if ($corruptPaths.Count -gt 0) { 'corrupt-transaction-record' } elseif ($multipleActive) { 'multiple-active-transactions' } else { $null }
+        phase              = if ($null -ne $attentionKind) { 'ATTENTION' } else { 'SCANNED' }
+        attention          = $attentionKind
         corruptTransactions = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
         generatedAt        = $now
         mode               = 'scan'
@@ -307,9 +314,9 @@ try {
         evidenceRoot       = '$DSH_HOME/auto-upgrade'
         retentionDeleted   = 0
         retentionSkipped   = $null
+        collectionDurationMs = $collectionDurationMs
         durationMs         = $durationMs
     }
-    $actualPhase = [string]$result.phase
 
     $reportJson = Join-Path $reportsDir "$stamp-scan.json"
     $reportMd = Join-Path $reportsDir "$stamp-scan.md"
@@ -340,10 +347,6 @@ try {
     } else {
         $result.Remove('retentionErrors')
     }
-    $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
-    Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
-    Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
-
     $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
     $knownActive = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
     $activeRecord = $null
@@ -351,16 +354,9 @@ try {
         $activeRecord = $active | Where-Object { $_.txnId -eq $knownActive } | Select-Object -First 1
     }
     if ($null -eq $activeRecord -and $active.Count -gt 0) {
-        $activeRecord = $active | Sort-Object createdAt -Descending | Select-Object -First 1
+        $activeRecord = $active | Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending | Select-Object -First 1
     }
 
-    $attentionKind = if ($corruptPaths.Count -gt 0) {
-        'corrupt-transaction-record'
-    } elseif ($multipleActive) {
-        'multiple-active-transactions'
-    } else {
-        $null
-    }
     if ($null -ne $attentionKind) {
         $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
                 phase        = 'ATTENTION'
@@ -428,6 +424,15 @@ try {
             -Evidence ('- 报告：$DSH_HOME/auto-upgrade/reports/' + $stamp + '-scan.md' + "`n" + '- 快照：$DSH_HOME/auto-upgrade/snapshots/' + "`n" + '- 事务日志：$DSH_HOME/auto-upgrade/journal.jsonl') `
             -Now $now
     }
+
+    # The first report is a crash-safe snapshot. Now that retention, state and the entry have
+    # settled, publish one final duration that covers all of that work and reuse it in the
+    # journal and CLI summary. The final report write itself is the only residual cost.
+    $durationMs = [int]((Get-Date) - $started).TotalMilliseconds
+    $result['durationMs'] = $durationMs
+    $safeResult = ConvertTo-AutoUpgradeSafeValue -Value $result -DshHome $resolvedHome
+    Write-TextAtomic -Path $reportJson -Text ((ConvertTo-CanonicalJson -Value $safeResult) + "`n")
+    Write-ScanReport -Result ([pscustomobject]$safeResult) -Path $reportMd -DshHome $resolvedHome
 
     Add-JournalEntry -Path $journalPath -Phase 'SCANNED' -Target ($profileList -join ',') -Op 'scan.end' -Ok ([bool]$result.ok) -Detail ([ordered]@{ profiles = $scanned; pending = @($pending).Count; gatesOk = $gatesOk; durationMs = $durationMs; activeTransaction = if ($null -eq $attentionKind -and $activeRecord) { $activeRecord.txnId } else { $null }; corruptRecords = $corruptPaths.Count; multipleActiveRecords = $multipleActive; retentionDeleted = $retention.deleted })
 

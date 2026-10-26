@@ -4,6 +4,101 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.3] - 2026-10-26
+
+Quality-only R9 release: recovery cannot close an unproven site as a successful abort or
+rollback, postcheck evidence is fully bound to its probe plan and live path, redaction covers
+scalar JSON credentials and runs a conservative no-op fast path, identity serialization is
+deterministic across cultures, and capture/CLI boundaries are explicit. No A/B matrix, body
+upgrade, dual-end orchestration or new product surface is added.
+
+### Added
+
+- **Recovery decision matrix.** New `RecoveryMatrix.Tests.ps1` covers contradictory
+  live/candidate/quarantine/discarded shapes, partial/legacy fingerprints, transaction-id
+  path escapes and terminal-save failure retries.
+- **Explicit candidate-content v2.** Candidate content identity uses one global ordinal path
+  sort and reports `candidate-content-v2`; transaction records name
+  `manifest-v1+ownership-v1+candidate-content-v2`.
+- **Postcheck plan binding.** Gate authorization fields are validated as real JSON booleans
+  before any evidence file is written. Validation now checks suite version, recomputes the
+  canonical plan hash, and binds `artifactIdentity.livePath` to the transaction.
+- **Scan collection duration.** `collectionDurationMs` records collection work separately;
+  the final `durationMs` is refreshed after retention/state/entry settlement.
+- **UTC snapshot identity.** Snapshot IDs use UTC milliseconds and allocate a deterministic
+  collision suffix instead of overwriting an existing evidence directory.
+
+### Changed
+
+- A `promoted` transaction without quarantine stays `manual` even if a candidate-shaped
+  directory reappears. A discarded rollback closes as `rolled-back` only with complete proof
+  that live is the verified base.
+- `restore-original` writes a durable `rolling-back` intent before moving quarantine back;
+  a failed terminal save retries to `rolled-back` instead of later aborting the restored path.
+- Legacy `candidate-content-v1` transactions cannot be finalized or promoted. They fail closed
+  with a re-run-Verify instruction instead of a false content-tamper diagnosis.
+- Credential redaction now covers numeric, boolean and null JSON scalar values in raw text and
+  fully removes Unix spaced user paths with a suffix. A conservative fast path returns text
+  unchanged only when no redaction rule could possibly match.
+- Canonical JSON covers all integer widths, preserves decimal precision without a double
+  round-trip, and rejects NaN/Infinity instead of emitting illegal JSON.
+- Snapshot owner/retention/Scan/restore ordering compares UTC instants, not timestamp strings.
+- Gate capture checks every complete logical line and the final carry in characters; a newline
+  in the next chunk can no longer hide an over-limit line. Managed Process objects are disposed.
+- Recovery commands quote the script path and every argument as PowerShell literals.
+- Scan derives attention once, removes the dead `actualPhase`, and classifies any valid bare
+  npm dist-tag (for example `stable`, `dev`, `team-lts.2026`), not only five built-ins.
+- A duplicate candidate package existence check was removed; `Assert-CandidateShape` remains
+  the single target-shape entry point.
+
+### Fixed
+
+- False `aborted` / `rolled-back` terminal states in contradictory or legacy recovery shapes.
+- Postcheck evidence accepting a changed host executable plan, unknown suite version, or
+  same-content live path from another directory after coherent outer re-hashing.
+- Structured writer coercion of string/numeric authorization values into `true`.
+- Text JSON credentials with non-string scalar values bypassing redaction.
+- Culture-dependent candidate content hashes and DST/same-second snapshot collisions.
+- Over-limit capture lines passing when their terminating newline arrived in the same chunk.
+- Recovery command failure or variable expansion for arguments containing spaces, `$`, `;`
+  or single quotes.
+
+### Tests
+
+- **1,003 PowerShell assertions across 14 files + 15 Node tests.**
+- New recovery matrix: **35 assertions**. Core gains deterministic serialization/redaction
+  coverage; Evidence gains writer, planHash, livePath, suite-version and malformed-shape cases.
+
+### Verified
+
+- `node --test "test/*.test.mjs"`: 15/15 pass.
+- `pwsh -File test/ps/Run-All.ps1`: 14/14 files, 1,003/1,003 assertions, exit 0.
+- Candidate tarball used for the following installs and Web run: 24 entries, no
+  tests/debug files; SHA-256
+  `006AFEFC1266932B098F3A7F4346E485DA8A114E8D5D050D70743A1D62AE84BB`. The final
+  documentation-bearing artifact is re-packed and its hash recorded in the delivery
+  report; a changelog cannot contain its own final hash.
+- Web profile backup `$DSH_HOME/auto-upgrade/install-backups/20261026-144404-web/`;
+  installed rc.3 with **24/24** packaged files byte-identical. RPC session
+  `session-1d96b73f-ab3c-4d06-92af-da07c07ecb30` listed `dsh-auto-upgrade`
+  (`modelInvocable=true`) and `dsh-auto-upgrade-apply` (`modelInvocable=false`).
+- Web-only read-only RPC scan: `reports/20261026-144750-263-scan.{json,md}`,
+  `ok=true`, `status=completed`, `phase=SCANNED`, `gatesOk=true`, 6 pending,
+  `durationMs=1844`, `collectionDurationMs=1288`, dump gate exit 0 / 0 warnings /
+  404 ms, snapshot `web.20261026064750263-cc8f1c42`, journal seq 214–219 all `ok=true`,
+  final state `IDLE` with no active transaction. The Web host was stopped afterwards and
+  the pre-test “no Web host” state was restored.
+- A preceding two-profile scan intentionally exposed the documented Desktop CLI limitation
+  (`profile "desktop" is managed exclusively by the Electron application`, gate exit 1);
+  that is not a plugin regression, so the acceptance scan above is Web-only.
+- Desktop profile backup `$DSH_HOME/auto-upgrade/install-backups/20261026-144749-desktop/`;
+  installed rc.3 with **24/24** files matching, deployed executor scripts **10/10**
+  matching, stamp `0.1.2-rc.3 fc7aa4f60b45c656a13866f3e99e913140a87309120e34e3e842537a56066153`,
+  and `auto-upgrade-skill` remains `disabled: true`.
+- `plugin_check` on both profiles reports only the pre-existing unrelated
+  `dsh-excel-chat` dependency-range findings; this bundle has no finding.
+- No real Verify/Switch/Commit/Revert was executed in R9. Local commit only; no push/tag.
+
 ## [0.1.2-rc.2] - 2026-10-26
 
 Quality-only release: recovery states now tell the truth, authorization evidence is bound and
@@ -92,6 +187,12 @@ bounded. No new product surface, A/B matrix, body upgrade or dual-end orchestrat
   active transaction.
 - This Web evidence is a scan, not a production switch. No real Verify/Switch/Commit/Revert
   was executed; that remains gated on item-by-item producer approval.
+- **Later update (2026-10-26):** after explicit item-by-item producer approval, real Web
+  transactions were executed with this release: T1 upgraded `clearai-dsh 0.5.6 → 0.5.7` and
+  committed; independent T2 reverted it to `0.5.6` and committed. Both Postchecks passed, T1
+  history remained unchanged, and the final state was IDLE. The full paths and hashes are in
+  [docs/WEB-REAL-TRANSACTION-20261026.md](docs/WEB-REAL-TRANSACTION-20261026.md). The earlier
+  sentence describes the artifact scan run before that approval.
 
 ## [0.1.2-rc.1] - 2026-10-26
 

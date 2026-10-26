@@ -61,9 +61,42 @@ function Update-ScenarioAttestationDocument {
     return $Record
 }
 
+function Update-ScenarioRawAndAttestation {
+    param($Record, $Reference, $Document, $RawDocument)
+    Write-TextAtomic -Path $Document.rawEvidencePath -Text ((ConvertTo-CanonicalJson -Value $RawDocument) + "`n")
+    $Document['rawEvidenceHash'] = Get-FileHashHex -Path $Document.rawEvidencePath
+    return (Update-ScenarioAttestationDocument -Record $Record -Reference $Reference -Document $Document)
+}
+
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-evidence-' + [guid]::NewGuid().ToString('n'))
 $savedNoMarker = $env:FAKE_BOOT_NO_MARKER
 try {
+    # ------------------------------------------------------------ writer rejects non-boolean gate results before writing
+    $writerBase = Join-Path $tmp 'writer-contract'
+    $writerHome = Join-Path $writerBase 'home'
+    $writerLive = Join-Path $writerHome 'profiles\demo'
+    $writerCandidate = Join-Path $writerHome 'auto-upgrade\shadow\writer\home\profiles\demo'
+    New-Item -ItemType Directory -Force -Path $writerLive, $writerCandidate | Out-Null
+    Set-Content -LiteralPath (Join-Path $writerLive 'package.json') -Value '{"name":"demo"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $writerCandidate 'package.json') -Value '{"name":"demo","v":2}' -Encoding utf8
+    $writerRecord = New-AutoUpgradeTransaction -DataDir (Join-Path $writerHome 'auto-upgrade') -Profile demo `
+        -LivePath $writerLive -CandidatePath $writerCandidate -Now '2026-10-26T12:00:00+08:00' -TxnId 'writer'
+    foreach ($badValue in @('false', '0', 0, 1)) {
+        $badGate = [pscustomobject]@{
+            gate = 'start'; ok = $badValue; exitCode = 0; timedOut = $false; warnings = 0
+            note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $false
+            durationMs = 1; error = $null; hostExecutable = 'C:\fixture\dsh.cmd'
+        }
+        $errorText = $null
+        try {
+            $null = Write-AutoUpgradePostcheckAttestation -Record $writerRecord -DshHome $writerHome `
+                -Gate $badGate -HostVersion '0.2.1-rc.2' -HostSource 'test'
+        } catch { $errorText = $_.Exception.Message }
+        Assert-True ($null -ne $errorText) "attestation-writer: non-boolean ok '$badValue' is rejected"
+    }
+    $writerAttestations = Join-Path $writerHome 'auto-upgrade\attestations'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $writerAttestations -Recurse -File -ErrorAction SilentlyContinue).Count 'attestation-writer: rejected results leave no evidence files'
+
     # ------------------------------------------------------------ missing health evidence blocks Commit
     $missing = New-Scenario -Name 'missing' -CandidateVersion '1.1.0'
     $mj = Invoke-VerifyScenario -Scenario $missing
@@ -209,6 +242,62 @@ try {
     $rawParseHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
     Assert-True (-not $rawParseHealth.ok) 'evidence-contract: unparsable raw evidence is refused'
     Assert-Match ($rawParseHealth.problems -join ';') 'raw|unreadable' 'evidence-contract: unreadable raw evidence is named'
+
+    # ------------------------------------------------------------ coherent re-hash cannot rewrite the probe plan
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-plan: fresh Postcheck before plan tamper succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $rawDoc = Get-JsonFile -Path $contractDoc.rawEvidencePath
+    $rawDoc['hostDescriptor']['executable'] = 'C:\tampered\dsh.cmd'
+    $contractDoc['hostDescriptor']['executable'] = 'C:\tampered\dsh.cmd'
+    $contractRecord = Update-ScenarioRawAndAttestation -Record $contractRecord -Reference $contractRef -Document $contractDoc -RawDocument $rawDoc
+    $planHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $planHealth.ok) 'evidence-plan: changed host executable invalidates the plan hash'
+    Assert-Match ($planHealth.problems -join ';') 'planHash|plan' 'evidence-plan: plan mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-suite: fresh Postcheck before suite tamper succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $contractDoc['probeSuite']['version'] = 2
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $suiteHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $suiteHealth.ok) 'evidence-suite: an unknown suite version is refused'
+    Assert-Match ($suiteHealth.problems -join ';') 'suite.*version|version' 'evidence-suite: version mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-livepath: fresh Postcheck before path tamper succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $rawDoc = Get-JsonFile -Path $contractDoc.rawEvidencePath
+    $copiedLive = Join-Path $contractScenario.base 'same-content-live'
+    Copy-Item -LiteralPath $contractScenario.live -Destination $copiedLive -Recurse
+    $rawDoc['artifactIdentity']['livePath'] = $copiedLive
+    $contractDoc['artifactIdentity']['livePath'] = $copiedLive
+    $contractRecord = Update-ScenarioRawAndAttestation -Record $contractRecord -Reference $contractRef -Document $contractDoc -RawDocument $rawDoc
+    $livePathHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $livePathHealth.ok) 'evidence-livepath: same-content evidence from another directory is refused'
+    Assert-Match ($livePathHealth.problems -join ';') 'livePath|live path' 'evidence-livepath: path mismatch is named'
+
+    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    Assert-Equal 0 $freshContract.code 'evidence-shape: fresh Postcheck before shape tamper succeeds'
+    $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
+    $contractRef = @($contractRecord.attestations)[-1]
+    $contractDoc = Get-JsonFile -Path $contractRef.path
+    $null = $contractDoc.Remove('result')
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $shapeHealth = $null
+    $shapeError = $null
+    try { $shapeHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord } catch { $shapeError = $_.Exception.Message }
+    Assert-Equal $null $shapeError 'evidence-shape: a missing result section returns problems instead of throwing'
+    if ($null -ne $shapeHealth) {
+        Assert-True (-not $shapeHealth.ok) 'evidence-shape: a missing result section is not passed'
+        Assert-Match ($shapeHealth.problems -join ';') 'result' 'evidence-shape: the missing section is named'
+    }
 
     # ------------------------------------------------------------ failed Postcheck persists failure and rolls back
     $failed = New-Scenario -Name 'failed' -CandidateVersion '1.1.0'

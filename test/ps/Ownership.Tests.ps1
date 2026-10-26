@@ -101,6 +101,16 @@ try {
         -ProductionState 'new' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-10-25T03:03:00+08:00'
     Assert-True $newTerminalWrite.written 'entry: the latest terminal transaction can still repair its entry'
 
+    $dstFallbackHome = Join-Path $tmp 'dst-fallback-home'
+    $dstFallbackTx = Join-Path $dstFallbackHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $dstFallbackTx | Out-Null
+    Set-Content -LiteralPath (Join-Path $dstFallbackTx 'T-OLDER.json') -Value '{"txnId":"T-OLDER","phase":"committed","createdAt":"2026-11-01T01:30:00-07:00"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $dstFallbackTx 'T-NEWER.json') -Value '{"txnId":"T-NEWER","phase":"committed","createdAt":"2026-11-01T01:15:00-08:00"}' -Encoding utf8
+    $dstFallbackWrite = Set-AutoUpgradeEntryFile -DshHome $dstFallbackHome -TxnId 'T-REQUEST' -Phase 'OLD' -Summary 'old' `
+        -ProductionState 'old' -RecoveryCommand 'restore' -Evidence 'evidence' -Now '2026-11-01T02:00:00-08:00'
+    Assert-True (-not $dstFallbackWrite.written) 'entry-dst: a non-owner cannot rewrite the entry'
+    Assert-Equal 'T-NEWER' $dstFallbackWrite.skippedFor 'entry-dst: ownership fallback uses the later UTC instant'
+
     $corruptHome = Join-Path $tmp 'corrupt-home'
     $corruptTx = Join-Path $corruptHome 'auto-upgrade\tx'
     New-Item -ItemType Directory -Force -Path $corruptTx | Out-Null
@@ -122,6 +132,7 @@ try {
     Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\index.js') -Value 'module.exports = 1' -Encoding utf8
     $txn = New-AutoUpgradeTransaction -DataDir $data -Profile 'demo' -LivePath $live -CandidatePath $candidate -Now '2026-10-25T01:00:00+08:00' -TxnId 'T1'
     Assert-Equal 5 $txn.schemaVersion 'txn: schema v5'
+    Assert-Equal 'manifest-v1+ownership-v1+candidate-content-v2' $txn.fingerprintVersion 'txn: candidate content algorithm is v2'
     $contextHome = Join-Path $tmp 'home'
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $txn -DshHome $contextHome -DataDir $data)
     Assert-Equal 0 $contextProblems.Count 'context: paths belong to the current home'

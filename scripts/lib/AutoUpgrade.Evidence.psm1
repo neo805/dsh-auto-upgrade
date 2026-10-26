@@ -15,6 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
+$script:PostcheckSuiteVersion = 1
 $script:PostcheckScene = 'live-candidate'
 
 function Get-EvidenceField {
@@ -57,6 +58,26 @@ function ConvertTo-PostcheckGateEvidence {
     }
 }
 
+function New-AutoUpgradePostcheckPlanSeed {
+    <# .SYNOPSIS  Canonical fields bound by a postcheck plan hash. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$Scene,
+        [Parameter(Mandatory = $true)][string]$Suite,
+        [AllowNull()][string]$HostExecutable,
+        [AllowNull()][string]$LiveOwnership
+    )
+    return [ordered]@{
+        txnId = $TxnId
+        profile = $Profile
+        scene = $Scene
+        suite = $Suite
+        hostExecutable = $HostExecutable
+        liveOwnership = $LiveOwnership
+    }
+}
+
 function Write-AutoUpgradePostcheckAttestation {
     <#
     .SYNOPSIS  Persist raw evidence plus one immutable postcheck attestation.
@@ -70,7 +91,18 @@ function Write-AutoUpgradePostcheckAttestation {
         [string]$Now
     )
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
-    $dataDir = Split-Path -Parent (Split-Path -Parent ([string]$Record.recordPath))
+    $gateOk = Get-EvidenceField -Value $Gate -Name 'ok'
+    $gateTimedOut = Get-EvidenceField -Value $Gate -Name 'timedOut'
+    $gateMarker = Get-EvidenceField -Value $Gate -Name 'marker'
+    foreach ($field in @(
+            @{ Name = 'ok'; Value = $gateOk }
+            @{ Name = 'timedOut'; Value = $gateTimedOut }
+            @{ Name = 'marker'; Value = $gateMarker }
+        )) {
+        if (-not (Test-AutoUpgradeJsonBoolean -Value $field.Value)) {
+            throw "postcheck gate $($field.Name) must be a JSON boolean before evidence is written"
+        }
+    }
     $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
     $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
@@ -106,12 +138,10 @@ function Write-AutoUpgradePostcheckAttestation {
     Write-TextAtomic -Path $rawPath -Text ((ConvertTo-CanonicalJson -Value $rawDocument) + "`n")
     $rawHash = Get-FileHashHex -Path $rawPath
 
-    $status = if ([bool]$Gate.ok) { 'passed' } else { 'failed' }
-    $planSeed = [ordered]@{
-        txnId = [string]$Record.txnId; profile = [string]$Record.profile
-        scene = $script:PostcheckScene; suite = $script:PostcheckSuiteId
-        hostExecutable = $hostExecutable; liveOwnership = $liveOwnership
-    }
+    $status = if ([bool]$gateOk) { 'passed' } else { 'failed' }
+    $planSeed = New-AutoUpgradePostcheckPlanSeed -TxnId ([string]$Record.txnId) -Profile ([string]$Record.profile) `
+        -Scene $script:PostcheckScene -Suite $script:PostcheckSuiteId -HostExecutable $hostExecutable `
+        -LiveOwnership $liveOwnership
     $planHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $planSeed) -Length 64
     $document = [ordered]@{
         schemaVersion    = $script:AttestationSchemaVersion
@@ -125,14 +155,14 @@ function Write-AutoUpgradePostcheckAttestation {
         artifactIdentity = $artifactIdentity
         probeSuite       = [ordered]@{
             id      = $script:PostcheckSuiteId
-            version = 1
+            version = $script:PostcheckSuiteVersion
             planHash = $planHash
         }
         result           = [ordered]@{
             status     = $status
-            gateOk     = [bool]$Gate.ok
+            gateOk     = $gateOk
             httpStatus = $Gate.status
-            marker     = [bool]$Gate.marker
+            marker     = $gateMarker
             durationMs = [int]$Gate.durationMs
             error      = $Gate.error
         }
@@ -191,22 +221,41 @@ function Test-AutoUpgradePostcheckEvidence {
         $problems.Add("postcheck attestation is unreadable: $($_.Exception.Message)")
         return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
     }
-    if ([int]$document.schemaVersion -ne $script:AttestationSchemaVersion) {
-        $problems.Add("postcheck attestation schema '$($document.schemaVersion)' is not current")
+    $schemaValue = Get-EvidenceField -Value $document -Name 'schemaVersion'
+    $schemaVersion = 0
+    if (-not [int]::TryParse([string]$schemaValue, [ref]$schemaVersion) -or $schemaVersion -ne $script:AttestationSchemaVersion) {
+        $problems.Add("postcheck attestation schema '$schemaValue' is not current")
     }
-    foreach ($field in @('txnId', 'profile')) {
-        if ([string]$document[$field] -cne [string]$Record[$field]) {
-            $problems.Add("postcheck attestation $field '$($document[$field])' does not match transaction '$($Record[$field])'")
+    $documentTxnId = [string](Get-EvidenceField -Value $document -Name 'txnId')
+    $documentProfile = [string](Get-EvidenceField -Value $document -Name 'profile')
+    $recordTxnId = [string](Get-EvidenceField -Value $Record -Name 'txnId')
+    $recordProfile = [string](Get-EvidenceField -Value $Record -Name 'profile')
+    foreach ($field in @(
+            @{ Name = 'txnId'; Document = $documentTxnId; Record = $recordTxnId }
+            @{ Name = 'profile'; Document = $documentProfile; Record = $recordProfile }
+        )) {
+        if ($field.Document -cne $field.Record) {
+            $problems.Add("postcheck attestation $($field.Name) '$($field.Document)' does not match transaction '$($field.Record)'")
         }
     }
-    if ([string]$document.scene -cne $script:PostcheckScene) {
-        $problems.Add("postcheck attestation scene '$($document.scene)' is not $($script:PostcheckScene)")
+    $documentScene = [string](Get-EvidenceField -Value $document -Name 'scene')
+    if ($documentScene -cne $script:PostcheckScene) {
+        $problems.Add("postcheck attestation scene '$documentScene' is not $($script:PostcheckScene)")
     }
-    if ([string]$document.type -cne 'postcheck') {
-        $problems.Add("postcheck attestation type '$($document.type)' is not postcheck")
+    $documentType = [string](Get-EvidenceField -Value $document -Name 'type')
+    if ($documentType -cne 'postcheck') {
+        $problems.Add("postcheck attestation type '$documentType' is not postcheck")
     }
-    $gateOkValue = $document.result.gateOk
-    if ([string]$document.result.status -cne 'passed') {
+
+    $result = Get-EvidenceField -Value $document -Name 'result'
+    if ($null -eq $result) {
+        $problems.Add('postcheck attestation result section is missing')
+    }
+    $gateOkValue = Get-EvidenceField -Value $result -Name 'gateOk'
+    $resultStatus = [string](Get-EvidenceField -Value $result -Name 'status')
+    $resultHttpStatus = Get-EvidenceField -Value $result -Name 'httpStatus'
+    $resultMarker = Get-EvidenceField -Value $result -Name 'marker'
+    if ($resultStatus -cne 'passed') {
         $problems.Add('postcheck attestation result status is not passed')
     }
     if (-not (Test-AutoUpgradeJsonBoolean -Value $gateOkValue)) {
@@ -214,19 +263,53 @@ function Test-AutoUpgradePostcheckEvidence {
     } elseif (-not [bool]$gateOkValue) {
         $problems.Add('postcheck attestation result.gateOk is not true')
     }
-    if ([string]$document.probeSuite.id -cne $script:PostcheckSuiteId) {
-        $problems.Add("postcheck suite '$($document.probeSuite.id)' is not $($script:PostcheckSuiteId)")
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $resultMarker)) {
+        $problems.Add('postcheck attestation result.marker is not a JSON boolean')
     }
+
+    $artifactIdentity = Get-EvidenceField -Value $document -Name 'artifactIdentity'
+    $attestedOwnership = [string](Get-EvidenceField -Value $artifactIdentity -Name 'liveOwnership')
+    $attestedLivePath = [string](Get-EvidenceField -Value $artifactIdentity -Name 'livePath')
+    $hostDescriptor = Get-EvidenceField -Value $document -Name 'hostDescriptor'
+    $hostExecutable = [string](Get-EvidenceField -Value $hostDescriptor -Name 'executable')
+    $hostVersion = [string](Get-EvidenceField -Value $hostDescriptor -Name 'version')
+
+    $probeSuite = Get-EvidenceField -Value $document -Name 'probeSuite'
+    $suiteId = [string](Get-EvidenceField -Value $probeSuite -Name 'id')
+    if ($suiteId -cne $script:PostcheckSuiteId) {
+        $problems.Add("postcheck suite '$suiteId' is not $($script:PostcheckSuiteId)")
+    }
+    $suiteVersionValue = Get-EvidenceField -Value $probeSuite -Name 'version'
+    $suiteVersion = 0
+    $suiteVersionNumeric = $suiteVersionValue -is [int] -or $suiteVersionValue -is [long]
+    if (-not $suiteVersionNumeric -or -not [int]::TryParse([string]$suiteVersionValue, [ref]$suiteVersion) -or
+        $suiteVersion -ne $script:PostcheckSuiteVersion) {
+        $problems.Add("postcheck suite version '$suiteVersionValue' is not $($script:PostcheckSuiteVersion)")
+    }
+    $planHash = [string](Get-EvidenceField -Value $probeSuite -Name 'planHash')
+    if ($planHash -notmatch '^[0-9a-f]{64}$') {
+        $problems.Add('postcheck probe planHash is missing or malformed')
+    } else {
+        $expectedPlan = New-AutoUpgradePostcheckPlanSeed -TxnId $recordTxnId -Profile $recordProfile `
+            -Scene $documentScene -Suite $suiteId -HostExecutable $hostExecutable -LiveOwnership $attestedOwnership
+        $expectedPlanHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $expectedPlan) -Length 64
+        if ($planHash -cne $expectedPlanHash) {
+            $problems.Add('postcheck probe planHash does not match the bound transaction/host/live identity')
+        }
+    }
+
+    $rawEvidencePathValue = [string](Get-EvidenceField -Value $document -Name 'rawEvidencePath')
+    $rawEvidenceHashValue = [string](Get-EvidenceField -Value $document -Name 'rawEvidenceHash')
     $rawPath = $null
     try {
-        $rawPath = Assert-AutoUpgradePathWithin -Path ([string]$document.rawEvidencePath) -Root $root
+        $rawPath = Assert-AutoUpgradePathWithin -Path $rawEvidencePathValue -Root $root
     } catch {
         $problems.Add("postcheck raw evidence path is outside this home: $($_.Exception.Message)")
     }
     if ($null -ne $rawPath) {
         if (-not (Test-Path -LiteralPath $rawPath -PathType Leaf)) {
             $problems.Add('postcheck raw evidence is missing')
-        } elseif ((Get-FileHashHex -Path $rawPath) -cne [string]$document.rawEvidenceHash) {
+        } elseif ((Get-FileHashHex -Path $rawPath) -cne $rawEvidenceHashValue) {
             $problems.Add('postcheck raw evidence hash does not match')
         } else {
             try {
@@ -246,13 +329,13 @@ function Test-AutoUpgradePostcheckEvidence {
                     }
                 }
                 $rawScene = [string](Get-EvidenceField -Value $raw -Name 'scene')
-                if ($rawScene -cne [string]$document.scene) {
-                    $problems.Add("postcheck raw evidence scene '$rawScene' does not match '$($document.scene)'")
+                if ($rawScene -cne $documentScene) {
+                    $problems.Add("postcheck raw evidence scene '$rawScene' does not match '$documentScene'")
                 }
                 $rawIdentity = Get-EvidenceField -Value $raw -Name 'artifactIdentity'
                 foreach ($field in @('liveManifest', 'liveOwnership', 'livePath')) {
                     $rawValue = [string](Get-EvidenceField -Value $rawIdentity -Name $field)
-                    $mainValue = [string](Get-EvidenceField -Value $document.artifactIdentity -Name $field)
+                    $mainValue = [string](Get-EvidenceField -Value $artifactIdentity -Name $field)
                     if ([string]::IsNullOrWhiteSpace($rawValue) -or $rawValue -cne $mainValue) {
                         $problems.Add("postcheck raw evidence artifactIdentity.$field does not match the attestation")
                     }
@@ -264,19 +347,19 @@ function Test-AutoUpgradePostcheckEvidence {
                 } elseif (-not [bool]$rawGateOk) {
                     $problems.Add('postcheck raw evidence gate.ok is not true while the attestation passed')
                 }
-                if ([string](Get-EvidenceField -Value $rawGate -Name 'status') -cne [string]$document.result.httpStatus) {
+                if ([string](Get-EvidenceField -Value $rawGate -Name 'status') -cne [string]$resultHttpStatus) {
                     $problems.Add('postcheck raw evidence gate status does not match the attestation result')
                 }
                 $rawMarker = Get-EvidenceField -Value $rawGate -Name 'marker'
                 if (-not (Test-AutoUpgradeJsonBoolean -Value $rawMarker)) {
                     $problems.Add('postcheck raw evidence gate.marker is not a JSON boolean')
-                } elseif ([bool]$rawMarker -ne [bool]$document.result.marker) {
+                } elseif ([bool]$rawMarker -ne [bool]$resultMarker) {
                     $problems.Add('postcheck raw evidence gate marker does not match the attestation result')
                 }
                 $rawHost = Get-EvidenceField -Value $raw -Name 'hostDescriptor'
                 foreach ($field in @('executable', 'version')) {
                     $rawValue = [string](Get-EvidenceField -Value $rawHost -Name $field)
-                    $mainValue = [string](Get-EvidenceField -Value $document.hostDescriptor -Name $field)
+                    $mainValue = [string](Get-EvidenceField -Value $hostDescriptor -Name $field)
                     if ($rawValue -cne $mainValue) {
                         $problems.Add("postcheck raw evidence hostDescriptor.$field does not match the attestation")
                     }
@@ -286,17 +369,32 @@ function Test-AutoUpgradePostcheckEvidence {
             }
         }
     }
-    if (-not (Test-Path -LiteralPath ([string]$Record.livePath) -PathType Container)) {
+
+    $recordLivePath = [string](Get-EvidenceField -Value $Record -Name 'livePath')
+    if ([string]::IsNullOrWhiteSpace($attestedLivePath)) {
+        $problems.Add('postcheck attestation artifactIdentity.livePath is missing')
+    } else {
+        try {
+            $attestedFull = [System.IO.Path]::GetFullPath($attestedLivePath).TrimEnd('\', '/')
+            $recordFull = [System.IO.Path]::GetFullPath($recordLivePath).TrimEnd('\', '/')
+            $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+            if (-not [string]::Equals($attestedFull, $recordFull, $comparison)) {
+                $problems.Add("postcheck attestation livePath '$attestedFull' does not match transaction live path '$recordFull'")
+            }
+        } catch {
+            $problems.Add("postcheck attestation livePath is invalid: $($_.Exception.Message)")
+        }
+    }
+
+    if (-not (Test-Path -LiteralPath $recordLivePath -PathType Container)) {
         $problems.Add('current live profile is missing')
     } else {
-        $currentOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.livePath
-        $attestedOwnership = [string]$document.artifactIdentity.liveOwnership
+        $currentOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $recordLivePath
         if ([string]::IsNullOrWhiteSpace($attestedOwnership) -or $currentOwnership -cne $attestedOwnership) {
             $problems.Add('current live ownership no longer matches the postcheck attestation')
         }
     }
-    if ([string]::IsNullOrWhiteSpace([string]$document.hostDescriptor.executable) -or
-        [string]::IsNullOrWhiteSpace([string]$document.hostDescriptor.version)) {
+    if ([string]::IsNullOrWhiteSpace($hostExecutable) -or [string]::IsNullOrWhiteSpace($hostVersion)) {
         $problems.Add('postcheck attestation lacks the host executable/version')
     }
     return [pscustomobject]@{

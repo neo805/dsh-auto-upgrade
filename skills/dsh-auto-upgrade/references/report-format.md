@@ -63,9 +63,10 @@ JSON 侧同一份数据，字段：
 - 报告 hash 与事务记录一致，且报告自身的 `txnId`、`profile`、`schemaVersion` 与事务一致；
 - 报告自身 `gatePassed=true`、`finalized=true`、`evidenceComplete=true`、
   `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致；
-- 事务 schema v5 的 `candidate-content-v1` 在 DryRun/Confirm 时重算仍一致。报告
+- 事务 schema v5 的 `candidate-content-v2` 在 DryRun/Confirm 时重算仍一致。报告
   `candidate` 字段记录内容 hash、文件数与总字节数；它只约束提升前的候选，激活后的运行期
-  `settings.yaml` 由 ownership-v1 容纳。v4 记录仍可读取和恢复：缺省 `kind=upgrade`、
+  `settings.yaml` 由 ownership-v1 容纳。`candidate-content-v1` 的非终态记录不能 finalize
+  或提升，必须重新 Verify；这不是内容篡改。v4 记录仍可读取和恢复：缺省 `kind=upgrade`、
   `attestations=[]`；v4 promoted 可在补 passed Postcheck 后 Commit，但不能绕过健康门。
 - Revert 报告使用同一报告 schema，`mode=revert`、`sourceTxnId` 必须与事务的
   `kind=revert` / `revertOf` 一致；它证明源现场已验证，不代表已通过工具级 A/B。

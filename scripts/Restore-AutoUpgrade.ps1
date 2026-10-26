@@ -63,7 +63,7 @@ try {
         $candidate = Get-ChildItem -LiteralPath $txDir -Filter '*.json' |
             ForEach-Object { Read-TransactionRecord -Path $_.FullName } |
             Where-Object { $_.phase -in @('promoted', 'promoting', 'rolling-back', 'rehearsed', 'failed', 'verified', 'staged', 'created') } |
-            Sort-Object createdAt -Descending |
+            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending |
             Select-Object -First 1
         if ($null -eq $candidate) {
             Write-Result ([ordered]@{ ok = $true; changed = $false; phase = 'RESTORE'; message = 'nothing to roll back' }) 0

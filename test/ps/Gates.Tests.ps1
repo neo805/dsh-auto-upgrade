@@ -7,10 +7,30 @@ $ErrorActionPreference = 'Stop'
 $modulePath = Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.Gates.psm1'
 if (-not (Test-Path $modulePath)) { Write-Host "FAIL: gates module not found" -ForegroundColor Red; exit 1 }
 Import-Module $modulePath -Force
+$gatesModule = Get-Module AutoUpgrade.Gates
 
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-gate-' + [guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
+
+function New-CaptureState {
+    $yamlState = & $gatesModule { New-YamlSequenceState }
+    return [ordered]@{
+        Mode = 'dump'; YamlState = $yamlState; StdoutTail = ''; StderrTail = ''
+        StdoutLineCarry = ''; StderrLineCarry = ''
+        StdoutWarningCarry = ''; StderrWarningCarry = ''
+        Warnings = 0; CaptureError = $null
+    }
+}
+
+function Add-CaptureText {
+    param($State, [string]$Text)
+    return (& $gatesModule {
+            param($CaptureState, $Chunk)
+            Add-ManagedText -Managed ([pscustomobject]@{ State = $CaptureState }) -Name 'Stdout' -Text $Chunk
+            return $CaptureState
+        } $State $Text)
+}
 
 function With-Env {
     param([hashtable]$Set, [scriptblock]$Body)
@@ -66,6 +86,49 @@ try {
     }
     Assert-True (-not $largeInvalid.ok) 'dump-large: invalid prefix cannot hide behind a valid tail'
     Assert-Match $largeInvalid.error 'top-level YAML sequence' 'dump-large: invalid prefix is named'
+
+    # ------------------------------------------------------------ bounded line capture
+    $limit = 1048576
+    $exactState = Add-CaptureText -State (New-CaptureState) -Text (('- ' + ('x' * ($limit - 2))) + "`n")
+    Assert-Equal $null $exactState.CaptureError 'capture-limit: exactly 1,048,576 characters is accepted'
+    Assert-Equal 1 $exactState.YamlState.itemCount 'capture-limit: exact line still reaches the YAML state'
+
+    $overState = Add-CaptureText -State (New-CaptureState) -Text (('- ' + ('x' * ($limit - 1))) + "`n")
+    Assert-True ($null -ne $overState.CaptureError) 'capture-limit: one character over the limit fails'
+
+    $crossState = New-CaptureState
+    $crossState = Add-CaptureText -State $crossState -Text ('- ' + ('x' * ($limit - 7)))
+    Assert-Equal $null $crossState.CaptureError 'capture-limit: a partial line under the limit is buffered'
+    $crossState = Add-CaptureText -State $crossState -Text (('x' * 6) + "`n")
+    Assert-True ($null -ne $crossState.CaptureError) 'capture-limit: a newline in the next chunk cannot hide an overlong logical line'
+
+    $finalCarryState = Add-CaptureText -State (New-CaptureState) -Text ('- ' + ('x' * $limit))
+    Assert-True ($null -ne $finalCarryState.CaptureError) 'capture-limit: an overlong final carry fails without a newline'
+
+    $validMultiState = Add-CaptureText -State (New-CaptureState) -Text (('- ' + ('a' * 599998)) + "`n" + ('- ' + ('b' * 599998)) + "`n")
+    Assert-Equal $null $validMultiState.CaptureError 'capture-limit: multiple legal large lines remain accepted'
+    Assert-Equal 2 $validMultiState.YamlState.itemCount 'capture-limit: every legal large line is processed'
+
+    # ------------------------------------------------------------ process ownership
+    $managed = & $gatesModule {
+        Start-ManagedProcess -FilePath ([Environment]::ProcessPath) `
+            -Arguments @('-NoProfile', '-Command', 'exit 0') -CaptureMode 'dump'
+    }
+    $closed = $false
+    try {
+        $null = $managed.Process.WaitForExit(5000)
+        $closed = & $gatesModule { param($Managed) Close-ManagedProcess -Managed $Managed -CleanupBudgetMs 1000 } $managed
+        Assert-True $closed 'process-close: capture completes'
+        $closedAgain = & $gatesModule { param($Managed) Close-ManagedProcess -Managed $Managed -CleanupBudgetMs 0 } $managed
+        Assert-True $closedAgain 'process-close: repeated Close is idempotent'
+        $disposedError = $null
+        try { $managed.Process.WaitForExit() } catch { $disposedError = $_.Exception.Message }
+        Assert-True ($null -ne $disposedError) 'process-close: the Process object is disposed, not left to the finalizer'
+    } finally {
+        if (-not [bool]$managed.Closed) {
+            $null = & $gatesModule { param($Managed) Close-ManagedProcess -Managed $Managed -CleanupBudgetMs 500 } $managed
+        }
+    }
 
     # ------------------------------------------------------------ boot gate
     $boot = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0

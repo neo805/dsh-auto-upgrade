@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.2`（DSH 基线 `0.2.1-rc.2`；纯质量收束：恢复终态真实性、证据绑定、凭据脱敏、全流门禁 capture、CLI 失败契约、retention/journal 行为；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.3`（DSH 基线 `0.2.1-rc.2`；R9 纯质量收束：恢复决策矩阵 fail-closed、Postcheck 证据完整绑定、标量凭据脱敏与保守 fast path、确定性 `candidate-content-v2`、UTC 快照排序、有界 capture 与安全引用的恢复命令；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -33,12 +33,10 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.2` 由 **893 条 PowerShell 断言（13 个文件）+ 15 个 Node 测试**覆盖，包含
-单活动生命周期与旧 owner 拒绝、Postcheck attestation/哈希/身份篡改拒绝、v4 兼容、
-独立 Revert 与失败恢复、真实子进程在 promote/rollback/Postcheck 窗口被杀后的恢复、
-四条删守卫变异检查、候选内容篡改拒绝、严格 JSON 授权布尔、全流 dump capture、
-有界日志排空、复合凭据脱敏、真实恢复终态、有界保留与执行器部署；
-Desktop 尚未执行真实事务。
+`0.1.2-rc.3` 由 **1,003 条 PowerShell 断言（14 个文件）+ 15 个 Node 测试**覆盖，包含
+R9 恢复决策矩阵、planHash/livePath/suite 版本证据绑定、writer 严格布尔、跨文化稳定的
+`candidate-content-v2`、UTC 快照排序、逐逻辑行 capture 上限、安全引用的恢复命令，以及原有
+生命周期、篡改、崩溃、Revert、retention 与执行器部署套件；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -52,7 +50,7 @@ Desktop 尚未执行真实事务。
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.2.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.3.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -90,7 +88,7 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 
 | 层 | 干什么 | 为什么在这一层 |
 |---|---|---|
-| **bundle** | 一条 `insert` 行 + 约 110 行的技能注册器 | 像普通插件一样装、启、停、删干净 |
+| **bundle** | 一条 `insert` 行 + 轻量技能注册器与执行器部署 | 像普通插件一样装、启、停、删干净 |
 | **skill** | 判定：兼容、安全、重叠、本地 fork；另有一个仅人工的执行闸门 | 每版都要重写的知识 |
 | **脚本** | 扫描、快照、闸门、提升、回滚 | 确定性、离线、零 token |
 

@@ -1,9 +1,10 @@
 # dsh-auto-upgrade 开发计划
 
-> **文档版本** v0.2（事务与证据契约增补）
+> **文档版本** v0.3（R9 质量收束）
 > **对应需求** [REQUIREMENTS.html](REQUIREMENTS.html) v0.2（定稿）
 > **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
-> **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论）
+> **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论；
+> R9 审查与任务设计）· DeepSeek-V4.1-Flash-1017 · 2026-10-26（R9 施工）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -682,7 +683,7 @@ A/A₀ 保真门与 A₀/B₀ 工具级 A/B 仍属后续 M1 工作，本阶段�
 外部健康 attestation 的产品化、本体升级、双端编排和自更新。阶段出口是上述五项全部有证据；若真实 Web
 验证受阻，必须报告原始错误和未验范围，不得退回“单元测试很多所以可验收”。
 
-### 6.2 R8 质量收束（`0.1.2-rc.2`，施工中）
+### 6.2 R8 质量收束（`0.1.2-rc.2`，已完成，证据见 §9.1）
 
 R8 不新增产品面，只修复上一轮审查确认的正确性、证据与效率问题。所有缺陷先落红灯测试；
 事务 schema v5、验证报告 v3、attestation v1 的字段形状不变，但授权布尔、revert 来源和 raw
@@ -793,6 +794,60 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
   [WEB-REAL-TRANSACTION-20261026.md](WEB-REAL-TRANSACTION-20261026.md)。
 - **未执行**：Desktop 真实事务、push/tag；这些仍停在出品人逐项批准闸门前。
 - **既有噪声**：`plugin_check` 仅报告 `dsh-excel-chat` 的既有依赖范围问题；本插件无上报。
+
+---
+
+## 9.2 R9 施工与验证记录（2026-10-26）
+
+- **版本**：`0.1.2-rc.3`，纯质量收束；不重开 A/B、不扩 M2/M3/M4/M5、不做真实生产切换。
+- **范围**：只处理审查确认的高价值缺陷与可局部验证的效率问题；部署目录的固定路径
+  rename 窗口、执行器同步哈希、Switch/Restore 大合并、recovery planner 懒指纹读取进入
+  `ROADMAP.md` 的后续项，不在本轮夹带。
+- **测试先行**：每个缺陷先落红灯；新增 `RecoveryMatrix.Tests.ps1` 覆盖恢复矩阵、TxnId
+  写入边界与 legacy 指纹迁移。当前本地结果见 §9.2.1。
+
+### 9.2.1 任务与结果
+
+| # | 技术路线 | 结果 |
+|---|---|---|
+| R9.1 | planner 先处理 `promoted` 缺 quarantine 与 discarded 指纹缺失；`restore-original` 在唯一 rename 前持久化 `rolling-back` intent；TxnId/RevertOf 共用路径段校验 | 三类错误终态改 manual；Save 失败重试收敛 `rolled-back`；非法 id 零外部写入；`RecoveryMatrix` 35 断言 |
+| R9.2 | writer 拒绝非 Boolean 授权字段；writer/validator 共用 plan seed；校验 suite version、planHash 与 livePath；主文档缺 section 返回 problems | 字符串/数值布尔在落盘前拒绝；coherent re-hash 仍不能改 host plan；Evidence 73 断言 |
+| R9.3 | 扩展文本 JSON scalar（number/bool/null）脱敏；修 Unix spaced path；加入“无任何规则可能命中才跳过”的 fast path | 新增语料无原文落盘；千条普通字符串基准中位数 24 ms（基线 2533.7 ms）；Core 147 断言 |
+| R9.4 | 全局 Ordinal 路径排序、单次目录扫描；整数/decimal/non-finite canonical JSON；`candidate-content-v2` 迁移；UTC 毫秒快照 id + 冲突后缀；所有 latest 用 UTC 比较 | 跨文化 hash 一致；v1 在途记录明确 reverify/manual；decimal round-trip、DST/同秒快照有回归 |
+| R9.5 | 逐逻辑行与 final carry 检查 1,048,576 字符；Close 统一 Dispose Process；删除无调用整文本 YAML 包装 | 跨块超限/EOF 均失败；合法大行通过；重复 Close 幂等且 Process 已释放；Gates 68 断言 |
+| R9.6 | 脚本路径与参数 PowerShell 安全引用；attention 单次推导；最终 duration 在 retention/state/entry 后刷新；合法裸 dist-tag 识别；删重复 target 检查与死变量 | 特殊字符参数原样绑定；report/summary/journal 同终值；stable/custom tag 归 npm；Scan 70、Workflow 190 断言 |
+| R9.7 | 版本、双语 README、CHANGELOG、ROADMAP、report-format 与本计划同步；全量测试、打包、Web/Desktop 安装与 RPC 验证 | 完成；Node 15/15、PowerShell 1,003/1,003（14 文件）；包 24 文件、SHA-256 `006AFEFC…84BB`；Web/Desktop 均 24/24，Web RPC 只读扫描 `gatesOk=true`，Desktop disabled |
+
+### 9.2.2 兼容与迁移
+
+- 事务 schema 仍为 v5；`fingerprintVersion` 新增候选内容 v2。非终态 v1 记录不能
+  finalize/promote，错误必须指向“重新 Verify”，不得被展示成候选篡改。
+- 快照 id 改为 UTC 毫秒并允许 `-NN` 冲突后缀；读取仍以 `manifest.json` 内的
+  `profile/createdAt` 为准，删除范围不变。
+- capture 的 1 MiB 是 **1,048,576 个 UTF-16 字符/逻辑行** 的实现契约，不是 UTF-8
+  字节上限；文档与兼容说明统一用这个口径。
+- attestation schema 仍为 v1、suite `boot-web-v1` version 1；新增的 planHash/livePath
+  校验只让旧证据 fail closed，不改变合法证据的 schema。
+
+### 9.2.3 R9 发布与实机证据
+
+- **包**：用于 Web 实机的候选包 24 个文件，SHA-256
+  `006AFEFC1266932B098F3A7F4346E485DA8A114E8D5D050D70743A1D62AE84BB`；最终
+  文档包 24 个文件，SHA-256
+  `8DCF9E8D044DF0C0987F64A505D19B9FF87CD93C849842829EC415E3BD528C4A`。两者仅
+  CHANGELOG 文本不同，代码树相同；最终包已重新安装到 Web/Desktop 并重新做 24/24 比对。
+- **Web**：备份 `$DSH_HOME/auto-upgrade/install-backups/20261026-144404-web/`；24/24
+  文件一致。RPC 会话 `session-1d96b73f-ab3c-4d06-92af-da07c07ecb30` 中
+  `dsh-auto-upgrade` modelInvocable=true、apply=false。仅 web profile 的只读扫描报告
+  `20261026-144750-263-scan.{json,md}`：`ok=true`、`phase=SCANNED`、`gatesOk=true`、
+  6 pending、1,844 ms、collection 1,288 ms、dump 404 ms、snapshot
+  `web.20261026064750263-cc8f1c42`，journal seq 214–219 全 ok，state IDLE。
+- **Desktop**：备份 `$DSH_HOME/auto-upgrade/install-backups/20261026-144749-desktop/`；
+  24/24 文件一致；部署脚本 10/10 一致，stamp
+  `0.1.2-rc.3 fc7aa4f6…6153`；`auto-upgrade-skill` 仍 disabled。
+- **plugin_check**：Web/Desktop 均只报告既有的无关 `dsh-excel-chat` 依赖范围问题。
+- Web 宿主在验证后按完整命令行确认并停止，恢复“测试前无 Web 宿主”的现场；未执行真实
+  Verify/Switch/Commit/Revert，未 push/tag。
 
 ---
 

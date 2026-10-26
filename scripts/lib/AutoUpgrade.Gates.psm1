@@ -21,6 +21,7 @@ Set-StrictMode -Version Latest
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:DefaultTimeoutMs = 30000
+$script:MaxCaptureLineChars = 1048576
 
 function New-GateReport {
     param([string]$Gate)
@@ -100,17 +101,6 @@ function Complete-YamlSequenceState {
         $State.reason = 'dump output contains no YAML sequence items'
     }
     return [pscustomobject]@{ ok = [bool]$State.ok; reason = $State.reason; itemCount = [int]$State.itemCount }
-}
-
-function Test-YamlTopLevelSequence {
-    <# .SYNOPSIS Whole-text wrapper around the incremental YAML shape state. #>
-    param([AllowNull()][string]$Text)
-    if ([string]::IsNullOrWhiteSpace($Text)) {
-        return [pscustomobject]@{ ok = $false; reason = 'dump gate produced no YAML'; itemCount = 0 }
-    }
-    $state = New-YamlSequenceState
-    foreach ($line in @($Text -split "`n")) { Add-YamlSequenceLine -State $state -Line $line }
-    return (Complete-YamlSequenceState -State $state)
 }
 
 function ConvertTo-GateEvidence {
@@ -353,6 +343,7 @@ function Start-ManagedProcess {
         if ($startedProcess -and $null -ne $proc) {
             try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { }
         }
+        if ($null -ne $proc) { try { $proc.Dispose() } catch { } }
         if ($null -ne $job) { $job.Dispose() }
         throw
     }
@@ -389,6 +380,7 @@ function Add-ManagedText {
     param($Managed, [string]$Name, [string]$Text)
     if ([string]::IsNullOrEmpty($Text)) { return }
     $state = $Managed.State
+    if ($null -ne $state.CaptureError) { return }
     $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars 8192
 
     if ($state.Mode -eq 'dump') {
@@ -403,16 +395,27 @@ function Add-ManagedText {
 
     $lineKey = "${Name}LineCarry"
     $combined = [string]$state[$lineKey] + $Text
-    if ($combined.Length -gt 1048576 -and -not $combined.Contains("`n")) {
-        $state.CaptureError = "${Name} output line exceeded the 1 MiB capture limit"
+    $parts = $combined -split "`n"
+    $lastIndex = $parts.Count - 1
+    # Check every complete logical line and the trailing carry in characters. Testing the
+    # combined buffer for "contains any newline" let an over-limit line pass whenever the
+    # chunk that crossed the threshold also contained its terminator.
+    for ($i = 0; $i -lt $lastIndex; $i++) {
+        if ($parts[$i].Length -gt $script:MaxCaptureLineChars) {
+            $state.CaptureError = "${Name} output line exceeded the $($script:MaxCaptureLineChars)-character capture limit"
+            $state[$lineKey] = ''
+            return
+        }
+    }
+    if ($parts[$lastIndex].Length -gt $script:MaxCaptureLineChars) {
+        $state.CaptureError = "${Name} output line exceeded the $($script:MaxCaptureLineChars)-character capture limit"
         $state[$lineKey] = ''
         return
     }
-    $parts = $combined -split "`n"
-    $state[$lineKey] = [string]$parts[-1]
-    for ($i = 0; $i -lt ($parts.Count - 1); $i++) {
+    for ($i = 0; $i -lt $lastIndex; $i++) {
         Add-ManagedLine -Managed $Managed -Name $Name -Line $parts[$i]
     }
+    $state[$lineKey] = [string]$parts[$lastIndex]
 }
 
 function Complete-ManagedTextStream {
@@ -508,6 +511,9 @@ function Close-ManagedProcess {
     foreach ($stream in @($Managed.Process.StandardOutput.BaseStream, $Managed.Process.StandardError.BaseStream)) {
         if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
     }
+    # ExitCode and all captured state are already materialized by the callers. Releasing the
+    # Process here prevents repeated in-process gate calls from waiting for finalizers.
+    if ($null -ne $Managed.Process) { try { $Managed.Process.Dispose() } catch { } }
     $Managed.Closed = $true
     return $complete
 }
