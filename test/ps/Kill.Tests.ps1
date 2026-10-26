@@ -65,6 +65,36 @@ try {
         Assert-True (Test-Path -LiteralPath (Join-Path $s.home 'AUTO-UPGRADE-START-HERE.md')) "kill/${mode}: recovery entry exists"
     }
 
+    # ------------------------------------------------------------ T2 revert kill windows preserve T1 history
+    foreach ($mode in @('revert-promote-after-intent', 'revert-promote-after-first', 'revert-rollback-after-first', 'revert-rollback-after-second')) {
+        $s = New-KillScenario -Name $mode
+        $stdout = Join-Path $s.base 'child.stdout.log'
+        $stderr = Join-Path $s.base 'child.stderr.log'
+        $proc = Start-Process -FilePath 'pwsh' -ArgumentList @('-NoProfile', '-File', $killChild, '-DshHome', $s.home, '-Mode', $mode) `
+            -PassThru -WindowStyle Hidden -RedirectStandardOutput $stdout -RedirectStandardError $stderr
+        $exited = $proc.WaitForExit(30000)
+        if (-not $exited) {
+            & taskkill /PID $proc.Id /T /F 2>$null | Out-Null
+            throw "revert kill child '$mode' did not terminate"
+        }
+        Assert-True ($proc.ExitCode -ne 0) "revert-kill/${mode}: child was terminated abnormally"
+        $t1Path = Join-Path $s.home 'auto-upgrade\tx\KILL.json'
+        $t1Bytes = Get-Content -LiteralPath $t1Path -Raw
+        $t2File = @(Get-ChildItem -LiteralPath (Join-Path $s.home 'auto-upgrade\tx') -File -Filter '*.json' |
+                Where-Object { $_.BaseName -ne 'KILL' }) | Select-Object -First 1
+        Assert-True ($null -ne $t2File) "revert-kill/${mode}: T2 record was persisted"
+        $t2Id = if ($null -ne $t2File) { $t2File.BaseName } else { '' }
+        $t2 = if ($t2Id) { Read-TransactionRecord -Path $t2File.FullName } else { $null }
+        $expectedPhase = if ($mode -like '*rollback*') { 'rolling-back' } else { 'promoting' }
+        Assert-Equal $expectedPhase ([string]$t2.phase) "revert-kill/${mode}: durable T2 phase survived"
+        $recovery = Invoke-Script @($restoreScript, '-DshHome', $s.home, '-TxnId', $t2Id)
+        Assert-Equal 0 $recovery.code "revert-kill/${mode}: a second process converges T2"
+        $after = Read-TransactionRecord -Path $t2File.FullName
+        Assert-True ([string]$after.phase -in @('rolled-back', 'aborted')) "revert-kill/${mode}: T2 reaches a terminal phase"
+        Assert-Match (Get-Content -LiteralPath (Join-Path $s.live 'package.json') -Raw) '1\.1\.0' "revert-kill/${mode}: current version is live again"
+        Assert-Equal $t1Bytes (Get-Content -LiteralPath $t1Path -Raw) "revert-kill/${mode}: T1 record bytes are unchanged"
+    }
+
     # ------------------------------------------------------------ Postcheck interruption leaves no valid health evidence
     $post = New-KillScenario -Name 'postcheck'
     $v = Invoke-Script @($verifyScript, '-DshHome', $post.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $post.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')

@@ -375,6 +375,27 @@ try {
     $v7Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj7.txnId)
     Assert-Equal 0 $v7Cleanup.code 'boot-write: candidate can be aborted'
 
+    # ------------------------------------------------------------ a gate rewrite of the exact target is refused after boot
+    $candidate13 = Join-Path $tmp 'candidate13'
+    New-Item -ItemType Directory -Force -Path (Join-Path $candidate13 'node_modules\demo-plugin') | Out-Null
+    Set-Content -Path (Join-Path $candidate13 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.13.0"}}' -Encoding utf8
+    Set-Content -Path (Join-Path $candidate13 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.13.0"}' -Encoding utf8
+    $savedRewriteTarget = $env:FAKE_BOOT_REWRITE_TARGET
+    try {
+        $env:FAKE_BOOT_REWRITE_TARGET = '9.9.9'
+        $v13 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.13.0', '-SkipInstall', '-CandidatePath', $candidate13, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    } finally {
+        $env:FAKE_BOOT_REWRITE_TARGET = $savedRewriteTarget
+    }
+    $vj13 = $v13.json | ConvertFrom-Json
+    Assert-Equal 2 $v13.code 'boot-target-drift: post-gate shape mismatch fails verification'
+    Assert-Equal 'failed' $vj13.phase 'boot-target-drift: transaction converges to failed'
+    Assert-Match $vj13.error 'does not satisfy requested' 'boot-target-drift: changed exact target is named'
+    $dry13 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj13.txnId, '-DryRun')
+    Assert-Equal 2 $dry13.code 'boot-target-drift: failed transaction cannot be promoted'
+    $v13Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj13.txnId)
+    Assert-Equal 0 $v13Cleanup.code 'boot-target-drift: failed candidate can be aborted'
+
     # ------------------------------------------------------------ postcheck really runs and survives runtime writes
     $savedPostcheckSettings = $env:FAKE_BOOT_WRITE_SETTINGS
     $savedPostcheckMarker = $env:FAKE_BOOT_NO_MARKER

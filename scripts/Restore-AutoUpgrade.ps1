@@ -36,6 +36,7 @@ $record = $null
 $lock = $null
 $stateChanged = $false
 $actionStartPhase = $null
+$terminalPhases = @('committed', 'rolled-back', 'aborted')
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -57,18 +58,23 @@ try {
             }) 3
     }
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
-        if (-not (Test-Path -LiteralPath $txDir -PathType Container)) {
-            Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = 'no transactions recorded' }) 1
+        $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
+        $corruptPaths = @($inventory.corruptPaths)
+        if ($corruptPaths.Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; phase = 'RESTORE'; status = 'transaction-inventory-attention'
+                    corruptTransactions = @($corruptPaths | ForEach-Object { Split-Path -Leaf $_ })
+                    error = 'corrupt transaction records prevent auto-selection; inspect tx/journal and pass an explicit TxnId after review'
+                }) 3
         }
-        $candidate = Get-ChildItem -LiteralPath $txDir -Filter '*.json' |
-            ForEach-Object { Read-TransactionRecord -Path $_.FullName } |
-            Where-Object { $_.phase -in @('promoted', 'promoting', 'rolling-back', 'rehearsed', 'failed', 'verified', 'staged', 'created') } |
-            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending |
-            Select-Object -First 1
-        if ($null -eq $candidate) {
+        $candidate = @($inventory.records |
+                Where-Object { [string]$_.phase -notin $terminalPhases } |
+                Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending |
+                Select-Object -First 1)
+        if ($candidate.Count -eq 0) {
             Write-Result ([ordered]@{ ok = $true; changed = $false; phase = 'RESTORE'; message = 'nothing to roll back' }) 0
         }
-        $TxnId = $candidate.txnId
+        $TxnId = [string]$candidate[0].txnId
     }
 
     $recordPath = Join-Path $txDir "$TxnId.json"
@@ -98,6 +104,17 @@ try {
                 ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
                 error = 'transaction is committed; use Invoke-AutoUpgradeRevert.ps1 to create an independent revert transaction'
                 next = (Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeRevert.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun'))
+            }) 2
+    }
+
+    # A manual plan is a decision, not an execution failure. Do not touch the authoritative
+    # record or even repair the entry until a human has chosen the action.
+    if (-not $CloseFailed -and $plan.action -eq 'manual') {
+        Write-Result ([ordered]@{
+                ok = $false; changed = $false; status = 'manual-recovery'
+                phase = $record.phase; txnId = $TxnId; action = $plan.action; reason = $plan.reason
+                error = "manual recovery required: $($plan.reason)"
+                next = (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun'))
             }) 2
     }
 

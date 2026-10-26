@@ -104,9 +104,6 @@ or explicitly retired; it must not be silently dropped from a release report.
   durable audit sink. This must be treated as a human-visible degradation.
 - **Snapshot restores are not automated.** Snapshots are hash manifests plus small-file
   copies. Rollback relies on directory renames/quarantine, not snapshot replay.
-- **Revert-specific crash injection is not complete.** The generic transaction suites cover
-  upgrade promote/rollback kill windows, while T2-specific two-rename and rolling-back
-  interruptions still rely on the shared transaction paths and happy/failure-path tests.
 - **Candidate reparse points lack a direct fixture.** Content fingerprinting records link
   targets without following them, but the focused suite does not yet create a Windows junction
   or symlink with external content.
@@ -119,23 +116,32 @@ or explicitly retired; it must not be silently dropped from a release report.
 - Transaction schema: v5 (v4 identity fields plus `kind`, `revertOf`, `revertSource`,
   `attestations[]`). v4 records remain readable: missing `kind` means upgrade and no
   attestations means Postcheck `notRun`; a v4 promoted record can attach new health evidence,
-  but no record may bypass the Commit gate.
+  but no record may bypass the Commit gate. Recovery itself accepts only v4/v5; future,
+  missing or non-numeric schemas and unknown phases return `manual` before any fingerprint or
+  rename. `-CloseFailed` refuses the same unsupported records.
 - Candidate content identity is `candidate-content-v2`: one global ordinal path sort and JSON
-  canonicalization. Transactions created by rc.3 declare
+  canonicalization. Transactions created by rc.3 and later declare
   `fingerprintVersion=manifest-v1+ownership-v1+candidate-content-v2`. A non-terminal
   `candidate-content-v1` record cannot be finalized or promoted; it fails closed with a
   re-run-Verify instruction rather than a false content-tamper result. Install rc.3 only when
   there is no active transaction, then re-run Verify for any legacy candidate that must proceed.
 - Snapshot ids use `<profile>.<UTC yyyyMMddHHmmssfff>-<contentHash8>`; an identical instant and
   content receives a deterministic `-NN` suffix rather than overwriting the earlier directory.
-  Snapshot/owner/retention ordering compares parsed UTC instants, not timestamp strings.
+  Scan/Verify/Revert report and baseline ids also use UTC milliseconds plus a deterministic
+  `-NN` suffix on collision. Retention prefers parsed UTC timestamps embedded in the evidence
+  (`createdAt` / `generatedAt`); malformed or unparsable evidence is preserved, counted in
+  `malformedSkipped`, and never treated as the oldest deletable item. Legacy names remain
+  readable.
 - Dump/boot capture accepts at most 1,048,576 UTF-16 characters per logical output line, checked
   both for every completed line and for the trailing carry. This is a character limit, not a
   UTF-8 byte limit.
 - Candidate verification report schema: v3 (pending → final publication bound to
   txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
   the transaction's `revertOf` and `revertSource.sourceTxnId`).
-- Postcheck attestations: schema v1, suite `boot-web-v1` version 1. Authorization flags
+- Postcheck attestations: schema v1, suite `boot-web-v1` version 2. A startup URL containing
+  `token=` requires HTTP 200 plus `__DSH_BOOT__`; only a token-less probe may use the 401-alive
+  fallback. Suite-v1 evidence from the older token+401 acceptance path must be regenerated.
+  Authorization flags
   (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw
   `gate.ok`/`gate.marker`) must be real JSON booleans; string or numeric spellings are rejected
   both at the writer boundary and during Commit validation. The canonical plan hash and

@@ -33,7 +33,37 @@ $null = Set-AutoUpgradeEntryFile -DshHome $DshHome -TxnId 'KILL' -Phase 'SWITCHI
     -RecoveryCommand 'pwsh -File $DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId KILL' `
     -Evidence 'journal' -Now (Get-Date).ToString('o')
 
-if ($Mode -eq 'rollback-after-first') {
+if ($Mode -like 'revert-*') {
+    Invoke-Promote -Record $txn -JournalPath $journal
+    $txn.phase = 'committed'
+    Write-TextAtomic -Path $txn.recordPath -Text ((ConvertTo-CanonicalJson -Value $txn) + "`n")
+    $source = Read-TransactionRecord -Path $txn.recordPath
+    $revertNow = (Get-Date).ToString('o')
+    $t2Id = New-AutoUpgradeTransactionId -Profile 'demo' -LivePath $live -Now $revertNow
+    $t2 = New-AutoUpgradeRevertTransaction -DataDir $dataDir -DshHome $DshHome -SourceRecord $source `
+        -Now $revertNow -StateOwner 'KILL' -TxnId $t2Id
+    $t2 = Set-AutoUpgradePhase -Record $t2 -Phase 'staged' -JournalPath $journal
+    $t2 = Set-AutoUpgradeCandidateFingerprint -Record $t2
+    $t2Report = [ordered]@{
+        schemaVersion = 3; txnId = $t2Id; profile = 'demo'
+        mode = 'revert'; sourceTxnId = 'KILL'; revertOf = 'KILL'
+        gatePassed = $true; finalized = $true; evidenceComplete = $true
+        readyToPromote = $true; verificationLevel = 'verified'
+    }
+    $t2ReportPath = Join-Path $dataDir 'reports\revert-kill-evidence.json'
+    Write-TextAtomic -Path $t2ReportPath -Text ((ConvertTo-CanonicalJson -Value $t2Report) + "`n")
+    $t2 = Complete-AutoUpgradeVerification -Record $t2 -JournalPath $journal -ReadyToPromote $true `
+        -ReportPath $t2ReportPath -ReportHash (Get-FileHashHex -Path $t2ReportPath)
+    $null = Set-AutoUpgradeActiveTransaction -DshHome $DshHome -TxnId $t2Id
+    $null = Set-AutoUpgradeEntryFile -DshHome $DshHome -TxnId $t2Id -Phase 'SWITCHING（revert）' `
+        -Summary 'real T2 kill harness' -ProductionState '回退可能停在 rename 之间' `
+        -RecoveryCommand 'pwsh -File $DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1' `
+        -Evidence 'journal' -Now (Get-Date).ToString('o')
+    $txn = $t2
+}
+
+$isRollbackKill = $Mode -in @('rollback-after-first', 'revert-rollback-after-first', 'revert-rollback-after-second')
+if ($isRollbackKill) {
     Invoke-Promote -Record $txn -JournalPath $journal
 }
 
@@ -46,21 +76,20 @@ $module = Get-Module AutoUpgrade.Transaction
     function script:Move-Directory {
         param([string]$From, [string]$To)
         $script:KillMoveCount++
-        if ($script:KillMode -eq 'after-intent' -and $script:KillMoveCount -eq 1) {
+        if ($script:KillMode -in @('after-intent', 'revert-promote-after-intent') -and $script:KillMoveCount -eq 1) {
             [System.Diagnostics.Process]::GetCurrentProcess().Kill()
         }
         & $script:OriginalKillMove -From $From -To $To
-        if ($script:KillMode -eq 'after-first' -and $script:KillMoveCount -eq 1) {
+        if ($script:KillMode -in @('after-first', 'rollback-after-first', 'revert-promote-after-first', 'revert-rollback-after-first') -and $script:KillMoveCount -eq 1) {
             [System.Diagnostics.Process]::GetCurrentProcess().Kill()
         }
-        if (($script:KillMode -eq 'after-second' -or $script:KillMode -eq 'rollback-after-first') -and
-            $script:KillMoveCount -eq $(if ($script:KillMode -eq 'after-second') { 2 } else { 1 })) {
+        if ($script:KillMode -in @('after-second', 'revert-rollback-after-second') -and $script:KillMoveCount -eq 2) {
             [System.Diagnostics.Process]::GetCurrentProcess().Kill()
         }
     }
 } $Mode
 
-if ($Mode -eq 'rollback-after-first') {
+if ($isRollbackKill) {
     Invoke-RollbackTransaction -Record $txn -JournalPath $journal
 } else {
     Invoke-Promote -Record $txn -JournalPath $journal

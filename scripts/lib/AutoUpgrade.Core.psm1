@@ -1171,24 +1171,28 @@ function Get-ProfileDependencies {
     #>
     param(
         [Parameter(Mandatory = $true)][string]$DshHome,
-        [Parameter(Mandatory = $true)][string]$Profile
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [AllowNull()]$Installation
     )
 
     $profileDir = Join-Path $DshHome (Join-Path 'profiles' $Profile)
     $manifest = Join-Path $profileDir 'package.json'
     if (-not (Test-Path -LiteralPath $manifest)) { return @() }
 
-    $installation = Get-DshInstallation -DshHome $DshHome
+    $pkg = Get-JsonFile -Path $manifest
+    if (-not $pkg -or -not $pkg.Contains('dependencies') -or -not $pkg['dependencies']) { return @() }
+
+    if ($null -eq $Installation) {
+        $Installation = Get-DshInstallation -DshHome $DshHome
+    }
     $peerRoots = [System.Collections.Generic.List[string]]::new()
     $peerRoots.Add([System.IO.Path]::Combine($profileDir, 'node_modules'))
-    if ($installation.packageRoot) {
-        $peerRoots.Add([System.IO.Path]::Combine($installation.packageRoot, 'node_modules'))
-        $peerRoots.Add($installation.nodeModulesRoot)
+    if ($Installation.packageRoot) {
+        $peerRoots.Add([System.IO.Path]::Combine($Installation.packageRoot, 'node_modules'))
+        $peerRoots.Add($Installation.nodeModulesRoot)
     }
 
-    $pkg = Get-JsonFile -Path $manifest
     $deps = [System.Collections.Generic.List[object]]::new()
-    if (-not $pkg -or -not $pkg.Contains('dependencies') -or -not $pkg['dependencies']) { return @() }
 
     $declared = $pkg['dependencies']
     foreach ($name in ($declared.Keys | Sort-Object)) {

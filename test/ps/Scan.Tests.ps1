@@ -25,16 +25,18 @@ $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'
 $recordedHome = Join-Path $tmp 'dump-home.txt'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable"}}'
+$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable","range-plugin":">=1.0.0 <2.0.0 || >=3.0.0"}}'
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value $manifest -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
-foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag')) {
+foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag', 'range-plugin')) {
     $pkgDir = Join-Path $profileDir "node_modules\$pkg"
     New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
     $packageJson = if ($pkg -eq 'bad-range') {
         '{"name":"bad-range","version":"1.0.0","engines":{"dsh":"not-a-range"}}'
     } elseif ($pkg -eq 'missing-peer') {
         '{"name":"missing-peer","version":"1.0.0","peerDependencies":{"@deepseek-ai/dsh-does-not-exist":"*"}}'
+    } elseif ($pkg -eq 'range-plugin') {
+        '{"name":"range-plugin","version":"1.5.0"}'
     } else {
         '{"name":"undeclared","version":"1.0.0"}'
     }
@@ -103,6 +105,9 @@ try {
     $snapMdPath = Resolve-ScanReportPath -Summary $snapSummary -HomeDir $fixtureHome -Extension '.md'
     $snapMd = Get-Content -LiteralPath $snapMdPath -Raw
     Assert-True ($snapMd -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: Markdown report contains no absolute home'
+    Assert-Match $snapMd '\[invalid-range\]' 'scan-markdown: ordered pending carries its reasonKind'
+    Assert-True ($snapMd.Contains('\|\|')) 'scan-markdown: a legal || range is escaped inside the table'
+    Assert-True (-not $snapMd.Contains('||')) 'scan-markdown: no raw || remains to split the table'
     $latestBaseline = Get-ChildItem -LiteralPath (Join-Path $fixtureHome 'auto-upgrade\baseline') -Filter 'demo-*.json' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     Assert-True ($null -ne $latestBaseline) 'scan-redaction: baseline exists'
     Assert-True ((Get-Content -LiteralPath $latestBaseline.FullName -Raw) -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: baseline contains no absolute home'
@@ -169,6 +174,32 @@ try {
     $recoveredState = Get-Content -LiteralPath (Join-Path $corruptHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
     Assert-Equal 'IDLE' $recoveredState.phase 'scan-recovered: phase returns to idle'
     Assert-Equal $null $recoveredState.attention 'scan-recovered: stale attention marker is cleared'
+
+    # Corrupt records and multiple active records share one attention descriptor across
+    # JSON, state and a newly created entry file.
+    $comboHome = Join-Path $tmp 'combo-home'
+    $comboProfile = Join-Path $comboHome 'profiles\demo'
+    $comboTx = Join-Path $comboHome 'auto-upgrade\tx'
+    New-Item -ItemType Directory -Force -Path $comboProfile, $comboTx | Out-Null
+    Set-Content -Path (Join-Path $comboProfile 'package.json') -Value '{"name":"demo","dependencies":{}}' -Encoding utf8
+    Set-Content -Path (Join-Path $comboTx 'T-corrupt.json') -Value '{bad-json' -Encoding utf8
+    foreach ($activeId in @('T-active-1', 'T-active-2')) {
+        $activeRecord = [ordered]@{ schemaVersion = 5; txnId = $activeId; profile = 'demo'; phase = 'staged'; createdAt = '2026-10-27T10:00:00+08:00' }
+        Set-Content -Path (Join-Path $comboTx "$activeId.json") -Value ((ConvertTo-Json -InputObject $activeRecord -Compress) + "`n") -Encoding utf8
+    }
+    $comboRun = Invoke-Scan @($scan, '-DshHome', $comboHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $stub)
+    Assert-Equal 0 $comboRun.code 'scan-combo: scan still completes'
+    $comboSummary = $comboRun.json | ConvertFrom-Json
+    Assert-Equal 'corrupt-transaction-record' $comboSummary.attention 'scan-combo: CLI uses the corrupt primary kind'
+    $comboState = Get-Content -LiteralPath (Join-Path $comboHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'corrupt-transaction-record' $comboState.attention 'scan-combo: state uses the same primary kind'
+    $comboEntryText = Get-Content -LiteralPath (Join-Path $comboHome 'AUTO-UPGRADE-START-HERE.md') -Raw
+    Assert-Match $comboEntryText 'ATTENTION.*(损坏|corrupt)' 'scan-combo: entry title uses the primary kind'
+    Assert-Match $comboEntryText '(多个|multiple)' 'scan-combo: entry summary also acknowledges multiple active records'
+    $comboReportPath = Resolve-ScanReportPath -Summary $comboSummary -HomeDir $comboHome -Extension '.json'
+    $comboReport = Get-Content -LiteralPath $comboReportPath -Raw | ConvertFrom-Json
+    Assert-Equal 1 @($comboReport.pending | Where-Object { $_.reasonKind -eq 'corrupt-transaction-record' }).Count 'scan-combo: corrupt pending is retained'
+    Assert-Equal 1 @($comboReport.pending | Where-Object { $_.reasonKind -eq 'multiple-active-transactions' }).Count 'scan-combo: multiple-active pending is retained'
 
     $emptyHome = Join-Path $tmp 'empty-home'
     New-Item -ItemType Directory -Force -Path (Join-Path $emptyHome 'profiles') | Out-Null

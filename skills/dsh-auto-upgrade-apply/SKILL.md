@@ -20,7 +20,8 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 4. 没有并发事务：`locks/upgrade.lock` 可获取，且当前 Home 没有第二个非终态事务。
    锁忙或 owner 不符时脚本返回 exit 3，不重试、不绕过。
 5. Commit 前必须有与当前 txn、live 身份、suite 和文件哈希匹配的 passed Postcheck
-   attestation；只有 CLI 的一段成功文本不算证据。
+   attestation（`boot-web-v1` suite version 2）；只有 CLI 的一段成功文本不算证据。
+   带 token 的启动探针必须 200+marker，401 只允许作为无 token 的降级存活证据。
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
 
@@ -80,7 +81,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
   记录的 phase 宣称生产已恢复。
 - Commit 前必须确认 live 与 quarantine 都是目录、候选已被消费；错误现场拒绝提交。
 - Commit 前还必须通过 `Test-AutoUpgradePostcheckEvidence` 的同一组校验；缺证据、失败、
-  scene/suite/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。
+  scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。suite version 2
+  的旧证据不能绕过 version 2 的 token 判据，必须重跑 `-Postcheck`。
 - 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载。
 - Committed 后不得重开旧事务。Revert 必须新建 T2（`revertOf=T1`），重新证明 live 与 T1
   quarantine 身份；T1 记录不改写，现场被后续事务接管时零 rename 拒绝。

@@ -48,24 +48,13 @@ try {
 
     Invoke-MutationTest -Name 'postcheck-hard-gate' -TestFile 'Evidence.Tests.ps1' -FailurePattern 'FAIL evidence:' -Replacements @(
         @{
-            File = 'scripts\Invoke-AutoUpgradeSwitch.ps1'
-            Old  = @'
-if (-not $health.ok) {
-                Write-Result ([ordered]@{
-                        ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
-                        status = 'postcheck-required'
-                        error = "Commit requires passed postcheck evidence: $(@($health.problems) -join '; ')"
-                    }) 2
-            }
-'@
-            New  = ''
-        },
-        @{
             File = 'scripts\lib\AutoUpgrade.Transaction.psm1'
             Old  = @'
 $health = Test-AutoUpgradePostcheckEvidence -Record $Record
     if (-not $health.ok) {
-        throw "commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')"
+        $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')")
+        $exception.Data['dshAutoUpgradeStatus'] = 'postcheck-required'
+        throw $exception
     }
 '@
             New  = ''
@@ -79,6 +68,49 @@ $health = Test-AutoUpgradePostcheckEvidence -Record $Record
 if (-not $ownership.quarantineMatchesBaseOwnership) {
                 $problems.Add('source quarantine no longer matches the source base ownership')
             }
+'@
+            New  = ''
+        }
+    )
+
+    Invoke-MutationTest -Name 'token-bearing-401' -TestFile 'Gates.Tests.ps1' -FailurePattern 'FAIL gates:' -Replacements @(
+        @{
+            File = 'scripts\lib\AutoUpgrade.Gates.psm1'
+            Old  = @'
+if ($report.status -eq 401 -and $startupHasToken) {
+            # A token-bearing startup URL proves the host expected an authenticated request.
+            # Treating its 401 as "alive" would bless a broken authentication path as health.
+            $report.error = 'probe returned HTTP 401 for a token-bearing startup URL'
+            return $report
+        }
+'@
+            New  = ''
+        }
+    )
+
+    Invoke-MutationTest -Name 'recovery-schema-gate' -TestFile 'RecoveryMatrix.Tests.ps1' -FailurePattern 'FAIL recovery-matrix:' -Replacements @(
+        @{
+            File = 'scripts\lib\AutoUpgrade.Transaction.psm1'
+            Old  = @'
+$schemaProblems = @(Get-AutoUpgradeRecoverySchemaProblems -Record $Record)
+    if ($schemaProblems.Count -gt 0) {
+        return [pscustomobject]@{ action = 'manual'; reason = "unsupported recovery schema: $($schemaProblems -join '; ')" }
+    }
+    if ($phase -notin $script:RecoveryPhases) {
+        return [pscustomobject]@{ action = 'manual'; reason = "unknown transaction phase '$phase'; refusing to infer a recovery action" }
+    }
+'@
+            New  = ''
+        }
+    )
+
+    Invoke-MutationTest -Name 'durable-finalization' -TestFile 'Finalization.Tests.ps1' -FailurePattern 'FAIL finalization:' -Replacements @(
+        @{
+            File = 'scripts\Invoke-AutoUpgradeRevert.ps1'
+            Old  = @'
+if (-not $finalized) {
+            $finalized = Test-AutoUpgradeDurableFinalization -Record $txn
+        }
 '@
             New  = ''
         }

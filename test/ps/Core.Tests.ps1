@@ -314,6 +314,9 @@ try {
     $deps = @(Get-ProfileDependencies -DshHome $portableHome -Profile demo)
     Assert-Equal 1 $deps.Count 'host: fixture dependency found'
     Assert-Equal '9.9.9' $deps[0].peers[0].resolved 'host: peer resolves from the portable runtime'
+    $installation = Get-DshInstallation -DshHome $portableHome
+    $depsWithInstallation = @(Get-ProfileDependencies -DshHome $portableHome -Profile demo -Installation $installation)
+    Assert-Equal '9.9.9' $depsWithInstallation[0].peers[0].resolved 'host: caller-supplied installation descriptor is reused'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

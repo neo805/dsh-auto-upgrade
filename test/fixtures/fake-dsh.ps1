@@ -59,6 +59,12 @@ if ($Rest -contains '--port') {
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null
         Set-Content -LiteralPath $settings -Value "bootWrote: $($env:FAKE_BOOT_WRITE_SETTINGS)" -Encoding utf8
     }
+    if ($env:FAKE_BOOT_REWRITE_TARGET) {
+        $targetManifest = Join-Path $env:DSH_HOME 'profiles\demo\node_modules\demo-plugin\package.json'
+        if (Test-Path -LiteralPath $targetManifest) {
+            Set-Content -LiteralPath $targetManifest -Value ([ordered]@{ name = 'demo-plugin'; version = [string]$env:FAKE_BOOT_REWRITE_TARGET } | ConvertTo-Json -Compress) -Encoding utf8
+        }
+    }
     if ($env:FAKE_BOOT_MODE -eq 'hang') {
         Start-Sleep -Seconds 600
         exit 0
@@ -66,7 +72,11 @@ if ($Rest -contains '--port') {
     $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
     $listener.Start()
     $port = ([System.Net.IPEndPoint]$listener.LocalEndpoint).Port
-    Write-Output "dsh web: http://127.0.0.1:$port/?token=fake"
+    if ($env:FAKE_BOOT_NO_TOKEN) {
+        Write-Output "dsh web: http://127.0.0.1:$port/"
+    } else {
+        Write-Output "dsh web: http://127.0.0.1:$port/?token=fake"
+    }
     [Console]::Out.Flush()
     if ($env:FAKE_BOOT_FATAL) {
         [Console]::Error.WriteLine('fatal load failure: fake plugin did not activate')

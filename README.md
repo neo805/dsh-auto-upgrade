@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.3` (DSH baseline `0.2.1-rc.2`; R9 quality-only release: fail-closed recovery matrix, fully bound Postcheck evidence, scalar-credential redaction with a conservative fast path, deterministic `candidate-content-v2` identity, UTC snapshot ordering, bounded capture and quoted recovery commands; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.4` (DSH baseline `0.2.1-rc.2`; R10 quality-only release: token-aware boot gate, post-gate candidate shape revalidation, fail-closed recovery schema/phase guards, durable finalization, source-safe executor deployment, UTC artifact chronology and retention, Scan report consistency, and same-boundary IO de-duplication; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -18,15 +18,15 @@ with a rollback that needs no network and no reinstall.
 | Area | State |
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), shape check, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
+| Candidate build in an isolated home (own `node_modules`), shape check before and after gates, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
 | Post-switch check: `-Postcheck` boots the live host and writes a machine attestation; failed checks roll back and Commit requires matching passed evidence | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | Fail-closed CLI: one action per Switch call; successful and failed DryRun runs leave business state untouched; lock contention returns `status=locked` | ✅ |
-| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; single-sided reports are left untouched; orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
+| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; an invalid source tree preserves the last known-good executor | ✅ |
+| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; UTC chronology, malformed evidence preserved, single-sided reports left untouched, orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -34,12 +34,11 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.3` is covered by **1,003 PowerShell assertions across 14 files plus 15 Node tests**,
-including the R9 recovery decision matrix, planHash/livePath/suite-version evidence binding,
-strict writer booleans, culture-independent `candidate-content-v2`, UTC snapshot ordering,
-per-line capture limits, quoted recovery commands, and the existing lifecycle, tamper, crash,
-revert, retention and executor-deployment suites. The Desktop side is not covered by a real
-transaction yet.
+`0.1.2-rc.4` is covered by **1,131 PowerShell assertions across 15 files plus 17 Node tests**,
+including R10 post-gate shape drift, token-aware boot/Postcheck suite v2, fail-closed recovery
+schema/phase gates, durable Verify/Revert finalization, four real T2 kill windows, source-safe
+executor deployment, UTC artifact chronology, malformed-evidence preservation and Scan report
+consistency. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -53,7 +52,7 @@ transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.3.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.4.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -115,6 +114,11 @@ thing the version gate rejects on upgrade day.
 - An isolated boot on `--port 0`: use the printed full URL (including its one-time token)
   for the in-memory probe; with a token, require HTTP 200 plus `__DSH_BOOT__`. A token-less
   probe may still use the established `401`-alive fallback. Evidence stores no query token.
+  Postcheck suite version 2 invalidates the old token+401 acceptance path; suite-v1
+  attestations must be regenerated.
+- The candidate shape is rechecked after dump/boot and before identity is frozen. A plugin or
+  host that rewrites the exact target or removes a declared dependency during boot cannot
+  become a promotable candidate.
   Logs are drained incrementally with bounded memory, and the whole gate has a deadline plus
   a bounded cleanup budget.
 - A missing declaration is `unknown` with kind `no-declaration`: recorded, held, never
@@ -148,7 +152,7 @@ thing the version gate rejects on upgrade day.
 
 - `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
   automated yet (M2/M3).
-- Postcheck is `boot-web-v1` health evidence, not tool-level A/B, normal-host full functionality
+- Postcheck is `boot-web-v1` (suite version 2) health evidence, not tool-level A/B, normal-host full functionality
   or Desktop health.
 - Committed revert needs the old transaction's quarantine and an unchanged live identity;
   it does not replay snapshots.

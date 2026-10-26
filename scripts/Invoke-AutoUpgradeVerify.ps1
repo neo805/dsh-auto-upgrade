@@ -52,7 +52,6 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $started = Get-Date
 $now = $started.ToString('o')
-$stamp = $started.ToString('yyyyMMdd-HHmmss-fff')
 $resolvedHome = Resolve-DshHome -Override $DshHome
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $liveProfile = Join-Path $resolvedHome (Join-Path 'profiles' $Profile)
@@ -262,6 +261,11 @@ try {
     }
     Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.start' -Ok $true
 
+    $stamp = New-AutoUpgradeArtifactId -Now $now -PathTemplates @(
+        (Join-Path $reportsDir '{id}-verify.json')
+        (Join-Path $reportsDir '{id}-verify.md')
+    )
+
     # Snapshot before anything else, so a bad candidate always has a rollback point.
     $snapshot = New-ProfileSnapshot -DshHome $resolvedHome -Profile $Profile -SnapshotRoot (Join-Path $dataDir 'snapshots') -Now $now -DshVersion (Get-DshVersion -DshHome $resolvedHome).version
 
@@ -341,6 +345,17 @@ try {
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok))
     $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } else { 'verified' }
     $readyToPromote = $gatePassed -and -not $NoBoot
+
+    # Gates execute the candidate's own plugin code. Validate the target *after* those
+    # processes have stopped and drained: a manifest rewritten during boot must not inherit
+    # the pre-gate target metadata and be frozen as a valid candidate.
+    if ($gatePassed) {
+        $expectedFailureCode = 2
+        $postGateShape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
+            -ExpectedPlugin $Plugin -ExpectedSpec $Spec
+        $txn.target = $postGateShape.target
+        $expectedFailureCode = 1
+    }
 
     # Gates may let the candidate host write settings/lock manifests during boot.
     # Freeze identity only after every gate has settled, then finalize against this value.
@@ -483,10 +498,15 @@ try {
             $persisted = Get-JsonFile -Path (Join-Path $dataDir "tx\$txnId.json")
             if ($persisted) {
                 $txn = $persisted
+                if (-not $verificationFinalized) {
+                    $verificationFinalized = Test-AutoUpgradeDurableFinalization -Record $txn
+                }
                 if (-not $verificationFinalized -and $txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {
                     $txn.phase = 'failed'
                     $txn.error = $message
                     $txn.evidenceComplete = $false
+                    $txn.readyToPromote = $false
+                    $txn.verificationLevel = 'failed'
                     Save-RecordObject -Record $txn
                 }
                 $actualPhase = [string]$txn.phase

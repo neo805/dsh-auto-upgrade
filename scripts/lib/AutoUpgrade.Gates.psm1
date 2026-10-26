@@ -653,6 +653,18 @@ function ConvertTo-GateEvidenceUrl {
     }
 }
 
+function Test-TokenBearingStartupUrl {
+    <# .SYNOPSIS True when the in-memory startup URL carries a token query parameter. #>
+    param([AllowNull()][string]$Url)
+    if ([string]::IsNullOrWhiteSpace($Url)) { return $false }
+    try {
+        $query = ([uri]$Url).Query
+    } catch {
+        return $false
+    }
+    return [regex]::IsMatch($query, '(?:^\?|&)token=', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
 function Invoke-BootGate {
     <#
     .SYNOPSIS  Boot an isolated profile on port 0, settle, probe it, inspect fatal logs, kill the tree.
@@ -703,6 +715,7 @@ function Invoke-BootGate {
             return $report
         }
         $report.url = ConvertTo-GateEvidenceUrl -Url $fullUrl
+        $startupHasToken = Test-TokenBearingStartupUrl -Url $fullUrl
 
         $remainingMs = [int][Math]::Max(0, ($TimeoutMs - $watch.ElapsedMilliseconds))
         if ($remainingMs -le 0) {
@@ -723,6 +736,12 @@ function Invoke-BootGate {
         }
         if ($report.status -ne 200 -and $report.status -ne 401) {
             $report.error = "probe returned HTTP $($report.status)"
+            return $report
+        }
+        if ($report.status -eq 401 -and $startupHasToken) {
+            # A token-bearing startup URL proves the host expected an authenticated request.
+            # Treating its 401 as "alive" would bless a broken authentication path as health.
+            $report.error = 'probe returned HTTP 401 for a token-bearing startup URL'
             return $report
         }
         if ($watch.ElapsedMilliseconds -ge $TimeoutMs) {

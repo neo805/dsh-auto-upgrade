@@ -127,14 +127,17 @@ try {
         Set-Content -LiteralPath (Join-Path $dir 'manifest.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $createdAt; files = @() }) -Compress) + "`n") -Encoding utf8
     }
     for ($i = 0; $i -lt 32; $i++) {
-        $stem = $baseTime.AddMinutes(-$i).ToString('yyyyMMdd-HHmmss-fff') + '-scan'
-        Set-Content -LiteralPath (Join-Path $reportRoot "$stem.json") -Value '{}' -Encoding utf8
+        $eventAt = $baseTime.AddMinutes(-$i)
+        $stem = $eventAt.ToString('yyyyMMdd-HHmmss-fff') + '-scan'
+        $reportDocument = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = $eventAt.ToString('o') }
+        Set-Content -LiteralPath (Join-Path $reportRoot "$stem.json") -Value ((ConvertTo-Json -InputObject $reportDocument -Compress) + "`n") -Encoding utf8
         Set-Content -LiteralPath (Join-Path $reportRoot "$stem.md") -Value '# report' -Encoding utf8
-        Set-Content -LiteralPath (Join-Path $baselineRoot "demo-$($baseTime.AddMinutes(-$i).ToString('yyyyMMdd-HHmmss-fff')).json") -Value '{}' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $baselineRoot "demo-$($eventAt.ToString('yyyyMMdd-HHmmss-fff')).json") -Value ((ConvertTo-Json -InputObject $reportDocument -Compress) + "`n") -Encoding utf8
     }
-    Set-Content -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.json') -Value '{}' -Encoding utf8
+    $legacyReport = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = '2020-01-01T00:00:00+08:00' }
+    Set-Content -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.json') -Value ((ConvertTo-Json -InputObject $legacyReport -Compress) + "`n") -Encoding utf8
     Set-Content -LiteralPath (Join-Path $reportRoot '20200101-000000-scan.md') -Value '# legacy' -Encoding utf8
-    Set-Content -LiteralPath (Join-Path $baselineRoot 'demo-20200101-000000.json') -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $baselineRoot 'demo-20200101-000000.json') -Value ((ConvertTo-Json -InputObject $legacyReport -Compress) + "`n") -Encoding utf8
     $retentionJournal = Join-Path $retentionData 'journal.jsonl'
     $retention = Invoke-AutoUpgradeRetention -DshHome $retentionHome -JournalPath $retentionJournal
     Assert-True $retention.ok 'retention: cleanup succeeds'
@@ -171,6 +174,73 @@ try {
     Assert-True $dstRetention.ok 'retention-dst: cleanup succeeds'
     Assert-True (Test-Path -LiteralPath $dstNewer) 'retention-dst: the later UTC instant is retained'
     Assert-True (-not (Test-Path -LiteralPath $dstOlder)) 'retention-dst: an earlier local-clock string is removed'
+
+    # Reports and baselines use their embedded generatedAt, not the local filename.
+    $eventHome = Join-Path $tmp 'retention-event-home'
+    $eventReports = Join-Path $eventHome 'auto-upgrade\reports'
+    $eventBaselines = Join-Path $eventHome 'auto-upgrade\baseline'
+    New-Item -ItemType Directory -Force -Path $eventReports, $eventBaselines | Out-Null
+    $reportOlder = '2026-11-01T01:30:00-07:00'
+    $reportNewer = '2026-11-01T01:15:00-08:00'
+    foreach ($reportCase in @(
+            @{ Name = '20261101-013000-000'; At = $reportOlder },
+            @{ Name = '20261101-011500-000'; At = $reportNewer }
+        )) {
+        $doc = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = $reportCase.At }
+        Set-Content -LiteralPath (Join-Path $eventReports "$($reportCase.Name)-scan.json") -Value ((ConvertTo-Json -InputObject $doc -Compress) + "`n") -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $eventReports "$($reportCase.Name)-scan.md") -Value '# event' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $eventBaselines "demo-$($reportCase.Name).json") -Value ((ConvertTo-Json -InputObject $doc -Compress) + "`n") -Encoding utf8
+    }
+    $eventRetention = Invoke-AutoUpgradeRetention -DshHome $eventHome -JournalPath (Join-Path $eventHome 'auto-upgrade\journal.jsonl') -ReportLimit 1 -BaselineLimit 1
+    Assert-True (Test-Path -LiteralPath (Join-Path $eventReports '20261101-011500-000-scan.json')) 'retention-event: report with the later UTC generatedAt is retained'
+    Assert-True (Test-Path -LiteralPath (Join-Path $eventReports '20261101-011500-000-scan.md')) 'retention-event: retained report keeps its Markdown pair'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $eventReports '20261101-013000-000-scan.json'))) 'retention-event: earlier UTC report is removed despite its newer filename'
+    Assert-True (Test-Path -LiteralPath (Join-Path $eventBaselines 'demo-20261101-011500-000.json')) 'retention-event: baseline with the later UTC generatedAt is retained'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $eventBaselines 'demo-20261101-013000-000.json'))) 'retention-event: earlier UTC baseline is removed despite its newer filename'
+
+    # An invalid timestamp must never be interpreted as the oldest deletable evidence.
+    $malformedHome = Join-Path $tmp 'retention-malformed-home'
+    $malformedSnapshots = Join-Path $malformedHome 'auto-upgrade\snapshots'
+    $malformedReports = Join-Path $malformedHome 'auto-upgrade\reports'
+    New-Item -ItemType Directory -Force -Path $malformedSnapshots, $malformedReports | Out-Null
+    foreach ($snap in @(
+            @{ Dir = 'demo.20260101000000-aaaaaaaa'; At = '2026-01-01T00:00:00+08:00' },
+            @{ Dir = 'demo.20260102000000-bbbbbbbb'; At = '2026-01-02T00:00:00+08:00' },
+            @{ Dir = 'demo.20260103000000-cccccccc'; At = 'not-a-time' }
+        )) {
+        $snapPath = Join-Path $malformedSnapshots $snap.Dir
+        New-Item -ItemType Directory -Force -Path $snapPath | Out-Null
+        $manifest = [ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $snap.At; files = @() }
+        Set-Content -LiteralPath (Join-Path $snapPath 'manifest.json') -Value ((ConvertTo-Json -InputObject $manifest -Compress) + "`n") -Encoding utf8
+    }
+    $malformedPair = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = 'not-a-time' }
+    Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json') -Value ((ConvertTo-Json -InputObject $malformedPair -Compress) + "`n") -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.md') -Value '# malformed' -Encoding utf8
+    $malformedRetention = Invoke-AutoUpgradeRetention -DshHome $malformedHome -JournalPath (Join-Path $malformedHome 'auto-upgrade\journal.jsonl') -SnapshotLimit 1 -ReportLimit 1
+    Assert-True (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260103000000-cccccccc')) 'retention-malformed: snapshot with invalid createdAt is preserved'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260101000000-aaaaaaaa'))) 'retention-malformed: valid older snapshot is still bounded'
+    Assert-True (Test-Path -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json')) 'retention-malformed: report with invalid generatedAt is preserved'
+    Assert-True ([int]$malformedRetention.malformedSkipped -ge 2) 'retention-malformed: skipped malformed evidence is reported'
+
+    # New artifact ids use UTC milliseconds and allocate a deterministic collision suffix.
+    $idHome = Join-Path $tmp 'artifact-id-home'
+    New-Item -ItemType Directory -Force -Path $idHome | Out-Null
+    $idTemplates = @(
+        (Join-Path $idHome '{id}-scan.json')
+        (Join-Path $idHome '{id}-scan.md')
+    )
+    $firstId = New-AutoUpgradeArtifactId -Now '2026-11-01T01:30:00-07:00' -PathTemplates $idTemplates
+    Assert-Equal '20261101-083000-000' $firstId 'artifact-id: id uses the UTC instant'
+    Set-Content -LiteralPath (Join-Path $idHome "$firstId-scan.json") -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $idHome "$firstId-scan.md") -Value '# id' -Encoding utf8
+    $secondId = New-AutoUpgradeArtifactId -Now '2026-11-01T01:30:00-07:00' -PathTemplates $idTemplates
+    Assert-Equal "$firstId-01" $secondId 'artifact-id: collision allocates a deterministic suffix'
+    $suffixBaseline = Join-Path $eventBaselines "demo-$secondId.json"
+    $suffixDoc = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = '2026-11-01T10:00:00+00:00' }
+    Set-Content -LiteralPath $suffixBaseline -Value ((ConvertTo-Json -InputObject $suffixDoc -Compress) + "`n") -Encoding utf8
+    $null = Invoke-AutoUpgradeRetention -DshHome $eventHome -JournalPath (Join-Path $eventHome 'auto-upgrade\journal.jsonl') -BaselineLimit 1
+    Assert-True (Test-Path -LiteralPath $suffixBaseline) 'artifact-id: suffixed baseline name remains retention-addressable'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $eventBaselines 'demo-20261101-011500-000.json'))) 'artifact-id: suffixed baseline participates in UTC ordering'
 
     # A failed deletion must be journalled as a failure, not as a success before the attempt.
     $failureHome = Join-Path $tmp 'retention-failure-home'
@@ -224,7 +294,7 @@ try {
     $pairReports = Join-Path $pairHome 'auto-upgrade\reports'
     New-Item -ItemType Directory -Force -Path $pairReports | Out-Null
     Set-Content -LiteralPath (Join-Path $pairReports '20260101-000000-scan.json') -Value '{}' -Encoding utf8
-    Set-Content -LiteralPath (Join-Path $pairReports '20250101-000000-scan.json') -Value '{}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $pairReports '20250101-000000-scan.json') -Value ((ConvertTo-Json -InputObject ([ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = '2025-01-01T00:00:00+08:00' }) -Compress) + "`n") -Encoding utf8
     Set-Content -LiteralPath (Join-Path $pairReports '20250101-000000-scan.md') -Value '# old' -Encoding utf8
     $pairRetention = Invoke-AutoUpgradeRetention -DshHome $pairHome -JournalPath (Join-Path $pairHome 'auto-upgrade\journal.jsonl') -ReportLimit 1
     Assert-True (Test-Path -LiteralPath (Join-Path $pairReports '20250101-000000-scan.json')) 'retention-pair: complete older pair survives an orphan slot'
@@ -236,7 +306,9 @@ try {
     $revertReports = Join-Path $revertHome 'auto-upgrade\reports'
     New-Item -ItemType Directory -Force -Path $revertReports | Out-Null
     foreach ($stem in @('20260101-000000-revert', '20250101-000000-revert')) {
-        Set-Content -LiteralPath (Join-Path $revertReports "$stem.json") -Value '{}' -Encoding utf8
+        $at = if ($stem.StartsWith('2026')) { '2026-01-01T00:00:00+08:00' } else { '2025-01-01T00:00:00+08:00' }
+        $doc = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = $at }
+        Set-Content -LiteralPath (Join-Path $revertReports "$stem.json") -Value ((ConvertTo-Json -InputObject $doc -Compress) + "`n") -Encoding utf8
         Set-Content -LiteralPath (Join-Path $revertReports "$stem.md") -Value '# revert' -Encoding utf8
     }
     $null = Invoke-AutoUpgradeRetention -DshHome $revertHome -JournalPath (Join-Path $revertHome 'auto-upgrade\journal.jsonl') -ReportLimit 1

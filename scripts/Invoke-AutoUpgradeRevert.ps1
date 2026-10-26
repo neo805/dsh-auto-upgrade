@@ -29,6 +29,7 @@ $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $reportsDir = Join-Path $dataDir 'reports'
 $txn = $null
+$revertTxnId = $null
 $lock = $null
 $finalized = $false
 $stateChanged = $false
@@ -61,25 +62,18 @@ try {
     }
     $source = Read-TransactionRecord -Path $sourcePath
     $null = Assert-AutoUpgradeProfileName -Profile ([string]$source.profile)
-    $sourceContext = @(Get-AutoUpgradeTransactionContextProblems -Record $source -DshHome $resolvedHome -DataDir $dataDir)
-    if ($sourceContext.Count -gt 0) {
-        Write-Result ([ordered]@{
-                ok = $false; phase = 'REVERT'; sourceTxnId = $TxnId
-                status = 'source-context-invalid'; error = ($sourceContext -join '; ')
-            }) 2
-    }
     $state = Get-AutoUpgradeState -DshHome $resolvedHome
     $stateOwner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
-    $problems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $source -DshHome $resolvedHome -DataDir $dataDir -StateOwner $stateOwner)
-    if ($problems.Count -gt 0) {
-        Write-Result ([ordered]@{
-                ok = $false; phase = 'REVERT'; sourceTxnId = $TxnId
-                status = 'revert-source-invalid'; canExecute = $false
-                error = ($problems -join '; ')
-            }) 2
-    }
 
     if ($DryRun) {
+        $problems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $source -DshHome $resolvedHome -DataDir $dataDir -StateOwner $stateOwner)
+        if ($problems.Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; phase = 'REVERT'; sourceTxnId = $TxnId
+                    status = 'revert-source-invalid'; canExecute = $false
+                    error = ($problems -join '; ')
+                }) 2
+        }
         Write-Result ([ordered]@{
                 ok = $true; dryRun = $true; changed = $false; canExecute = $true
                 phase = 'REVERT'; sourceTxnId = $TxnId; profile = [string]$source.profile
@@ -90,9 +84,13 @@ try {
 
     $started = Get-Date
     $now = $started.ToString('o')
-    $stamp = $started.ToString('yyyyMMdd-HHmmss-fff')
+    $revertTxnId = New-AutoUpgradeTransactionId -Profile ([string]$source.profile) -LivePath ([string]$source.livePath) -Now $now
     New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
-    $txn = New-AutoUpgradeRevertTransaction -DataDir $dataDir -DshHome $resolvedHome -SourceRecord $source -Now $now -StateOwner $stateOwner
+    $stamp = New-AutoUpgradeArtifactId -Now $now -PathTemplates @(
+        (Join-Path $reportsDir '{id}-revert.json')
+        (Join-Path $reportsDir '{id}-revert.md')
+    )
+    $txn = New-AutoUpgradeRevertTransaction -DataDir $dataDir -DshHome $resolvedHome -SourceRecord $source -Now $now -StateOwner $stateOwner -TxnId $revertTxnId
     $stateChanged = $true
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
 
@@ -149,11 +147,25 @@ try {
     $message = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message -DshHome $resolvedHome
     $entryError = $null
     $nextCommand = $null
+    if ($null -eq $txn -and -not [string]::IsNullOrWhiteSpace($revertTxnId)) {
+        # The constructor persists a created draft before fingerprinting it. If that later
+        # step throws, the CLI still owns the draft id and must report the aborted record.
+        $draftPath = Join-Path $dataDir "tx\$revertTxnId.json"
+        if (Test-Path -LiteralPath $draftPath -PathType Leaf) {
+            try {
+                $txn = Read-TransactionRecord -Path $draftPath
+                $stateChanged = $true
+            } catch { }
+        }
+    }
     if ($null -ne $txn) {
         try {
             $persisted = Read-TransactionRecord -Path ([string]$txn.recordPath)
             $txn = $persisted
         } catch { }
+        if (-not $finalized) {
+            $finalized = Test-AutoUpgradeDurableFinalization -Record $txn
+        }
         try {
             if (-not $finalized) {
                 if ([string]$txn.phase -notin @('committed', 'rolled-back', 'aborted', 'promoted')) {

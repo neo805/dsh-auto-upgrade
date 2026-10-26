@@ -82,7 +82,6 @@ function Get-HighestTagVersion {
 
 $started = Get-Date
 $now = $started.ToString('o')
-$stamp = $started.ToString('yyyyMMdd-HHmmss-fff')
 $resolvedHome = Resolve-DshHome -Override $DshHome
 
 # `pwsh -File ... -Profiles web,desktop` arrives as one comma-joined string, so normalize here.
@@ -104,6 +103,14 @@ $baselineDir = Join-Path $dataDir 'baseline'
 $snapshotRoot = Join-Path $dataDir 'snapshots'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $lockPath = Join-Path $dataDir 'locks\upgrade.lock'
+$artifactTemplates = @(
+    (Join-Path $reportsDir '{id}-scan.json')
+    (Join-Path $reportsDir '{id}-scan.md')
+)
+foreach ($artifactProfile in $profileList) {
+    $artifactTemplates += (Join-Path $baselineDir "$artifactProfile-{id}.json")
+}
+$stamp = New-AutoUpgradeArtifactId -Now $now -PathTemplates $artifactTemplates
 $lock = $null
 $result = $null
 $reportJson = $null
@@ -126,7 +133,12 @@ try {
     }
     Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.start' -Ok $true
 
-    $dsh = Get-DshVersion -DshHome $resolvedHome
+    $dshInstallation = Get-DshInstallation -DshHome $resolvedHome
+    $dsh = [pscustomobject]@{
+        version = $dshInstallation.version
+        source = $dshInstallation.source
+        path = $dshInstallation.path
+    }
     $gitAvailable = $null -ne (Get-Command git -ErrorAction SilentlyContinue)
     $profilesResult = [ordered]@{}
     $pending = [System.Collections.Generic.List[object]]::new()
@@ -142,7 +154,7 @@ try {
         $gateResult = Invoke-DumpGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs $DumpTimeoutMs
         $gate = ConvertTo-GateEvidence -Gate $gateResult
         if (-not $gate.ok) { $gatesOk = $false }
-        $deps = @(Get-ProfileDependencies -DshHome $resolvedHome -Profile $profileName)
+        $deps = @(Get-ProfileDependencies -DshHome $resolvedHome -Profile $profileName -Installation $dshInstallation)
         $enriched = [System.Collections.Generic.List[object]]::new()
         $hostUnknownSeen = $false
 
@@ -296,6 +308,21 @@ try {
     } else {
         $null
     }
+    $attentionTitle = if ($attentionKind -eq 'corrupt-transaction-record') {
+        'ATTENTION（事务记录损坏）'
+    } elseif ($attentionKind -eq 'multiple-active-transactions') {
+        'ATTENTION（多个非终态事务）'
+    } else {
+        $null
+    }
+    $attentionParts = @()
+    if ($corruptPaths.Count -gt 0) {
+        $attentionParts += '存在无法解析的事务记录；扫描没有猜测活跃事务。'
+    }
+    if ($multipleActive) {
+        $attentionParts += "同时存在多个非终态事务（$(($active | ForEach-Object { [string]$_.txnId }) -join '、')）；扫描没有猜测唯一 owner。"
+    }
+    $attentionSummary = $attentionParts -join ' '
     $collectionDurationMs = [int]((Get-Date) - $started).TotalMilliseconds
     $durationMs = $collectionDurationMs
     $result = [ordered]@{
@@ -369,12 +396,6 @@ try {
             })
         $currentEntry = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
         if (-not (Test-Path -LiteralPath $currentEntry -PathType Leaf)) {
-            $attentionTitle = if ($multipleActive) { 'ATTENTION（多个非终态事务）' } else { 'ATTENTION（事务记录损坏）' }
-            $attentionSummary = if ($multipleActive) {
-                '存在多个未终态事务；扫描没有猜测唯一 owner，也没有覆盖现有恢复入口。'
-            } else {
-                '存在无法解析的事务记录；扫描没有猜测活跃事务，也没有覆盖现有恢复入口。'
-            }
             $entryText = Format-AutoUpgradeEntryText -Phase $attentionTitle `
                 -Summary $attentionSummary `
                 -ProductionState '需要人工检查 auto-upgrade/tx；不要删除 tx、shadow 或 quarantine。' `

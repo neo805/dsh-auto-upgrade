@@ -4,6 +4,94 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.4] - 2026-10-27
+
+Quality-only R10 release: gate semantics now match the documented token rule, candidate shape
+is revalidated after the gates, recovery refuses unsupported schemas/phases before touching
+directories, Revert finalization is derived from durable evidence, invalid executor sources
+cannot erase the last known-good tree, and evidence retention uses embedded UTC instants.
+No A/B matrix, body upgrade, dual-end orchestration or new product surface is added.
+
+### Added
+
+- **Post-gate candidate shape revalidation.** After dump/boot have stopped and drained, Verify
+  re-runs `Assert-CandidateShape` before freezing identity, so a gate-driven exact target
+  rewrite or dependency removal cannot inherit the pre-gate target metadata.
+- **Durable finalization detection.** `Test-AutoUpgradeDurableFinalization` derives completion
+  from the persisted record, final report hash and existing evidence validator instead of a
+  caller-local boolean.
+- **Shared artifact ids.** Scan/Verify/Revert use UTC millisecond ids with deterministic `-NN`
+  collision suffixes; retention recognises both legacy and suffixed names.
+- **Fail-closed recovery schema/phase guards.** Recovery accepts only transaction schema v4/v5
+  and known phases; future/unparsable schemas and unknown phases return `manual` before any
+  fingerprint or rename. `-CloseFailed` refuses the same unsupported schemas.
+- **T2-specific kill tests.** Revert promote/rollback kills cover intent, first and second
+  rename windows; T1 bytes remain unchanged.
+
+### Changed
+
+- **Boot token semantics.** A startup URL carrying `token=` must return HTTP 200 plus
+  `__DSH_BOOT__`; 401 is accepted only for a token-less fallback probe.
+- **Postcheck suite version 2.** Existing suite-v1 attestations must be regenerated; this
+  invalidates evidence produced by the old token+401 acceptance path. Transaction and
+  attestation schemas remain unchanged.
+- **Retention chronology.** Reports, baselines and snapshots order by parsed UTC
+  `generatedAt`/`createdAt`; malformed artefacts are preserved and counted in
+  `malformedSkipped` instead of being treated as oldest.
+- **Scan report rendering.** Ordered-dictionary pending items keep `reasonKind`, dynamic table
+  cells escape `|` and line breaks, and a single attention descriptor drives JSON/state/entry.
+- **Single-decision-point de-duplication.** Scan resolves the host installation once; Revert
+  keeps only the constructor's authoritative source proof; Commit keeps only the inner health
+  gate and maps its typed error to `status=postcheck-required`. Security-relevant hashes at
+  different lifecycle boundaries remain unchanged.
+- **Invalid executor source is fail-closed.** Missing, empty or partial source script trees
+  leave the existing deployed executor and success stamp untouched; provider registration
+  continues best-effort.
+- **Import guard.** The Node contract detector now covers bare static imports and export-from,
+  in addition to named and dynamic imports.
+
+### Fixed
+
+- Gate-post target drift being frozen as a verified candidate.
+- Token-bearing 401 responses being accepted as healthy boot evidence.
+- False aborts for `promoting` sites without quarantine but without proof that live is base.
+- Journal failure after durable Revert/Verify evidence causing a false abort/failed state.
+- Revert construction failure hiding the persisted aborted T2 id and reporting `changed=false`.
+- Unknown phase/no-id Restore reporting `nothing to roll back`.
+- DST fall-back retention deleting the newer report/baseline and same-local-millisecond
+  evidence overwrite.
+- Scan Markdown losing reasonKind, a legal `||` range splitting the table, and combined
+  corrupt/multiple-active attention disagreeing between CLI/state/entry.
+
+### Tests
+
+- **1,131 PowerShell assertions across 15 files + 17 Node tests.**
+- Test-first regressions added for gate target drift, token+401, durable finalization,
+  construction failure, schema/phase/promoting recovery, DST/malformed retention, report
+  escaping/attention, executor source corruption and bare imports.
+- New `Finalization.Tests.ps1` (20 assertions); four additional real T2 kill windows;
+  three new guard-mutation checks (token, recovery schema, durable finalization), bringing
+  the mutation suite to 14/14 assertions.
+
+### Verified
+
+- `node --test "test/*.test.mjs"`: 17/17 pass; `pwsh -File test/ps/Run-All.ps1`: 15/15 files,
+  1,131/1,131 assertions, exit 0.
+- Candidate package `dsh-auto-upgrade-0.1.2-rc.4.tgz`: 24 files, SHA-256
+  `9D82CB573B10C186014BB4418C8C54D4F113E958FE552FF45ED69785860222D5`. The final
+  documentation package differs only in Markdown; its SHA-256 and install comparison are
+  recorded in machine delivery evidence outside the tarball.
+- **Web:** backup `20261027-060147-web`; 24/24 installed files byte-identical. RPC session
+  `session-fc1e3d88-0772-4603-b89a-901251fa68d2`: `dsh-auto-upgrade` modelInvocable=true,
+  `dsh-auto-upgrade-apply` false; read-only scan `20261026-220631-688-scan.json`
+  `ok=true`, `phase=SCANNED`, `gatesOk=true`, 6 pending, 1,464 ms. Host was self-managed and
+  stopped after verification.
+- **Desktop:** backup `20261027-060644-desktop`; installed from the final tgz, 24/24 files
+  byte-identical, no junction, `auto-upgrade-skill` remains `disabled: true`. No real Desktop
+  transaction is claimed.
+- `plugin_check` on Web/Desktop reports only the pre-existing unrelated `dsh-excel-chat`
+  peer-range issue. No real Verify/Switch/Commit/Revert, push or tag was performed.
+
 ## [0.1.2-rc.3] - 2026-10-26
 
 Quality-only R9 release: recovery cannot close an unproven site as a successful abort or

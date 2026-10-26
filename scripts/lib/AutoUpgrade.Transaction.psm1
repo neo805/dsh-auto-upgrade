@@ -25,6 +25,11 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Evidence.psm1')
 
 $script:PromotablePhases = @('verified')
 $script:TerminalPhases = @('committed', 'rolled-back', 'aborted')
+$script:RecoveryPhases = @(
+    'created', 'staged', 'rehearsed', 'verified', 'promoting', 'promoted',
+    'rolling-back', 'failed', 'committed', 'rolled-back', 'aborted'
+)
+$script:SupportedRecoverySchemas = @(4, 5)
 $script:CurrentSchemaVersion = 5
 $script:CurrentReportSchemaVersion = 3
 
@@ -49,6 +54,25 @@ function Get-RecordField {
     $prop = $Record.PSObject.Properties[$Name]
     if ($null -ne $prop) { return $prop.Value }
     return $null
+}
+
+function Get-AutoUpgradeRecoverySchemaProblems {
+    <#
+    .SYNOPSIS  Fail closed before recovery when the record schema is not explicitly supported.
+    .DESCRIPTION  The versioned reader must remain permissive for inventory and human inspection,
+                  but only v4/v5 have a defined recovery action table. Future or unparsable
+                  schemas may still be shaped like a valid site and must never drive a rename.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+    $raw = Get-RecordField -Record $Record -Name 'schemaVersion'
+    $schema = 0
+    if (-not [int]::TryParse([string]$raw, [ref]$schema)) {
+        return @("transaction schemaVersion '$raw' is missing or non-numeric")
+    }
+    if ($script:SupportedRecoverySchemas -notcontains $schema) {
+        return @("transaction schemaVersion '$schema' is not supported for recovery (expected v4 or v5)")
+    }
+    return @()
 }
 
 function Get-AutoUpgradeVerificationEvidenceProblems {
@@ -385,10 +409,8 @@ function New-AutoUpgradeTransaction {
     )
 
     $null = Assert-AutoUpgradeProfileName -Profile $Profile
-    $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMddHHmmss')
-    $seed = "$Profile|$LivePath|$Now"
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
-        $TxnId = "$Profile-$stamp-" + (Get-ShortHash -Text $seed -Length 6)
+        $TxnId = New-AutoUpgradeTransactionId -Profile $Profile -LivePath $LivePath -Now $Now
     }
     $null = Assert-AutoUpgradeTransactionId -Value $TxnId
     if ($Kind -eq 'revert' -and [string]::IsNullOrWhiteSpace($RevertOf)) {
@@ -449,6 +471,9 @@ function Get-AutoUpgradeRevertSourceProblems {
         [AllowNull()][string]$StateOwner
     )
     $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($problem in @(Get-AutoUpgradeRecoverySchemaProblems -Record $SourceRecord)) {
+        $problems.Add("source schema: $problem")
+    }
     if ([string]$SourceRecord.phase -cne 'committed') {
         $problems.Add("source transaction '$($SourceRecord.txnId)' is not committed")
     }
@@ -490,7 +515,8 @@ function New-AutoUpgradeRevertTransaction {
         [Parameter(Mandatory = $true)][string]$DshHome,
         [Parameter(Mandatory = $true)]$SourceRecord,
         [Parameter(Mandatory = $true)][string]$Now,
-        [AllowNull()][string]$StateOwner
+        [AllowNull()][string]$StateOwner,
+        [string]$TxnId
     )
     $problems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $SourceRecord -DshHome $DshHome -DataDir $DataDir -StateOwner $StateOwner)
     if ($problems.Count -gt 0) {
@@ -498,7 +524,7 @@ function New-AutoUpgradeRevertTransaction {
     }
     $record = New-AutoUpgradeTransaction -DataDir $DataDir -Profile ([string]$SourceRecord.profile) `
         -LivePath ([string]$SourceRecord.livePath) -CandidatePath ([string]$SourceRecord.quarantinePath) `
-        -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId)
+        -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId) -TxnId $TxnId
     try {
         $record = Set-AutoUpgradeCandidateFingerprint -Record $record
         $record.revertSource = [ordered]@{
@@ -671,6 +697,44 @@ function Update-AutoUpgradeVerificationEvidence {
         reportHash = $ReportHash
     }
     return $Record
+}
+
+function Test-AutoUpgradeDurableFinalization {
+    <#
+    .SYNOPSIS  Decide finalization from the persisted record and report, not a caller-local flag.
+    .DESCRIPTION  A journal append can fail after the authoritative record/report save. Catch
+                  paths must preserve that verified evidence; the opposite (pending report or
+                  a hash mismatch) must converge to failed rather than claim readiness.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+
+    try {
+        if ([string]$Record.phase -notin @('verified', 'rehearsed')) { return $false }
+        if (-not (Test-AutoUpgradeJsonBoolean -Value (Get-RecordField -Record $Record -Name 'evidenceComplete')) -or
+            -not [bool](Get-RecordField -Record $Record -Name 'evidenceComplete')) {
+            return $false
+        }
+        $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')
+        $reportHash = [string](Get-RecordField -Record $Record -Name 'reportHash')
+        if ([string]::IsNullOrWhiteSpace($reportPath) -or [string]::IsNullOrWhiteSpace($reportHash)) { return $false }
+        if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return $false }
+        if ((Get-FileHashHex -Path $reportPath) -cne $reportHash) { return $false }
+        $report = Get-JsonFile -Path $reportPath
+        return (@(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report).Count -eq 0)
+    } catch {
+        return $false
+    }
+}
+
+function New-AutoUpgradeTransactionId {
+    <# .SYNOPSIS Deterministic transaction id shared by CLI callers and the constructor. #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$LivePath,
+        [Parameter(Mandatory = $true)][string]$Now
+    )
+    $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMddHHmmss')
+    return "$Profile-$stamp-" + (Get-ShortHash -Text "$Profile|$LivePath|$Now" -Length 6)
 }
 
 function Add-AutoUpgradeAttestationReference {
@@ -1004,6 +1068,14 @@ function Get-AutoUpgradeRecoveryPlan {
         return [pscustomobject]@{ action = 'committed'; reason = 'transaction is committed' }
     }
 
+    $schemaProblems = @(Get-AutoUpgradeRecoverySchemaProblems -Record $Record)
+    if ($schemaProblems.Count -gt 0) {
+        return [pscustomobject]@{ action = 'manual'; reason = "unsupported recovery schema: $($schemaProblems -join '; ')" }
+    }
+    if ($phase -notin $script:RecoveryPhases) {
+        return [pscustomobject]@{ action = 'manual'; reason = "unknown transaction phase '$phase'; refusing to infer a recovery action" }
+    }
+
     $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container
     $candidateExists = Test-Path -LiteralPath $Record.candidatePath -PathType Container
     $quarantineExists = Test-Path -LiteralPath $Record.quarantinePath -PathType Container
@@ -1102,6 +1174,14 @@ function Get-AutoUpgradeRecoveryPlan {
     if ($phase -eq 'promoted' -and -not $quarantineExists) {
         return [pscustomobject]@{ action = 'manual'; reason = 'transaction claims promoted but quarantine is missing; refusing to classify production as never displaced' }
     }
+    if ($phase -eq 'promoting' -and -not $quarantineExists -and $candidateExists) {
+        $baseOwnershipRecorded = -not [string]::IsNullOrWhiteSpace([string](Get-RecordField -Record $Record -Name 'baseOwnershipFingerprint'))
+        if ($null -eq $ownership -or -not $ownership.fullFingerprintsPresent -or
+            -not $ownership.liveMatchesBase -or -not $baseOwnershipRecorded -or
+            -not $ownership.liveMatchesBaseOwnership) {
+            return [pscustomobject]@{ action = 'manual'; reason = 'promoting without quarantine has no complete proof that live is still the verified base' }
+        }
+    }
     if ($candidateExists) {
         return [pscustomobject]@{ action = 'abort'; reason = 'candidate exists but production was never displaced' }
     }
@@ -1133,6 +1213,10 @@ function Invoke-RollbackTransaction {
         [switch]$CloseFailed
     )
 
+    $schemaProblems = @(Get-AutoUpgradeRecoverySchemaProblems -Record $Record)
+    if ($CloseFailed -and $schemaProblems.Count -gt 0) {
+        throw "close-failed: $($schemaProblems -join '; ')"
+    }
     $plan = Get-AutoUpgradeRecoveryPlan -Record $Record
     if ($CloseFailed) {
         # Explicit human escape hatch for a failed transaction whose live directory cannot be
@@ -1314,7 +1398,9 @@ function Complete-Transaction {
     if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
     $health = Test-AutoUpgradePostcheckEvidence -Record $Record
     if (-not $health.ok) {
-        throw "commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')"
+        $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')")
+        $exception.Data['dshAutoUpgradeStatus'] = 'postcheck-required'
+        throw $exception
     }
 
     $Record.phase = 'committed'
@@ -1352,6 +1438,8 @@ Export-ModuleMember -Function @(
     'Set-AutoUpgradeCandidateFingerprint'
     'Complete-AutoUpgradeVerification'
     'Update-AutoUpgradeVerificationEvidence'
+    'Test-AutoUpgradeDurableFinalization'
+    'New-AutoUpgradeTransactionId'
     'Add-AutoUpgradeAttestationReference'
     'Get-AutoUpgradeActiveTransactions'
     'Get-AutoUpgradeLifecycleProblems'

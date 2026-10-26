@@ -165,6 +165,27 @@ try {
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$finalizeJson.next)) 'revert-finalize: recovery next command is provided'
     Assert-Match $finalizeJson.next 'Switch|Restore' 'revert-finalize: next points to a recovery entry'
 
+    # ------------------------------------------------------------ construction failure keeps the aborted T2 discoverable
+    $construction = New-RevertScenario -Name 'construction'
+    $cUpgrade = Complete-CommittedUpgrade -Scenario $construction
+    $t1Bytes = Get-Content -LiteralPath $cUpgrade.Record.recordPath -Raw
+    $blockedCandidateFile = Join-Path $cUpgrade.Record.quarantinePath 'payload.bin'
+    Set-Content -LiteralPath $blockedCandidateFile -Value 'locked candidate content' -Encoding utf8
+    $candidateLock = [System.IO.File]::Open($blockedCandidateFile, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    try {
+        $constructionRun = Invoke-Script @($revertScript, '-DshHome', $construction.home, '-TxnId', $cUpgrade.TxnId, '-Confirm')
+    } finally {
+        $candidateLock.Dispose()
+    }
+    $constructionJson = $constructionRun.json | ConvertFrom-Json
+    Assert-Equal 2 $constructionRun.code 'revert-construction: candidate fingerprint failure is reported'
+    Assert-True (-not [string]::IsNullOrWhiteSpace([string]$constructionJson.txnId)) 'revert-construction: the aborted T2 id is returned'
+    Assert-True ([bool]$constructionJson.changed) 'revert-construction: changed reflects the persisted draft'
+    $constructionRecord = Get-RecordFor -Scenario $construction -TxnId $constructionJson.txnId
+    Assert-Equal 'aborted' ([string]$constructionRecord.phase) 'revert-construction: draft converges to aborted'
+    Assert-Equal $t1Bytes (Get-Content -LiteralPath $cUpgrade.Record.recordPath -Raw) 'revert-construction: T1 record bytes are unchanged'
+    Assert-Match (Get-Content -LiteralPath (Join-Path $construction.live 'package.json') -Raw) '1\.1\.0' 'revert-construction: live is untouched'
+
     # ------------------------------------------------------------ stale source is refused without creating T2
     $stale = New-RevertScenario -Name 'stale'
     $sUpgrade = Complete-CommittedUpgrade -Scenario $stale

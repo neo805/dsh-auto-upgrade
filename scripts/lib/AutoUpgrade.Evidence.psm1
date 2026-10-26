@@ -15,7 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
-$script:PostcheckSuiteVersion = 1
+$script:PostcheckSuiteVersion = 2
 $script:PostcheckScene = 'live-candidate'
 
 function Get-EvidenceField {

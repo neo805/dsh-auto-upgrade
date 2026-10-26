@@ -1,6 +1,9 @@
 # 报告与入口文件规范
 
-## 扫描报告（`reports/<ts>-scan.md` / `.json`）
+## 扫描报告（`reports/<UTC ts>-scan.md` / `.json`）
+
+事件 id 使用 UTC 毫秒；同一毫秒已有 JSON/MD 或 baseline 时追加确定性 `-NN`。保留策略读取
+报告/基线内部的 `generatedAt` 排序，损坏或时间不可解析的文件保留并计入 `malformedSkipped`。
 
 三段式，缺一不可。
 
@@ -79,9 +82,11 @@ JSON 侧同一份数据，字段：
 Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestation，并由事务
 `attestations[]` 以 `path + sha256` 引用。至少校验：
 
-- `schemaVersion=1`、`type=postcheck`、`scene=live-candidate`、`probeSuite.id=boot-web-v1`；
+- `schemaVersion=1`、`type=postcheck`、`scene=live-candidate`、`probeSuite.id=boot-web-v1`、
+  `probeSuite.version=2`；
 - `txnId` / `profile` 与当前事务一致；
 - `result.status=passed`，且 `gateOk` 是真正的 JSON boolean `true`（字符串/数字不算）；
+- 带 token 的启动 URL 必须得到 HTTP 200 且 marker=true；401 只允许用于无 token 降级探针；
 - `artifactIdentity.liveOwnership` 与当前 live 重算值一致；
 - `hostDescriptor.executable` 与 `version` 非空；
 - `rawEvidencePath` 位于本 Home 的 attestations 下，且 `rawEvidenceHash` 匹配；

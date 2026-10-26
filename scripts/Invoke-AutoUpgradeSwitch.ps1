@@ -217,16 +217,6 @@ try {
     }
 
     if ($mode -eq 'Commit') {
-        if ([string]$record.phase -ne 'committed') {
-            $health = Test-AutoUpgradePostcheckEvidence -Record $record
-            if (-not $health.ok) {
-                Write-Result ([ordered]@{
-                        ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
-                        status = 'postcheck-required'
-                        error = "Commit requires passed postcheck evidence: $(@($health.problems) -join '; ')"
-                    }) 2
-            }
-        }
         $completion = Complete-Transaction -Record $record -JournalPath $journalPath
         $stateChanged = -not [bool]$completion.alreadyCommitted
         $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
@@ -363,6 +353,10 @@ try {
         }) 0
 } catch {
     $message = $_.Exception.Message
+    $failureStatus = $null
+    if ($null -ne $_.Exception.Data -and $_.Exception.Data.Contains('dshAutoUpgradeStatus')) {
+        $failureStatus = [string]$_.Exception.Data['dshAutoUpgradeStatus']
+    }
     if ($_.ScriptStackTrace) {
         $frame = ($_.ScriptStackTrace -split "`n" | Where-Object { $_ -match 'line \d+' } | Select-Object -First 1)
         if ($frame) { $message = "$message | $($frame.Trim())" }
@@ -402,6 +396,7 @@ try {
         next = $nextCommand
     }
     if ($entryError) { $failure.entryError = $entryError }
+    if ($failureStatus) { $failure.status = $failureStatus }
     Write-Result $failure 2
 } finally {
     Exit-AutoUpgradeLock -Lock $lock

@@ -5,6 +5,7 @@
 > **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
 > **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论；
 > R9 审查与任务设计）· DeepSeek-V4.1-Flash-1017 · 2026-10-26（R9 施工）
+> · DeepSeek-V4.1-Flash-1017 · 2026-10-27（R10 施工与交付）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -826,7 +827,8 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
   `profile/createdAt` 为准，删除范围不变。
 - capture 的 1 MiB 是 **1,048,576 个 UTF-16 字符/逻辑行** 的实现契约，不是 UTF-8
   字节上限；文档与兼容说明统一用这个口径。
-- attestation schema 仍为 v1、suite `boot-web-v1` version 1；新增的 planHash/livePath
+- attestation schema 仍为 v1；R9 交付时 suite `boot-web-v1` 为 version 1，R10 升到 version 2
+  以失效旧的 token+401 弱证据（见 §9.3）；新增的 planHash/livePath
   校验只让旧证据 fail closed，不改变合法证据的 schema。
 
 ### 9.2.3 R9 发布与实机证据
@@ -851,6 +853,55 @@ M0 **不做**：任何生产变更（无 stage/promote）、Desktop 安装、任
 - **plugin_check**：Web/Desktop 均只报告既有的无关 `dsh-excel-chat` 依赖范围问题。
 - Web 宿主在验证后按完整命令行确认并停止，恢复“测试前无 Web 宿主”的现场；未执行真实
   Verify/Switch/Commit/Revert，未 push/tag。
+
+### 9.3 R10 施工记录（2026-10-27，`0.1.2-rc.4`）
+
+R10 是 Kimi-K3.1-Pro 审查后的纯质量收束，不重开 A/B、本体升级、双端编排或新装流程。
+施工按测试先行，顺序如下：
+
+| # | 任务 | 落地结果 |
+|---|---|---|
+| R10.1 | 门禁与候选门后语义 | token URL + 401 必败，tokenless 401 才可存活；dump/boot 后、指纹前复跑 `Assert-CandidateShape`；Postcheck suite 升到 version 2，旧弱证据必须重跑 |
+| R10.2 | 恢复协议 fail-closed | RecoveryPlan 只接受 v4/v5 schema 与已知 phase；未来/不可解析 schema、未知 phase 返回 manual；`promoting` 缺 quarantine 的 abort 先证明 live=base；no-id Restore 复用 non-terminal+corrupt 语义 |
+| R10.3 | Revert 持久化与中断 | catch 用磁盘 record/report 推导 durable-finalized；构造前预分配 T2 id，构造失败仍返回真实 txnId/changed；新增四个真实 T2 kill 窗口 |
+| R10.4 | 无效部署源保护旧树 | 源根缺失、空源或必要入口缺失时 fail-closed，不替换 target、不写成功 stamp；provider 注册仍继续 |
+| R10.5 | 工件时间与保留 | Scan/Verify/Revert 使用共享 UTC event-id + 冲突后缀；retention 按 embedded `generatedAt/createdAt` 的 UTC 顺序；非法/不可解析证据保留并计数 |
+| R10.6 | Scan 报告契约 | IDictionary/PSCustomObject 均能渲染 `reasonKind`；表格 cell 转义管道与换行；corrupt+multiple-active 共用 attention descriptor |
+| R10.7 | 同决策点去重与守卫 | Scan 每次只解析一次宿主 descriptor；Revert 保留构造前唯一 source proof；Commit 保留内层唯一 health gate 并映射 `postcheck-required`；import detector 覆盖裸导入；新增 token/schema/durable mutation |
+
+**兼容与迁移**：transaction schema 仍为 v5，report schema v3，attestation schema v1；只把
+Postcheck `probeSuite.version` 从 1 升到 2。rc.3 及更早产生的 promoted suite-v1 证据不能
+直接 Commit，必须重跑 `-Switch -Postcheck`。Recovery 的 v4/v5 读取路径保持不变；未来 schema
+和未知 phase 只进入 manual，不会因“能解析路径”而执行 rename。
+
+**实现契约补充**：事件 id 形如 `<UTC yyyyMMdd-HHmmss-fff>[-NN]`；retention 无法解析
+`generatedAt/createdAt` 时保留文件并计入 `malformedSkipped`，不把未知年龄解释成最旧。
+token-bearing 启动 URL 的 401 是认证失败，不是 alive 证据；无 token 才允许 401 降级。
+
+**交付位置**：§9.3.1 记录本地测试与包哈希；§9.3.2 记录 Web/Desktop 安装与 RPC 证据。
+
+### 9.3.1 本地验证与包
+
+- `node --test "test/*.test.mjs"`：17/17。
+- `pwsh -File test/ps/Run-All.ps1`：15/15 文件、1,131/1,131 断言、exit 0。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.4.tgz`：24 文件，SHA-256
+  `9D82CB573B10C186014BB4418C8C54D4F113E958FE552FF45ED69785860222D5`。
+  最终文档包仅 Markdown 与候选包不同；其 SHA-256、24/24 安装比对写入
+  `$DSH_HOME/auto-upgrade/reports/rc4-delivery-evidence.json`，因为包无法包含自身哈希。
+- 调试安装目录（`.review-debug-*`、`*.tgz`）均被 gitignore，不进入提交。
+
+### 9.3.2 Web/Desktop 安装与 RPC
+
+- **Web**：备份 `auto-upgrade/install-backups/20261027-060147-web/`；安装 24/24 文件哈希
+  一致，profile patch 未改。RPC 会话 `session-fc1e3d88-0772-4603-b89a-901251fa68d2`
+  中 `dsh-auto-upgrade` modelInvocable=true、apply=false；只读扫描报告
+  `20261026-220631-688-scan.json`：`ok=true`、`phase=SCANNED`、`gatesOk=true`、
+  6 pending、1,464 ms，宿主启动 20,321 ms；验证后仅停止本次自管宿主。
+- **Desktop**：备份 `auto-upgrade/install-backups/20261027-060644-desktop/`；最终从 tgz
+  安装，24/24 文件一致、无 junction，`auto-upgrade-skill` 保持 `disabled: true`。
+  不宣称真实 Desktop 事务或出口验收。
+- `plugin_check` 在 Web/Desktop 只报告既有的无关 `dsh-excel-chat` peer 范围问题。
+- 未执行真实 Verify/Switch/Commit/Revert，未 push/tag。
 
 ---
 

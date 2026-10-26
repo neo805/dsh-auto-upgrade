@@ -1,13 +1,17 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, cp, mkdir } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import * as mod from "../lib/index.js";
 
 const pkgRoot = fileURLToPath(new URL("..", import.meta.url));
+
+function findModuleSpecifiers(source) {
+  return [...source.matchAll(/(?:\bfrom\s*|\bimport\s*\(\s*|\bimport\s*)["']([^"']+)["']/g)].map((m) => m[1]);
+}
 
 async function withTempDshHome(fn) {
   const tmp = await mkdtemp(join(tmpdir(), "au-deploy-"));
@@ -82,10 +86,26 @@ test("get() rejects an unknown candidate instead of returning another skill", as
   );
 });
 
+test("module specifier detector covers bare, named and dynamic imports", () => {
+  const sample = [
+    'import "@deepseek-ai/dsh-skill";',
+    'import { x } from "some-package";',
+    'export { y } from "another-package";',
+    'const lazy = import("node:fs");',
+  ].join("\n");
+  const specifiers = findModuleSpecifiers(sample);
+  assert.deepEqual(specifiers, [
+    "@deepseek-ai/dsh-skill",
+    "some-package",
+    "another-package",
+    "node:fs",
+  ]);
+});
+
 test("registrar imports nothing from @deepseek-ai (version-gate immunity)", async () => {
   const source = await readFile(`${pkgRoot}/lib/index.js`, "utf8");
   // Comments are allowed to explain the trap; actual module specifiers are not.
-  const specifiers = [...source.matchAll(/(?:from\s+|import\s*\(\s*)["']([^"']+)["']/g)].map((m) => m[1]);
+  const specifiers = findModuleSpecifiers(source);
   assert.deepEqual(specifiers.filter((s) => s.startsWith("@deepseek-ai/")), []);
   assert.deepEqual(specifiers.filter((s) => !s.startsWith("node:")), [], "only node: builtins may be imported");
 });
@@ -159,4 +179,43 @@ test("deployment failure is best-effort and never blocks skill registration", as
     assert.equal(registered, 1);
     assert.equal(existsSync(join(tmp, "auto-upgrade", ".scripts-version")), false, "a failed deployment must not write a success stamp");
   });
+});
+
+test("an invalid source tree never replaces the known-good executor", async () => {
+  for (const sourceMode of ["missing", "empty", "partial"]) {
+    await withTempDshHome(async (tmp) => {
+      mod.apply({ skills: { registerProvider() {} } });
+      const target = join(tmp, "auto-upgrade", "scripts");
+      const scan = join(target, "Invoke-AutoUpgradeScan.ps1");
+      const originalScan = await readFile(scan, "utf8");
+      const stampPath = join(tmp, "auto-upgrade", ".scripts-version");
+      const originalStamp = await readFile(stampPath, "utf8");
+
+      const pkg = await mkdtemp(join(tmpdir(), "au-bad-package-"));
+      try {
+        await cp(join(pkgRoot, "lib"), join(pkg, "lib"), { recursive: true });
+        await cp(join(pkgRoot, "package.json"), join(pkg, "package.json"));
+        await cp(join(pkgRoot, "skills"), join(pkg, "skills"), { recursive: true });
+        if (sourceMode !== "missing") {
+          await cp(join(pkgRoot, "scripts"), join(pkg, "scripts"), { recursive: true });
+        }
+        if (sourceMode === "empty") {
+          await rm(join(pkg, "scripts"), { recursive: true, force: true });
+          await mkdir(join(pkg, "scripts"));
+        }
+        if (sourceMode === "partial") {
+          await rm(join(pkg, "scripts", "Invoke-AutoUpgradeScan.ps1"));
+        }
+
+        const broken = await import(`${pathToFileURL(join(pkg, "lib", "index.js")).href}?case=${sourceMode}`);
+        let registered = 0;
+        broken.apply({ skills: { registerProvider() { registered += 1; } } });
+        assert.equal(registered, 1, `${sourceMode}: provider registration still succeeds`);
+        assert.equal(await readFile(scan, "utf8"), originalScan, `${sourceMode}: existing executor bytes are preserved`);
+        assert.equal(await readFile(stampPath, "utf8"), originalStamp, `${sourceMode}: success stamp is unchanged`);
+      } finally {
+        await rm(pkg, { recursive: true, force: true });
+      }
+    });
+  }
 });

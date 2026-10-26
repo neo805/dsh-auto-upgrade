@@ -145,9 +145,14 @@ try {
     Assert-True (-not $fatal.ok) 'boot: fatal activation log fails'
     Assert-Match $fatal.error 'fatal' 'boot: fatal log explained'
 
-    $unauth = With-Env @{ FAKE_BOOT_401 = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
-    Assert-True $unauth.ok 'boot: 401 remains alive'
-    Assert-Equal 401 $unauth.status 'boot: 401 status recorded'
+    $token401 = With-Env @{ FAKE_BOOT_401 = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True (-not $token401.ok) 'boot: a token-bearing startup URL cannot pass on 401'
+    Assert-Equal 401 $token401.status 'boot-token-401: status is still recorded'
+    Assert-Match $token401.error 'token' 'boot-token-401: the authentication failure is explicit'
+
+    $tokenless401 = With-Env @{ FAKE_BOOT_401 = '1'; FAKE_BOOT_NO_TOKEN = '1' } { Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 }
+    Assert-True $tokenless401.ok 'boot-tokenless: 401 remains the documented alive fallback'
+    Assert-Equal 401 $tokenless401.status 'boot-tokenless: 401 status recorded'
 
     $tokenBoot = With-Env @{ FAKE_BOOT_REQUIRE_TOKEN = '1' } {
         Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0

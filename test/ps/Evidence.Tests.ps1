@@ -104,6 +104,7 @@ try {
     Assert-Equal 0 $missingConfirm.code 'evidence: candidate promotion succeeds before health gate'
     $missingCommit = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Commit')
     Assert-Equal 2 $missingCommit.code 'evidence: Commit without Postcheck is refused'
+    Assert-Equal 'postcheck-required' (($missingCommit.json | ConvertFrom-Json).status) 'evidence: missing Postcheck is mapped to a structured status'
     Assert-Match $missingCommit.text 'postcheck|health|attestation' 'evidence: missing health evidence is named'
     $missingRecord = Get-ScenarioRecord -Scenario $missing -TxnId $mj.txnId
     Assert-Equal 'promoted' $missingRecord.phase 'evidence: refused Commit leaves the transaction promoted'
@@ -130,6 +131,7 @@ try {
     Assert-True (Test-Path -LiteralPath $att.path) 'evidence: attestation file exists'
     Assert-Equal (Get-FileHashHex -Path $att.path) $att.sha256 'evidence: attestation hash matches the file'
     $attDoc = Get-JsonFile -Path $att.path
+    Assert-Equal 2 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current boot probe suite version'
     Assert-Equal $pj.txnId ([string]$attDoc.txnId) 'evidence: attestation is bound to the transaction'
     Assert-Equal 'demo' ([string]$attDoc.profile) 'evidence: attestation is bound to the profile'
     Assert-Equal 'live-candidate' ([string]$attDoc.scene) 'evidence: attestation document scene matches'
@@ -262,7 +264,7 @@ try {
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
     $contractDoc = Get-JsonFile -Path $contractRef.path
-    $contractDoc['probeSuite']['version'] = 2
+    $contractDoc['probeSuite']['version'] = 3
     $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
     $suiteHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
     Assert-True (-not $suiteHealth.ok) 'evidence-suite: an unknown suite version is refused'

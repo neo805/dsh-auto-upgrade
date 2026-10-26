@@ -155,6 +155,28 @@ function New-ProfileSnapshot {
     }
 }
 
+function New-AutoUpgradeArtifactId {
+    <#
+    .SYNOPSIS  Allocate a UTC millisecond artifact id with a deterministic collision suffix.
+    .DESCRIPTION  Path templates contain `{id}`; every listed path must be free. The suffix is
+                  allocated only on a real collision, so normal evidence names stay stable.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Now,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$PathTemplates
+    )
+    $base = ([datetimeoffset]::Parse($Now)).ToUniversalTime().ToString('yyyyMMdd-HHmmss-fff')
+    for ($collision = 0; $collision -le 99; $collision++) {
+        $id = if ($collision -eq 0) { $base } else { "$base-$($collision.ToString('d2'))" }
+        $free = $true
+        foreach ($template in $PathTemplates) {
+            if (Test-Path -LiteralPath $template.Replace('{id}', $id)) { $free = $false; break }
+        }
+        if ($free) { return $id }
+    }
+    throw "artifact id: cannot allocate a collision-free id for $base after 99 attempts"
+}
+
 function Test-SnapshotIntegrity {
     param([Parameter(Mandatory = $true)][string]$SnapshotDir)
 
@@ -180,6 +202,12 @@ function Test-SnapshotIntegrity {
         if ((Get-FileHashHex -Path $file) -ne $entry.hash) { $bad.Add("$($entry.path): hash mismatch") }
     }
     return [pscustomobject]@{ ok = ($bad.Count -eq 0); checked = $checked; hashOnly = $hashOnly; mismatches = $bad.ToArray() }
+}
+
+function ConvertTo-MarkdownTableCell {
+    <# .SYNOPSIS Keep a dynamic value inside one GFM table cell. #>
+    param([AllowNull()][string]$Text)
+    return ([string]$Text -replace "`r`n|`r|`n", ' ').Replace('|', '\|')
 }
 
 function Write-ScanReport {
@@ -231,7 +259,13 @@ function Write-ScanReport {
         $lines.Add('|---|---|---|---|---|---|')
         foreach ($dep in $profile.dependencies) {
             $version = if ($dep.installed) { $dep.installed } else { '（未安装）' }
-            $lines.Add("| ``$($dep.name)`` | $($dep.kind) | $version | ``$($dep.spec)`` | $($dep.gate) | $($dep.decision) |")
+            $nameCell = ConvertTo-MarkdownTableCell -Text $dep.name
+            $kindCell = ConvertTo-MarkdownTableCell -Text $dep.kind
+            $versionCell = ConvertTo-MarkdownTableCell -Text $version
+            $specCell = ConvertTo-MarkdownTableCell -Text $dep.spec
+            $gateCell = ConvertTo-MarkdownTableCell -Text $dep.gate
+            $decisionCell = ConvertTo-MarkdownTableCell -Text $dep.decision
+            $lines.Add("| ``$nameCell`` | $kindCell | $versionCell | ``$specCell`` | $gateCell | $decisionCell |")
         }
         $lines.Add('')
     }
@@ -247,7 +281,13 @@ function Write-ScanReport {
         $lines.Add('（无）')
     } else {
         foreach ($item in $Result.pending) {
-            $kindLabel = if ($item.PSObject.Properties.Name -contains 'reasonKind' -and $item.reasonKind) { " [$($item.reasonKind)]" } else { '' }
+            $reasonKind = $null
+            if ($item -is [System.Collections.IDictionary]) {
+                if ($item.Contains('reasonKind')) { $reasonKind = [string]$item['reasonKind'] }
+            } elseif ($item.PSObject.Properties.Name -contains 'reasonKind') {
+                $reasonKind = [string]$item.reasonKind
+            }
+            $kindLabel = if (-not [string]::IsNullOrWhiteSpace($reasonKind)) { " [$reasonKind]" } else { '' }
             $lines.Add("- **$($item.item)**$kindLabel：$($item.why)")
             foreach ($note in $item.options) { $lines.Add("  - 可选：$note") }
         }
@@ -431,11 +471,12 @@ function Invoke-AutoUpgradeRetention {
     if (@($inventory.corruptPaths).Count -gt 0 -or $active.Count -gt 0) {
         return [pscustomobject]@{
             ok = $true; skipped = 'active-or-corrupt-transaction'
-            deleted = 0; errors = @()
+            deleted = 0; malformedSkipped = 0; errors = @()
         }
     }
 
     $errors = [System.Collections.Generic.List[string]]::new()
+    $malformedSkipped = 0
     $journalEntries = [System.Collections.Generic.List[object]]::new()
     $remove = {
         param([string]$Path, [string]$Root, [string]$Kind)
@@ -477,13 +518,23 @@ function Invoke-AutoUpgradeRetention {
             if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
             try {
                 $manifest = Get-JsonFile -Path $manifestPath
-                if ($null -eq $manifest -or -not $manifest.Contains('profile') -or -not $manifest.Contains('createdAt')) { continue }
-                $snapshots.Add([pscustomobject]@{ Path = $dir.FullName; Profile = [string]$manifest['profile']; CreatedAt = [string]$manifest['createdAt'] })
-            } catch { }
+                if ($null -eq $manifest -or -not $manifest.Contains('profile') -or -not $manifest.Contains('createdAt')) {
+                    $malformedSkipped++
+                    continue
+                }
+                $ticks = Get-AutoUpgradeUtcSortTicks -Value $manifest['createdAt']
+                if ($ticks -eq [long]::MinValue) {
+                    $malformedSkipped++
+                    continue
+                }
+                $snapshots.Add([pscustomobject]@{
+                        Path = $dir.FullName; Profile = [string]$manifest['profile']; Ticks = $ticks
+                    })
+            } catch { $malformedSkipped++ }
         }
         foreach ($profileGroup in @($snapshots | Group-Object Profile)) {
             foreach ($old in @($profileGroup.Group |
-                        Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.CreatedAt } } -Descending |
+                        Sort-Object -Property Ticks -Descending |
                         Select-Object -Skip $SnapshotLimit)) {
                 & $remove $old.Path $snapshotRoot 'snapshot'
             }
@@ -495,30 +546,65 @@ function Invoke-AutoUpgradeRetention {
     # outlive the other and a half-written event is ignored.
     $reportsDir = Join-Path $dataDir 'reports'
     if (Test-Path -LiteralPath $reportsDir -PathType Container) {
-        $groups = @(Get-ChildItem -LiteralPath $reportsDir -File |
-                Where-Object { $_.Name -match '^\d{8}-\d{6}(?:-\d{3})?-(?:scan|verify|revert)\.(?:json|md)$' } |
-                Group-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) } |
-                Where-Object {
-                    $jsonCount = @($_.Group | Where-Object { $_.Extension -eq '.json' }).Count
-                    $mdCount = @($_.Group | Where-Object { $_.Extension -eq '.md' }).Count
-                    ($jsonCount -eq 1 -and $mdCount -eq 1)
-                } |
-                Sort-Object Name -Descending)
-        foreach ($group in @($groups | Select-Object -Skip $ReportLimit)) {
-            foreach ($file in $group.Group) { & $remove $file.FullName $reportsDir 'report' }
+        $reportEvents = [System.Collections.Generic.List[object]]::new()
+        foreach ($group in @(Get-ChildItem -LiteralPath $reportsDir -File |
+                    Where-Object { $_.Name -match '^\d{8}-\d{6}(?:-\d{3})?(?:-\d{2})?-(?:scan|verify|revert)\.(?:json|md)$' } |
+                    Group-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) } |
+                    Where-Object {
+                        $jsonCount = @($_.Group | Where-Object { $_.Extension -eq '.json' }).Count
+                        $mdCount = @($_.Group | Where-Object { $_.Extension -eq '.md' }).Count
+                        ($jsonCount -eq 1 -and $mdCount -eq 1)
+                    })) {
+            $jsonFile = @($group.Group | Where-Object { $_.Extension -eq '.json' })[0]
+            try {
+                $document = Get-JsonFile -Path $jsonFile.FullName
+                if ($null -eq $document -or -not $document.Contains('generatedAt')) {
+                    $malformedSkipped++
+                    continue
+                }
+                $ticks = Get-AutoUpgradeUtcSortTicks -Value $document['generatedAt']
+                if ($ticks -eq [long]::MinValue) {
+                    $malformedSkipped++
+                    continue
+                }
+                $reportEvents.Add([pscustomobject]@{ Group = $group.Group; Ticks = $ticks; Name = $group.Name })
+            } catch { $malformedSkipped++ }
+        }
+        $orderedReports = @($reportEvents | Sort-Object -Property Ticks, Name -Descending)
+        foreach ($event in @($orderedReports | Select-Object -Skip $ReportLimit)) {
+            foreach ($file in $event.Group) { & $remove $file.FullName $reportsDir 'report' }
         }
     }
     & $flushJournal
 
     $baselineDir = Join-Path $dataDir 'baseline'
     if (Test-Path -LiteralPath $baselineDir -PathType Container) {
-        $baselines = @(Get-ChildItem -LiteralPath $baselineDir -File -Filter '*.json' | ForEach-Object {
-                if ($_.Name -match '^(?<profile>.+)-(?<stamp>\d{8}-\d{6}(?:-\d{3})?)\.json$') {
-                    [pscustomobject]@{ Path = $_.FullName; Profile = $Matches['profile']; Stamp = $Matches['stamp'] }
+        $baselines = [System.Collections.Generic.List[object]]::new()
+        foreach ($file in @(Get-ChildItem -LiteralPath $baselineDir -File -Filter '*.json')) {
+            if ($file.Name -notmatch '^(?<profile>.+)-(?<stamp>\d{8}-\d{6}(?:-\d{3})?(?:-\d{2})?)\.json$') { continue }
+            $nameProfile = $Matches['profile']
+            try {
+                $document = Get-JsonFile -Path $file.FullName
+                if ($null -eq $document -or -not $document.Contains('generatedAt')) {
+                    $malformedSkipped++
+                    continue
                 }
-            })
+                $ticks = Get-AutoUpgradeUtcSortTicks -Value $document['generatedAt']
+                if ($ticks -eq [long]::MinValue) {
+                    $malformedSkipped++
+                    continue
+                }
+                $profile = if ($document.Contains('profile') -and -not [string]::IsNullOrWhiteSpace([string]$document['profile'])) {
+                    [string]$document['profile']
+                } else {
+                    $nameProfile
+                }
+                $baselines.Add([pscustomobject]@{ Path = $file.FullName; Profile = $profile; Ticks = $ticks; Name = $file.Name })
+            } catch { $malformedSkipped++ }
+        }
         foreach ($profileGroup in @($baselines | Group-Object Profile)) {
-            foreach ($old in @($profileGroup.Group | Sort-Object Stamp -Descending | Select-Object -Skip $BaselineLimit)) {
+            $ordered = @($profileGroup.Group | Sort-Object -Property Ticks, Name -Descending)
+            foreach ($old in @($ordered | Select-Object -Skip $BaselineLimit)) {
                 & $remove $old.Path $baselineDir 'baseline'
             }
         }
@@ -550,6 +636,7 @@ function Invoke-AutoUpgradeRetention {
         ok          = ($errors.Count -eq 0)
         skipped     = $null
         deleted     = [int]$script:RetentionDeleted
+        malformedSkipped = [int]$malformedSkipped
         unjournaled = [int]$unjournaled
         errors      = $errors.ToArray()
     }
@@ -562,6 +649,7 @@ Export-ModuleMember -Function @(
     'Set-AutoUpgradeActiveTransaction'
     'Clear-AutoUpgradeActiveTransaction'
     'New-ProfileSnapshot'
+    'New-AutoUpgradeArtifactId'
     'Test-SnapshotIntegrity'
     'Write-ScanReport'
     'Format-AutoUpgradeCommand'

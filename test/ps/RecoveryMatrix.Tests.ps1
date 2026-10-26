@@ -5,6 +5,7 @@ $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
 
 $moduleRoot = Join-Path $PSScriptRoot '..\..\scripts\lib'
+$restoreScript = Join-Path $PSScriptRoot '..\..\scripts\Restore-AutoUpgrade.ps1'
 Import-Module (Join-Path $moduleRoot 'AutoUpgrade.Core.psm1') -Force
 Import-Module (Join-Path $moduleRoot 'AutoUpgrade.Evidence.psm1') -Force
 Import-Module (Join-Path $moduleRoot 'AutoUpgrade.Transaction.psm1') -Force
@@ -177,6 +178,103 @@ try {
     Assert-Equal 'close-rolled-back' $retryPlan.action 'restore-save-failure: retry converges instead of aborting a restored production path'
     Invoke-RollbackTransaction -Record $reloaded -JournalPath $restore.Journal
     Assert-Equal 'rolled-back' (Read-TransactionRecord -Path $restore.Record.recordPath).phase 'restore-save-failure: retry records rolled-back'
+
+    # ------------------------------------------------------------ unknown future schema never drives a rename
+    $futureRestore = New-RecoveryFixture -Name 'future-restore'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $futureRestore.Record.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($futureRestore.Live, $futureRestore.Record.quarantinePath)
+    $futureRestore.Record.phase = 'promoting'
+    $futureRestore.Record.schemaVersion = 6
+    Save-RecoveryRecord -Record $futureRestore.Record
+    $futureBytes = Get-Content -LiteralPath $futureRestore.Record.recordPath -Raw
+    $futurePlan = Get-AutoUpgradeRecoveryPlan -Record $futureRestore.Record
+    Assert-Equal 'manual' $futurePlan.action 'schema-future: restore-original is refused'
+    Assert-Match $futurePlan.reason 'schema' 'schema-future: unsupported version is named'
+    $futureError = $null
+    try { Invoke-RollbackTransaction -Record $futureRestore.Record -JournalPath $futureRestore.Journal } catch { $futureError = $_.Exception.Message }
+    Assert-True ($null -ne $futureError) 'schema-future: executor refuses the unsupported record'
+    Assert-True (-not (Test-Path -LiteralPath $futureRestore.Live)) 'schema-future: no live directory is fabricated'
+    Assert-True (Test-Path -LiteralPath $futureRestore.Record.quarantinePath) 'schema-future: quarantine evidence stays in place'
+    Assert-Equal $futureBytes (Get-Content -LiteralPath $futureRestore.Record.recordPath -Raw) 'schema-future: record bytes are unchanged'
+
+    $futureActivated = New-RecoveryFixture -Name 'future-activated'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $futureActivated.Record.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($futureActivated.Live, $futureActivated.Record.quarantinePath)
+    [System.IO.Directory]::Move($futureActivated.Candidate, $futureActivated.Live)
+    $futureActivated.Record.phase = 'promoted'
+    $futureActivated.Record.schemaVersion = 6
+    Save-RecoveryRecord -Record $futureActivated.Record
+    $futureActivatedPlan = Get-AutoUpgradeRecoveryPlan -Record $futureActivated.Record
+    Assert-Equal 'manual' $futureActivatedPlan.action 'schema-future: rollback-activated is refused'
+    $futureActivatedError = $null
+    try { Invoke-RollbackTransaction -Record $futureActivated.Record -JournalPath $futureActivated.Journal } catch { $futureActivatedError = $_.Exception.Message }
+    Assert-True ($null -ne $futureActivatedError) 'schema-future: activated executor refuses unknown schema'
+    Assert-True (-not (Test-Path -LiteralPath $futureActivated.Record.discardedPath)) 'schema-future: no discarded directory is fabricated'
+    Assert-True (Test-Path -LiteralPath $futureActivated.Record.quarantinePath) 'schema-future: activated original stays quarantined'
+
+    $v4Restore = New-RecoveryFixture -Name 'v4-restore'
+    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $v4Restore.Record.quarantinePath) | Out-Null
+    [System.IO.Directory]::Move($v4Restore.Live, $v4Restore.Record.quarantinePath)
+    $v4Restore.Record.phase = 'promoting'
+    $v4Restore.Record.schemaVersion = 4
+    Save-RecoveryRecord -Record $v4Restore.Record
+    $v4Plan = Get-AutoUpgradeRecoveryPlan -Record $v4Restore.Record
+    Assert-Equal 'restore-original' $v4Plan.action 'schema-v4: supported recovery remains available'
+    Invoke-RollbackTransaction -Record $v4Restore.Record -JournalPath $v4Restore.Journal
+    Assert-Equal 'rolled-back' (Read-TransactionRecord -Path $v4Restore.Record.recordPath).phase 'schema-v4: recovery completes'
+
+    # ------------------------------------------------------------ promoting cannot be aborted without base proof
+    foreach ($case in @(
+            @{ Name = 'promoting-base'; LiveState = 'base'; Expected = 'abort' },
+            @{ Name = 'promoting-candidate'; LiveState = 'candidate'; Expected = 'manual' },
+            @{ Name = 'promoting-foreign'; LiveState = 'foreign'; Expected = 'manual' }
+        )) {
+        $fixture = New-RecoveryFixture -Name $case.Name -LiveState $case.LiveState
+        $fixture.Record.phase = 'promoting'
+        Save-RecoveryRecord -Record $fixture.Record
+        $plan = Get-AutoUpgradeRecoveryPlan -Record $fixture.Record
+        Assert-Equal $case.Expected $plan.action "promoting/$($case.Name): recovery shape is classified correctly"
+        $before = Get-Content -LiteralPath $fixture.Record.recordPath -Raw
+        $errorText = $null
+        try { Invoke-RollbackTransaction -Record $fixture.Record -JournalPath $fixture.Journal } catch { $errorText = $_.Exception.Message }
+        if ($case.Expected -eq 'manual') {
+            Assert-True ($null -ne $errorText) "promoting/$($case.Name): executor refuses an ambiguous abort"
+            Assert-Equal $before (Get-Content -LiteralPath $fixture.Record.recordPath -Raw) "promoting/$($case.Name): record bytes are unchanged"
+            Assert-Equal 0 @(Get-ChildItem -LiteralPath (Split-Path -Parent $fixture.Record.quarantinePath) -Directory -Filter 'aborted-*' -ErrorAction SilentlyContinue).Count "promoting/$($case.Name): no abort evidence is invented"
+        } else {
+            Assert-Equal $null $errorText "promoting/$($case.Name): proved base can still abort"
+        }
+    }
+
+    # ------------------------------------------------------------ unknown phases are explicit manual, never no-op
+    $unknown = New-RecoveryFixture -Name 'unknown-phase'
+    $unknown.Record.phase = 'quantum'
+    Save-RecoveryRecord -Record $unknown.Record
+    $unknownBytes = Get-Content -LiteralPath $unknown.Record.recordPath -Raw
+    $unknownPlan = Get-AutoUpgradeRecoveryPlan -Record $unknown.Record
+    Assert-Equal 'manual' $unknownPlan.action 'phase-unknown: planner refuses to infer an action'
+    Assert-Match $unknownPlan.reason 'phase' 'phase-unknown: unknown phase is named'
+    $noIdRestore = Invoke-Script @($restoreScript, '-DshHome', $unknown.HomeDir)
+    $noIdJson = $noIdRestore.json | ConvertFrom-Json
+    Assert-Equal 2 $noIdRestore.code 'phase-unknown: no-id Restore does not report nothing to do'
+    Assert-Equal 'manual-recovery' $noIdJson.status 'phase-unknown: no-id Restore returns manual recovery'
+    Assert-Equal 'quantum' $noIdJson.phase 'phase-unknown: no-id Restore reports the real phase'
+    Assert-True (-not [bool]$noIdJson.changed) 'phase-unknown: no-id Restore reports no persisted change'
+    $namedRestore = Invoke-Script @($restoreScript, '-DshHome', $unknown.HomeDir, '-TxnId', $unknown.Record.txnId)
+    Assert-Equal 2 $namedRestore.code 'phase-unknown: named Restore also refuses'
+    Assert-Equal $unknownBytes (Get-Content -LiteralPath $unknown.Record.recordPath -Raw) 'phase-unknown: neither route writes the record'
+    Assert-True (Test-Path -LiteralPath $unknown.Candidate) 'phase-unknown: candidate stays in place'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath (Split-Path -Parent $unknown.Record.quarantinePath) -Directory -Filter 'aborted-*' -ErrorAction SilentlyContinue).Count 'phase-unknown: no abort evidence is fabricated'
+
+    $futureClose = New-RecoveryFixture -Name 'future-close-failed' -LiveState 'foreign'
+    Remove-Item -LiteralPath $futureClose.Candidate -Recurse -Force
+    $futureClose.Record.phase = 'failed'
+    $futureClose.Record.schemaVersion = 6
+    Save-RecoveryRecord -Record $futureClose.Record
+    $closeBytes = Get-Content -LiteralPath $futureClose.Record.recordPath -Raw
+    $futureCloseRun = Invoke-Script @($restoreScript, '-DshHome', $futureClose.HomeDir, '-TxnId', $futureClose.Record.txnId, '-CloseFailed')
+    Assert-Equal 2 $futureCloseRun.code 'schema-future: CloseFailed refuses an unsupported schema'
+    Assert-Equal $closeBytes (Get-Content -LiteralPath $futureClose.Record.recordPath -Raw) 'schema-future: CloseFailed leaves the record untouched'
 } finally {
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

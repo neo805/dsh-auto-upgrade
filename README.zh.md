@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.3`（DSH 基线 `0.2.1-rc.2`；R9 纯质量收束：恢复决策矩阵 fail-closed、Postcheck 证据完整绑定、标量凭据脱敏与保守 fast path、确定性 `candidate-content-v2`、UTC 快照排序、有界 capture 与安全引用的恢复命令；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.4`（DSH 基线 `0.2.1-rc.2`；R10 纯质量收束：token 感知启动门禁、门禁后候选形状复验、恢复 schema/phase fail-closed、持久化最终化判定、无效部署源保护旧执行器、UTC 工件时间与保留、Scan 报告一致性及同决策点去重；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -17,15 +17,15 @@
 | 能力 | 状态 |
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、结构校验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
+| 候选构建（隔离 home，自带 `node_modules`）、门禁前后结构复验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
 | 切换后复验：`-Postcheck` 启动 live 宿主并写出机器 attestation；失败自动回滚，Commit 必须有匹配的 passed 证据 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | 失效即拒绝：Switch 每次只接受一个动作；成功或失败的 DryRun 都不改业务状态；锁忙返回 `status=locked` | ✅ |
-| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/` | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
+| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；源树缺失/空/不完整时保留最后一份可用执行器 | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；按嵌入的 UTC 时间排序，非法证据保留，单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -33,10 +33,10 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.3` 由 **1,003 条 PowerShell 断言（14 个文件）+ 15 个 Node 测试**覆盖，包含
-R9 恢复决策矩阵、planHash/livePath/suite 版本证据绑定、writer 严格布尔、跨文化稳定的
-`candidate-content-v2`、UTC 快照排序、逐逻辑行 capture 上限、安全引用的恢复命令，以及原有
-生命周期、篡改、崩溃、Revert、retention 与执行器部署套件；Desktop 尚未执行真实事务。
+`0.1.2-rc.4` 由 **1,131 条 PowerShell 断言（15 个文件）+ 17 个 Node 测试**覆盖，包含
+R10 门后候选目标漂移、token 感知启动门/Postcheck suite v2、恢复 schema/phase fail-closed、
+Verify/Revert 持久化最终化、四个真实 T2 kill 窗口、无效部署源保护、UTC 工件时间、非法证据
+保留与 Scan 报告一致性；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -50,7 +50,7 @@ R9 恢复决策矩阵、planHash/livePath/suite 版本证据绑定、writer 严�
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.3.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.4.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -106,6 +106,9 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 - 在 `--port 0` 上做隔离启动：用启动行打印的**完整 URL**（含一次性 token）在内存中探活；
   带 token 时要求 HTTP 200 且出现 `__DSH_BOOT__`，无 token 的降级探针才保留 `401` 存活
   语义。证据 URL 不保留 query token。日志增量读取、内存有界，整门有时间上限和清理预算。
+  Postcheck suite 已升到 version 2：旧 token+401 路径产生的 v1 证据必须重跑。
+- 门禁前后各做一次候选形状复验；boot 期间改写 exact 目标或删除声明依赖的候选不能进入
+  verified/promote。
 - **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
   peer 无法解析、宿主版本未知同样是 `unknown`，但各有 kind 并进入待决队列，不再被
   “无风险”文案掩盖。
@@ -132,7 +135,7 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 ## 已知边界
 
 - `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
-- Postcheck 当前是 `boot-web-v1` 级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康。
+- Postcheck 当前是 `boot-web-v1`（suite version 2）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
   **M1 未完成范围**，不是 M2；当前已决定暂缓开工。
