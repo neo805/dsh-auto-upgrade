@@ -52,7 +52,7 @@ try {
     Assert-File (Join-Path $quarantine 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'switch: original quarantined'
 
     # ------------------------------------------------------------ restore
-    $r = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId)
+    $r = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId, '-DshCommand', $stub)
     $rj = $r.json | ConvertFrom-Json
     Assert-Equal 0 $r.code 'restore: exit 0'
     Assert-Equal 'rolled-back' $rj.phase 'restore: phase rolled-back'

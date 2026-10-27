@@ -54,7 +54,30 @@ or explicitly retired; it must not be silently dropped from a release report.
   matrix is made the single source of routing.
 - **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
   host starts and answers; it does not prove the normal host restarted, tool-level function,
-  A/B equivalence or Desktop/Electron health.
+  A/B equivalence or Desktop/Electron health. The `live-base` rollback probe has the same limit.
+- **Postcheck evidence is sampled, not continuous.** The attestation binds live ownership before
+  Commit or after rollback, but it cannot detect a full `candidate → foreign → candidate` ABA
+  change that starts and finishes between finite identity reads. A complete fix needs continuous
+  filesystem write monitoring or host-internal evidence; adding more start/end hashes alone does
+  not solve ABA.
+- **The live-base probe preserves only the two runtime-only manifests.** `settings.yaml` and
+  `compatibility.json` are saved and restored around the rollback health boot so the temporary
+  host does not leave those writes in production. Restoration itself is best-effort: if those
+  writes fail, there is no separate runtime-restore alert, though package/patch-layer changes still
+  fail the ownership check. Other files a plugin writes during the probe are outside this cleanup
+  contract.
+- **Candidate content is hashed more than once per successful Verify.** Identity freeze,
+  finalization, DryRun and Confirm each recompute a whole-tree hash at separate safety boundaries.
+  The cheap manifest/ownership duplication was removed in rc.5, but full candidate-content
+  hashing still needs a representative latency/call-count measurement before caching or reuse.
+- **Rollback health reports timing; it does not hard-guarantee AC-4's 10-second target.** The
+  restored-base boot probe and bounded process cleanup can exceed the nominal target. rc.5 records
+  `physicalMs`, `healthMs` and `totalMs` rather than presenting a rename-only measurement as total
+  rollback time.
+- **Snapshot staging crash residue is counted, not garbage-collected.** Publication is atomic and
+  same-run staging failures are removed, but a process kill can leave a `.staging-*` directory.
+  Retention counts a manifest-less leftover as malformed evidence and preserves it for inspection;
+  no automatic deletion is performed.
 - **M1 lifecycle scope is one outer Home.** A single non-terminal transaction is enforced
   per outer `$DSH_HOME`; per-profile epochs or multi-transaction orchestration are not
   implemented.
@@ -65,20 +88,22 @@ or explicitly retired; it must not be silently dropped from a release report.
   missing-state fallback can enumerate `tx/*.json` twice. Records are small and the command
   lock prevents races, so a single-pass inventory refactor is deferred until record counts or
   measured latency justify it.
-- **Snapshot hash/copy is not atomic against a concurrently running host.** The manifest is
-  built from live bytes before small files are copied. Snapshots are evidence, not an automatic
+- **Snapshot hashing and copying are not atomic against a concurrently running host.** The
+  manifest is built from live bytes before small files are copied; rc.5 makes *publication* atomic
+  but does not freeze the source files across hash/copy. Snapshots are evidence, not an automatic
   restore source; rework this before snapshot replay is introduced.
 - **Online scan semantics remain unresolved.** A failed registry lookup can still look like
   "no update", plugin comparison uses `latest` only, and dump-gate/decision/pending branches
-  are not one decision matrix. Offline remains the default; fix before scheduled online
-  automation.
+  are not one decision matrix. The optional DSH-core update pending item still omits the
+  `reasonKind` carried by plugin pending items. Offline remains the default; fix before
+  scheduled online automation.
 - **Candidate completeness is allowlist-based.** Verify copies the shared manifest list,
   not every possible profile file. Unknown live-only files are neither copied nor rejected
   as a class; a profile outside the supported layout still needs an explicit inventory check.
-- **Legacy rc.4/rc.5 transactions have no ownership fingerprints.** They are never used for
-  automatic live-touching Confirm/Commit/Rollback. An in-flight or failed rc.4/rc.5 transaction
-  should be finished or restored before installing rc.6; otherwise named Restore reports
-  explicit manual recovery.
+- **Legacy `0.1.1-rc.4`/`rc.5` transactions have no ownership fingerprints.** They are never used
+  for automatic live-touching Confirm/Commit/Rollback. An in-flight or failed legacy transaction
+  should be finished or restored before installing a later release; otherwise named Restore
+  reports explicit manual recovery.
 - **Host descriptor is not unified.** Postcheck attestations now record the actual gate
   executable and resolved host version, but candidate installs still resolve node/pnpm
   separately. A custom `-DshCommand` or unusual portable layout can mix installations; a
@@ -127,26 +152,41 @@ or explicitly retired; it must not be silently dropped from a release report.
   there is no active transaction, then re-run Verify for any legacy candidate that must proceed.
 - Snapshot ids use `<profile>.<UTC yyyyMMddHHmmssfff>-<contentHash8>`; an identical instant and
   content receives a deterministic `-NN` suffix rather than overwriting the earlier directory.
-  Scan/Verify/Revert report and baseline ids also use UTC milliseconds plus a deterministic
-  `-NN` suffix on collision. Retention prefers parsed UTC timestamps embedded in the evidence
-  (`createdAt` / `generatedAt`); malformed or unparsable evidence is preserved, counted in
-  `malformedSkipped`, and never treated as the oldest deletable item. Legacy names remain
-  readable.
+  Files and `manifest.json` are published from `.staging-*` by one directory move. Scan/Verify/
+  Revert report and baseline ids also use UTC milliseconds plus a deterministic `-NN` suffix on
+  collision. Retention prefers parsed UTC timestamps embedded in the evidence
+  (`createdAt` / `generatedAt`); malformed, manifest-less or unparsable evidence is preserved,
+  counted in `malformedSkipped`, and never treated as the oldest deletable item. Legacy names
+  remain readable.
 - Dump/boot capture accepts at most 1,048,576 UTF-16 characters per logical output line, checked
   both for every completed line and for the trailing carry. This is a character limit, not a
   UTF-8 byte limit.
 - Candidate verification report schema: v3 (pending → final publication bound to
   txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
   the transaction's `revertOf` and `revertSource.sourceTxnId`).
-- Postcheck attestations: schema v1, suite `boot-web-v1` version 2. A startup URL containing
-  `token=` requires HTTP 200 plus `__DSH_BOOT__`; only a token-less probe may use the 401-alive
-  fallback. Suite-v1 evidence from the older token+401 acceptance path must be regenerated.
-  Authorization flags
-  (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw
+- Postcheck attestations: schema v1, suite `boot-web-v1` version 2, scene `live-candidate` for
+  Commit eligibility and `live-base` for post-rollback health. A startup URL containing `token=`
+  requires HTTP 200 plus `__DSH_BOOT__`; only a token-less probe may use the 401-alive fallback.
+  Suite-v1 evidence from the older token+401 acceptance path must be regenerated. Authorization
+  flags (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw
   `gate.ok`/`gate.marker`) must be real JSON booleans; string or numeric spellings are rejected
-  both at the writer boundary and during Commit validation. The canonical plan hash and
-  `artifactIdentity.livePath` are part of the validated binding.
+  both at the writer boundary and during Commit validation. The canonical plan hash,
+  `artifactIdentity.livePath` and ownership expected for the selected scene (candidate for
+  `live-candidate`, base for `live-base`) are part of the validated binding.
 - Recovery CLI: a `failed` transaction without a provable base requires the explicit
   `Restore-AutoUpgrade.ps1 -CloseFailed` decision; it refuses when live is missing or a
-  candidate remains.
+  candidate remains. Restore and Switch Rollback accept `-DshCommand`; optional
+  `HealthTimeoutMs / HealthProbeTimeoutSeconds / HealthSettleSeconds / HealthCleanupBudgetMs`
+  are exposed by Restore. The CLI reports `rollback.physicalMs`, `healthMs`, `totalMs` and
+  `healthStatus` (`passed`, `failed`, `unknown` or `not-run`).
+- CLI contract: an invalid explicit `-DshHome` returns one privacy-safe JSON line and exit 1.
+  Expected gate/precondition failures exit 2, lock/argument conflicts exit 3, and unreadable
+  state or unexpected I/O exits 1. DryRun applies the same lifecycle ownership decision as the
+  corresponding mutation.
+- `Get-ProfileIdentitySnapshot` reads the manifest allowlist once and derives both
+  `manifest-v1` and `ownership-v1`. The published fingerprints and their documented file order
+  remain unchanged; Promote requires both the base manifest and base ownership to match live.
+- npm partial comparators (`>=1.2`, `>1.2`, `<=1.2`, `<1.2`, major-only forms) use npm release
+  boundaries while retaining this project's explicit prerelease participation. They are not a
+  byte-for-byte match to node-semver's default prerelease exclusion.
 - No runtime npm dependencies and no `@deepseek-ai/*` import in the registrar.

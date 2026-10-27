@@ -22,8 +22,13 @@ function Send-FakeBootResponse {
     $hasToken = $requestLine -match '[?&]token=fake(?:\s|&|$)'
     $tokenRejected = $env:FAKE_BOOT_REQUIRE_TOKEN -and -not $hasToken
     $unauthorized = $env:FAKE_BOOT_401 -or $tokenRejected
+    $failOnce = $false
+    if ($env:FAKE_BOOT_FAIL_ONCE_FILE -and -not (Test-Path -LiteralPath $env:FAKE_BOOT_FAIL_ONCE_FILE)) {
+        Set-Content -LiteralPath $env:FAKE_BOOT_FAIL_ONCE_FILE -Value 'failed-once' -Encoding utf8
+        $failOnce = $true
+    }
     $status = if ($unauthorized) { '401 Unauthorized' } else { '200 OK' }
-    $body = if ($env:FAKE_BOOT_NO_MARKER -or $unauthorized) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
+    $body = if ($env:FAKE_BOOT_NO_MARKER -or $unauthorized -or $failOnce) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
     $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
     $stream.Write($bytes, 0, $bytes.Length)
@@ -38,6 +43,12 @@ if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_OUTPUT -eq 'empty') { exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'garbage') { Write-Output 'this is not a yaml sequence'; exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'mapping') { Write-Output 'id: fake-row'; exit 0 }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'two-documents') {
+        Write-Output '---'
+        Write-Output '---'
+        Write-Output '- id: fake-row'
+        exit 0
+    }
     if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX -or $env:FAKE_DUMP_LARGE_WARNING) {
         if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX) { [Console]::Out.WriteLine('not a yaml sequence before the retained tail') }
         if ($env:FAKE_DUMP_LARGE_WARNING) { [Console]::Out.WriteLine('# patch: entry ghost-row not found') }

@@ -5,6 +5,10 @@ param(
 # Deterministic successful `pnpm install` stand-in. It materialises the candidate package
 # declared by the fixture manifest and records the cwd/arguments for assertions.
 $cwd = (Get-Location).Path
+if ($env:FAKE_PNPM_OVERLONG_LINE) {
+    [Console]::Out.WriteLine('- ' + ('x' * 1048577))
+    [Console]::Out.Flush()
+}
 if ($env:FAKE_PNPM_LOG) {
     @{ cwd = $cwd; arguments = @($Rest) } | ConvertTo-Json -Compress | Set-Content -LiteralPath $env:FAKE_PNPM_LOG -Encoding utf8
 }

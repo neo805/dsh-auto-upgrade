@@ -82,7 +82,15 @@ function Get-HighestTagVersion {
 
 $started = Get-Date
 $now = $started.ToString('o')
-$resolvedHome = Resolve-DshHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+if (-not $homeResolution.ok) {
+    $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
+            ok = $false; phase = 'SCANNING'; status = 'invalid-home'; error = $homeResolution.error
+        }) -OutputPath $OutputPath -Code 1
+    Write-Output $failed.Json
+    exit $failed.Code
+}
+$resolvedHome = $homeResolution.path
 
 # `pwsh -File ... -Profiles web,desktop` arrives as one comma-joined string, so normalize here.
 $profileList = @($Profiles |

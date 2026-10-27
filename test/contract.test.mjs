@@ -66,6 +66,7 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     "scripts/Invoke-AutoUpgradeRevert.ps1",
     "scripts/lib/AutoUpgrade.Core.psm1",
     "scripts/lib/AutoUpgrade.Evidence.psm1",
+    "scripts/lib/AutoUpgrade.Health.psm1",
     "README.md",
     "README.zh.md",
     "CHANGELOG.md",
@@ -78,5 +79,5 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
     assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
   }
-  assert.equal(pack.entryCount, 24, "packaged file count changed; update the reviewed baseline deliberately");
+  assert.equal(pack.entryCount, 25, "packaged file count changed; update the reviewed baseline deliberately");
 });

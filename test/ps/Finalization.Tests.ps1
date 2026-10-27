@@ -63,6 +63,47 @@ try {
     Assert-Equal (Get-FileHashHex -Path $verifyRecord.reportPath) ([string]$verifyRecord.reportHash) 'verify-finalization: final report hash still matches'
     Assert-True (Test-AutoUpgradeDurableFinalization -Record $verifyRecord) 'verify-finalization: durable helper agrees with disk'
     Assert-Match ([string]$verifyJson.next) 'Invoke-AutoUpgradeSwitch\.ps1.*-DryRun' 'verify-finalization: next command can continue the verified transaction'
+    $verifyEntryText = Get-Content -LiteralPath (Join-Path $verifyHome 'AUTO-UPGRADE-START-HERE.md') -Raw
+    Assert-True ($verifyEntryText -notmatch 'FINALIZING') 'verify-finalization: durable entry does not remain FINALIZING'
+    Assert-Match $verifyEntryText ([regex]::Escape([string]$verifyJson.txnId)) 'verify-finalization: repaired entry keeps the transaction id'
+    Assert-Match $verifyEntryText 'VERIFIED|最终化|收尾' 'verify-finalization: repaired entry describes the durable state'
+    Assert-Match $verifyEntryText 'Invoke-AutoUpgradeSwitch\.ps1.*-DryRun' 'verify-finalization: repaired entry points to Switch DryRun'
+
+    # A failure before durable evidence finalization must not leave a successful-looking report.
+    $injectedFinalize = Join-Path $tmp 'injected-finalize'
+    Copy-Item -LiteralPath $sourceScripts -Destination $injectedFinalize -Recurse
+    $injectedFinalizeTransaction = Join-Path $injectedFinalize 'lib\AutoUpgrade.Transaction.psm1'
+    $finalizeText = [System.IO.File]::ReadAllText($injectedFinalizeTransaction)
+    $finalizeJournalBlock = @'
+    Add-JournalEntry -Path $JournalPath -Phase $VerificationLevel -Target $Record.txnId -Op 'verify.finalize' -Ok $true -Detail @{
+        readyToPromote = [bool]$ReadyToPromote
+        reportHash     = $ReportHash
+    }
+'@
+    if (-not $finalizeText.Contains($finalizeJournalBlock)) {
+        throw 'pre-finalization injection could not find the verify.finalize journal append'
+    }
+    $finalizeText = $finalizeText.Replace($finalizeJournalBlock, "    throw 'injected pre-durable verify.finalize journal failure'`n")
+    [System.IO.File]::WriteAllText($injectedFinalizeTransaction, $finalizeText)
+    $injectedFinalizeVerify = Join-Path $injectedFinalize 'Invoke-AutoUpgradeVerify.ps1'
+    $preFinalHome = Join-Path $tmp 'pre-final-home'
+    $preFinalLive = Join-Path $preFinalHome 'profiles\demo'
+    New-Item -ItemType Directory -Force -Path $preFinalLive | Out-Null
+    Set-Content -LiteralPath (Join-Path $preFinalLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $preFinalLive 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    $preFinalRun = Invoke-Script @($injectedFinalizeVerify, '-DshHome', $preFinalHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $verifyCandidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $preFinalJson = $preFinalRun.json | ConvertFrom-Json
+    Assert-Equal 1 $preFinalRun.code 'pre-finalization: unexpected journal failure exits 1'
+    Assert-Equal 'failed' ([string]$preFinalJson.phase) 'pre-finalization: transaction converges to failed'
+    Assert-True (-not [bool]$preFinalJson.ok) 'pre-finalization: CLI is not ok'
+    $preFinalRecord = Read-TransactionRecord -Path (Join-Path $preFinalHome "auto-upgrade\tx\$($preFinalJson.txnId).json")
+    Assert-Equal 'failed' ([string]$preFinalRecord.phase) 'pre-finalization: persisted record is failed'
+    $preFinalReport = Get-JsonFile -Path ([string]$preFinalRecord.reportPath)
+    Assert-Equal $false ([bool]$preFinalReport.ok) 'pre-finalization: failed report does not stay ok=true'
+    Assert-Equal $true ([bool]$preFinalReport.gatePassed) 'pre-finalization: report preserves the actual gate result'
+    Assert-Equal 'failed' ([string]$preFinalReport.verificationLevel) 'pre-finalization: report level is failed'
+    Assert-True (-not [bool]$preFinalReport.readyToPromote) 'pre-finalization: failed report is not promotable'
+    Assert-True (-not [bool]$preFinalReport.evidenceComplete) 'pre-finalization: failed report has incomplete evidence'
 
     # ------------------------------------------------------------ Revert keeps a finalized T2 and immutable T1
     $revertHome = Join-Path $tmp 'revert-home'
@@ -94,7 +135,7 @@ try {
 
     $revertRun = Invoke-Script @($injectedRevert, '-DshHome', $revertHome, '-TxnId', 'T1', '-Confirm')
     $revertJson = $revertRun.json | ConvertFrom-Json
-    Assert-Equal 2 $revertRun.code 'revert-finalization: the injected journal failure exits 2'
+    Assert-Equal 1 $revertRun.code 'revert-finalization: the injected journal failure exits 1'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$revertJson.txnId)) 'revert-finalization: the finalized T2 id is returned'
     Assert-Match ([string]$revertJson.next) 'Invoke-AutoUpgradeSwitch\.ps1.*-DryRun' 'revert-finalization: next command can continue T2'
     $t2 = Read-TransactionRecord -Path (Join-Path $revertData "tx\$($revertJson.txnId).json")

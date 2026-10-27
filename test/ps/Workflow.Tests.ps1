@@ -116,9 +116,9 @@ try {
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'lock: blocked confirm leaves live untouched'
     $blockedCommit = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit')
     Assert-Equal 3 $blockedCommit.code 'lock: commit blocked'
-    $blockedRestore = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId)
+    $blockedRestore = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj1.txnId)
     Assert-Equal 3 $blockedRestore.code 'lock: restore blocked'
-    $blockedRestoreDry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-DryRun')
+    $blockedRestoreDry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj1.txnId, '-DryRun')
     Assert-Equal 3 $blockedRestoreDry.code 'lock: restore dry-run also respects the transaction lock'
     Assert-True (Test-Path (Join-Path $fixtureHome "auto-upgrade\shadow\$($vj1.txnId)")) 'lock: blocked restore keeps candidate'
     Exit-AutoUpgradeLock -Lock $lock
@@ -187,16 +187,16 @@ try {
     Assert-Equal $vj2.txnId (Get-AutoUpgradeState -DshHome $fixtureHome).activeTransaction 'old-commit: newer active pointer is preserved'
     $lock = Enter-AutoUpgradeLock -Path $lockPath
     Assert-True ($null -ne $lock) 'lock: reacquired for rollback test'
-    $blockedRollback = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Rollback')
+    $blockedRollback = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Rollback', '-DshCommand', $stub)
     Assert-Equal 3 $blockedRollback.code 'lock: rollback blocked'
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.2.0"}}' 'lock: blocked rollback leaves live candidate in place'
     Exit-AutoUpgradeLock -Lock $lock
     $lock = $null
-    $dry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-DryRun')
+    $dry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj2.txnId, '-DryRun')
     $dryj = $dry.json | ConvertFrom-Json
     Assert-Equal 0 $dry.code 'workflow: restore dry-run exit 0'
     Assert-Equal 'rollback-activated' $dryj.action 'workflow: restore dry-run predicts the actual action'
-    $r2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Rollback')
+    $r2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Rollback', '-DshCommand', $stub)
     Assert-Equal 0 $r2.code 'workflow: rollback exit 0'
     $entry = Get-Content $entryPath -Raw
     Assert-Match $entry '已回滚' 'entry: rollback writes rolled-back state'
@@ -221,7 +221,7 @@ try {
     Assert-True (-not $vReport3.evidenceComplete) 'verify-report: failed gate has incomplete evidence'
     $v3MdPath = [System.IO.Path]::ChangeExtension($vReport3Path, '.md')
     Assert-Match (Get-Content -LiteralPath $v3MdPath -Raw) '验证级别：failed' 'verify-report: failed markdown states failed, not pending'
-    $r3 = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome)
+    $r3 = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub)
     Assert-Equal 0 $r3.code 'workflow: restore auto-selects a failed candidate'
     $rj3 = $r3.json | ConvertFrom-Json
     Assert-Equal 'aborted' $rj3.phase 'workflow: failed candidate aborted'
@@ -233,13 +233,13 @@ try {
     Assert-Equal 0 $v4.code 'entry-current: fourth verify succeeds'
     $s4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Confirm')
     Assert-Equal 0 $s4.code 'entry-current: fourth transaction promoted'
-    $oldNoop = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj3.txnId)
+    $oldNoop = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj3.txnId)
     $oldNoopj = $oldNoop.json | ConvertFrom-Json
     Assert-Equal 0 $oldNoop.code 'entry-current: old terminal restore is a successful no-op'
     Assert-True (-not $oldNoopj.changed) 'entry-current: old terminal restore reports changed=false'
     $entry = Get-Content $entryPath -Raw
     Assert-Match $entry ([regex]::Escape($vj4.txnId)) 'entry-current: old no-op keeps the newer transaction in the entry file'
-    $cleanup4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Rollback')
+    $cleanup4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Rollback', '-DshCommand', $stub)
     Assert-Equal 0 $cleanup4.code 'entry-current: fourth transaction rolled back for cleanup'
 
     # ------------------------------------------------------------ rehearsal is never promotable
@@ -255,7 +255,7 @@ try {
     Assert-True (-not $vRehearsalReport.readyToPromote) 'rehearsal-report: report is never promotable'
     $rehearsalDry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vRehearsalj.txnId, '-DryRun')
     Assert-Equal 2 $rehearsalDry.code 'rehearsal: Switch refuses to preview promotion'
-    $rehearsalCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vRehearsalj.txnId)
+    $rehearsalCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vRehearsalj.txnId)
     Assert-Equal 0 $rehearsalCleanup.code 'rehearsal: candidate can be aborted'
 
     # ------------------------------------------------------------ incomplete candidate is rejected before gates
@@ -267,7 +267,7 @@ try {
     $badShapej = $badShape.json | ConvertFrom-Json
     Assert-Equal 'failed' $badShapej.phase 'candidate-shape: transaction is failed'
     Assert-Match $badShapej.error 'missing declared dependencies' 'candidate-shape: failure names the missing dependency'
-    $badShapeCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $badShapej.txnId)
+    $badShapeCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $badShapej.txnId)
     Assert-Equal 0 $badShapeCleanup.code 'candidate-shape: failed transaction is aborted before the next verify'
 
     $candidateMismatch = Join-Path $tmp 'candidate-mismatch'
@@ -279,7 +279,7 @@ try {
     Assert-Equal 2 $mismatch.code 'candidate-version: mismatched installed version fails'
     Assert-Equal 'failed' $mismatchj.phase 'candidate-version: transaction is failed'
     Assert-Match $mismatchj.error 'does not satisfy requested' 'candidate-version: mismatch is explicit'
-    $mismatchCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $mismatchj.txnId)
+    $mismatchCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $mismatchj.txnId)
     Assert-Equal 0 $mismatchCleanup.code 'candidate-version: failed transaction is aborted before the next verify'
 
     $candidateTag = Join-Path $tmp 'candidate-tag'
@@ -290,7 +290,7 @@ try {
     $tagj = $tagRun.json | ConvertFrom-Json
     Assert-Equal 2 $tagRun.code 'candidate-version: moving dist-tag fails'
     Assert-Match $tagj.error 'moving dist-tag' 'candidate-version: dist-tag reason is explicit'
-    $tagCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $tagj.txnId)
+    $tagCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $tagj.txnId)
     Assert-Equal 0 $tagCleanup.code 'candidate-version: dist-tag transaction is aborted before the next verify'
 
     # ------------------------------------------------------------ install timeout releases the transaction lock
@@ -305,7 +305,7 @@ try {
     $lockAfterTimeout = Enter-AutoUpgradeLock -Path $lockPath
     Assert-True ($null -ne $lockAfterTimeout) 'install-timeout: transaction lock is released'
     if ($null -ne $lockAfterTimeout) { Exit-AutoUpgradeLock -Lock $lockAfterTimeout }
-    $hangCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $hangj.txnId)
+    $hangCleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $hangj.txnId)
     Assert-Equal 0 $hangCleanup.code 'install-timeout: failed candidate can be aborted'
 
     # ------------------------------------------------------------ restore reports a physical change even if entry persistence fails
@@ -320,17 +320,17 @@ try {
     Assert-Equal 0 $s5.code 'restore-truth: fifth transaction promoted'
     $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     try {
-        $r5 = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj5.txnId)
+        $r5 = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj5.txnId)
     } finally {
         $entryLock.Dispose()
     }
     $rj5 = $r5.json | ConvertFrom-Json
-    Assert-Equal 2 $r5.code 'restore-truth: failed entry write returns failure'
+    Assert-Equal 1 $r5.code 'restore-truth: failed entry write returns failure'
     Assert-True $rj5.changed 'restore-truth: changed reflects the completed rollback'
     Assert-Equal 'rolled-back' $rj5.phase 'restore-truth: reported phase matches disk'
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' 'restore-truth: live is restored before the entry write fails'
 
-    $r5Retry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj5.txnId)
+    $r5Retry = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj5.txnId)
     $rj5Retry = $r5Retry.json | ConvertFrom-Json
     Assert-Equal 0 $r5Retry.code 'restore-retry: terminal noop repairs after entry failure'
     Assert-True $rj5Retry.changed 'restore-retry: repair is reported as a change'
@@ -350,7 +350,7 @@ try {
     Assert-True ($v6Raw -notmatch 'Sample') 'verify-redaction: foreign user path is replaced'
     Assert-True ($v6Raw -notmatch [regex]::Escape($fixtureHome)) 'verify-redaction: custom home is replaced'
     Assert-Match $v6Raw '\$DSH_HOME' 'verify-redaction: placeholder is persisted'
-    $v6Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj6.txnId)
+    $v6Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj6.txnId)
     Assert-Equal 0 $v6Cleanup.code 'verify-redaction: rehearsal is aborted before the next verify'
 
     # ------------------------------------------------------------ gate-written candidate manifests stay promotable
@@ -372,7 +372,7 @@ try {
     $dryj7 = $dry7.json | ConvertFrom-Json
     Assert-Equal 0 $dry7.code 'boot-write: dry-run accepts the final candidate fingerprint'
     Assert-True $dryj7.canExecute 'boot-write: candidate remains promotable after gate writes'
-    $v7Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj7.txnId)
+    $v7Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj7.txnId)
     Assert-Equal 0 $v7Cleanup.code 'boot-write: candidate can be aborted'
 
     # ------------------------------------------------------------ a gate rewrite of the exact target is refused after boot
@@ -393,7 +393,7 @@ try {
     Assert-Match $vj13.error 'does not satisfy requested' 'boot-target-drift: changed exact target is named'
     $dry13 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj13.txnId, '-DryRun')
     Assert-Equal 2 $dry13.code 'boot-target-drift: failed transaction cannot be promoted'
-    $v13Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-TxnId', $vj13.txnId)
+    $v13Cleanup = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj13.txnId)
     Assert-Equal 0 $v13Cleanup.code 'boot-target-drift: failed candidate can be aborted'
 
     # ------------------------------------------------------------ postcheck really runs and survives runtime writes
@@ -461,7 +461,7 @@ try {
             $entryLock.Dispose()
         }
         $cj10 = $c10.json | ConvertFrom-Json
-        Assert-Equal 2 $c10.code 'commit-repair: entry write failure exits 2'
+        Assert-Equal 1 $c10.code 'commit-repair: entry write failure exits 1'
         Assert-Equal 'committed' $cj10.phase 'commit-repair: transaction is committed before entry failure'
         Assert-True $cj10.changed 'commit-repair: persisted phase change is reported'
         Assert-Match $cj10.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Commit' 'commit-repair: guidance points to idempotent Commit, not Restore'
@@ -495,7 +495,7 @@ try {
 
         $copiedHome = Join-Path $tmp 'copied-home'
         Copy-Item -LiteralPath $fixtureHome -Destination $copiedHome -Recurse -Force
-        $copiedRestore = Invoke-Script @($restoreScript, '-DshHome', $copiedHome, '-TxnId', $vj11.txnId)
+        $copiedRestore = Invoke-Script @($restoreScript, '-DshHome', $copiedHome, '-DshCommand', $stub, '-TxnId', $vj11.txnId)
         Assert-Equal 2 $copiedRestore.code 'context: copied home restore is refused'
         Assert-Match $copiedRestore.text 'another home' 'context: copied home refusal names the foreign path'
         Assert-File (Join-Path $copiedHome 'profiles\demo\package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'context: copied live is untouched'
@@ -504,15 +504,15 @@ try {
         Assert-Equal 0 $s11.code 'rollback-repair: switch succeeds'
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
-            $r11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback')
+            $r11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback', '-DshCommand', $stub)
         } finally {
             $entryLock.Dispose()
         }
         $rj11 = $r11.json | ConvertFrom-Json
-        Assert-Equal 2 $r11.code 'rollback-repair: entry failure returns failure after physical rollback'
+        Assert-Equal 1 $r11.code 'rollback-repair: entry failure returns failure after physical rollback'
         Assert-Equal 'rolled-back' $rj11.phase 'rollback-repair: physical phase is rolled-back'
         Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'rollback-repair: live was restored before entry failure'
-        $r11Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback')
+        $r11Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Rollback', '-DshCommand', $stub)
         $rj11Retry = $r11Retry.json | ConvertFrom-Json
         Assert-Equal 0 $r11Retry.code 'rollback-repair: same Rollback retry succeeds'
         Assert-True ([bool]$rj11Retry.changed) 'rollback-repair: retry reports the repaired entry'
@@ -534,7 +534,7 @@ try {
             $postcheckEntryLock.Dispose()
         }
         $pj12 = $p12.json | ConvertFrom-Json
-        Assert-Equal 2 $p12.code 'postcheck-entry: entry failure is reported after health evidence'
+        Assert-Equal 1 $p12.code 'postcheck-entry: entry failure is reported after health evidence'
         Assert-Equal 'promoted' $pj12.phase 'postcheck-entry: phase remains promoted'
         Assert-True ([bool]$pj12.changed) 'postcheck-entry: persisted attestation is reported as changed'
         Assert-Match $pj12.next 'Restore-AutoUpgrade\.ps1' 'postcheck-entry: recovery guidance is preserved'
@@ -552,7 +552,7 @@ try {
         $null = Set-AutoUpgradeActiveTransaction -DshHome $closeHome -TxnId $closeTxn.txnId
         Remove-Item -LiteralPath $closeCandidate -Recurse -Force
         Set-Content -Path (Join-Path $closeLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"externally-replaced"}}' -Encoding utf8
-        $closeRun = Invoke-Script @($restoreScript, '-DshHome', $closeHome, '-TxnId', $closeTxn.txnId, '-CloseFailed')
+        $closeRun = Invoke-Script @($restoreScript, '-DshHome', $closeHome, '-DshCommand', $stub, '-TxnId', $closeTxn.txnId, '-CloseFailed')
         Assert-Equal 0 $closeRun.code ('failed-close-cli: explicit close succeeds :: ' + $closeRun.text)
         $closeJson = $closeRun.json | ConvertFrom-Json
         Assert-Equal 'aborted' $closeJson.phase 'failed-close-cli: terminal phase is aborted'

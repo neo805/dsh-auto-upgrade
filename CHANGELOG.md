@@ -4,6 +4,86 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.5] - 2026-10-27
+
+Quality-only R11 release: credential redaction covers more real key names, transaction identity is
+read once and bound across Promote/Revert, DryRun uses the same ownership decision as mutation,
+rollback now records a separate live-base health decision, and CLI/finalization outputs are rebuilt
+from persisted facts. No A/B matrix, body upgrade, dual-end orchestration or new product surface is
+added.
+
+### Added
+
+- **Post-rollback live-base health evidence.** `Restore`, `Switch -Rollback` and automatic rollback
+  after a failed candidate Postcheck now run the `boot-web-v1` probe against the restored profile,
+  write `scene=live-base` attestation bound to base ownership, and expose
+  `rollback.physicalMs / healthMs / totalMs / healthStatus`. A failed base probe keeps the physical
+  `rolled-back` fact, clears ownership and moves the root entry to `ATTENTION`; it never re-promotes.
+- **Single-pass identity snapshot.** `Get-ProfileIdentitySnapshot` reads each allowlist file once
+  and derives the unchanged `manifest-v1` and `ownership-v1` vectors from the same records.
+- **CLI boot contract.** All five entry points return one privacy-safe JSON line for an invalid
+  explicit `-DshHome`; expected domain failures remain exit 2 while unreadable state and unexpected
+  I/O return exit 1.
+- **Snapshot staging publication.** Snapshot files and `manifest.json` are assembled in a sibling
+  staging directory and published by one directory move; manifest-less leftovers are counted as
+  malformed evidence by retention.
+
+### Changed
+
+- **DryRun authority.** Switch and Restore DryRun now apply the same lifecycle/owner decision as a
+  real mutation; no-id Restore refuses to guess between multiple active records.
+- **Postcheck command guidance.** A Commit refused for missing health evidence now points to the
+  standalone `-Postcheck` command instead of Restore.
+- **npm partial comparators.** `>=1.2`, `>1.2`, `<=1.2`, `<1.2` and major-only forms follow npm
+  boundary semantics while preserving this project's explicit prerelease participation.
+- **Future-schema recovery.** A future-schema `committed` record is classified as manual before the
+  committed shortcut, so it is no longer routed to a doomed Revert path.
+- **Derived finalization views.** A failed Verify report no longer remains `ok=true`; when evidence
+  is already durable but entry/Markdown publication fails, owner-aware views are repaired without
+  downgrading the transaction.
+
+### Fixed
+
+- `sessionToken`, `privateKey`, `secretAccessKey`, `passphrase` and related key material leaking
+  through structured, quoted-JSON, query or assignment redaction paths.
+- Promote ignoring a mismatched live ownership fingerprint, and Revert failing to cross-bind T2
+  ownership to the source proof it had just validated.
+- Install capture/pipe-cleanup failures being ignored after a pnpm exit 0.
+- A second YAML document marker being accepted as a valid dump sequence.
+
+### Tests
+
+- **1,373 PowerShell assertions across 18 files + 17 Node tests.**
+- New `CliContract.Tests.ps1`, `InstallGate.Tests.ps1` and `RollbackHealth.Tests.ps1`; added
+  known fingerprint vectors, one-read identity assertions, real construction-window injection for
+  Revert, snapshot copy/manifest failure injection, and live-base health evidence in real CLI
+  flows.
+
+### Verified
+
+- `node --test "test/*.test.mjs"`: 17/17 pass, exit 0.
+- `pwsh -File test/ps/Run-All.ps1`: 18/18 files, 1,373/1,373 assertions, exit 0
+  (26.3 minutes wall clock).
+- Candidate tarball `dsh-auto-upgrade-0.1.2-rc.5.tgz`: 25 files, SHA-256
+  `44A5B15CE3065769888CE54CFF15A6A39B58FBE429B5AF3A1E50EF8A929193DA`.
+- **Web:** backup `20261027-090247-web`; 25/25 expected files present, 24 byte-identical and
+  `package.json` semantically identical after npm key reordering. RPC session
+  `session-2344d01f-37e2-4fe4-9785-ee89f884cd5c`: `dsh-auto-upgrade` modelInvocable=true,
+  `dsh-auto-upgrade-apply` modelInvocable=false. Read-only scan
+  `reports/20261027-010548-959-scan.json`: `ok=true`, `phase=SCANNED`, `gatesOk=true`,
+  6 pending, 2,218 ms (collection 1,502 ms), journal scan.end seq 242; the report contains no real
+  Home path or username. Executor stamp starts `0.1.2-rc.5`.
+- **Desktop:** backup `20261027-090601-desktop`; installed through `plugin_manager`
+  (`application=applied`). After the final documentation-only reinstall all 25 expected files
+  are present, 24 are byte-identical and `package.json` is semantically identical after pnpm
+  key reordering. `auto-upgrade-skill` remains `disabled: true`. No real Desktop transaction is
+  claimed.
+- `plugin_check` on Web/Desktop reports only the pre-existing unrelated `dsh-excel-chat`
+  peer-range issue.
+- Final documentation-only tarball hash and post-documentation reinstall comparison live in the
+  machine delivery report because a package cannot contain its own hash. No real production
+  transaction, push or tag is part of rc.5.
+
 ## [0.1.2-rc.4] - 2026-10-27
 
 Quality-only R10 release: gate semantics now match the documented token rule, candidate shape

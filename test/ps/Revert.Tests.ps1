@@ -147,7 +147,71 @@ try {
     Assert-Equal 2 $fPromote.code 'revert-fail: failed revert Postcheck returns failure'
     Assert-Equal 'rolled-back' (Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).phase 'revert-fail: T2 rolls back'
     Assert-Match (Get-Content -LiteralPath (Join-Path $failure.live 'package.json') -Raw) '1\.1\.0' 'revert-fail: live is restored to the new version'
-    Assert-Equal 1 @((Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).attestations).Count 'revert-fail: failed health evidence is retained'
+    Assert-Equal 2 @((Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).attestations).Count 'revert-fail: candidate and restored-base health evidence are retained'
+
+    # ------------------------------------------------------------ source proof and T2 freeze are one decision
+    # Inject only into a copied executor: mutate the filesystem after source proof and before
+    # the corresponding T2 fingerprint is frozen. Production code must remain hook-free.
+    $injectedRoot = Join-Path $tmp 'revert-window-scripts'
+    Copy-Item -LiteralPath (Join-Path $root 'scripts') -Destination $injectedRoot -Recurse
+    $injectedTransaction = Join-Path $injectedRoot 'lib\AutoUpgrade.Transaction.psm1'
+    $transactionText = [System.IO.File]::ReadAllText($injectedTransaction)
+    $liveProofAnchor = @'
+    if ($problems.Count -gt 0) {
+        throw "revert source is not valid: $($problems -join '; ')"
+    }
+    $record = New-AutoUpgradeTransaction
+'@
+    $candidateFreezeAnchor = @'
+        $record = Set-AutoUpgradeCandidateFingerprint -Record $record
+'@
+    if (-not $transactionText.Contains($liveProofAnchor) -or -not $transactionText.Contains($candidateFreezeAnchor)) {
+        throw 'revert-window injection could not find a construction anchor'
+    }
+    $liveHook = @'
+    if ($problems.Count -gt 0) {
+        throw "revert source is not valid: $($problems -join '; ')"
+    }
+    if ($env:AU_TEST_REVERT_MUTATE_LIVE) {
+        Set-Content -LiteralPath (Join-Path ([string]$SourceRecord.livePath) 'package.json') -Value $env:AU_TEST_REVERT_MUTATE_LIVE -Encoding utf8
+        Remove-Item Env:AU_TEST_REVERT_MUTATE_LIVE -ErrorAction SilentlyContinue
+    }
+    $record = New-AutoUpgradeTransaction
+'@
+    $candidateHook = @'
+        if ($env:AU_TEST_REVERT_MUTATE_CANDIDATE) {
+            Set-Content -LiteralPath (Join-Path ([string]$SourceRecord.quarantinePath) 'package.json') -Value $env:AU_TEST_REVERT_MUTATE_CANDIDATE -Encoding utf8
+            Remove-Item Env:AU_TEST_REVERT_MUTATE_CANDIDATE -ErrorAction SilentlyContinue
+        }
+        $record = Set-AutoUpgradeCandidateFingerprint -Record $record
+'@
+    $transactionText = $transactionText.Replace($liveProofAnchor, $liveHook).Replace($candidateFreezeAnchor, $candidateHook)
+    [System.IO.File]::WriteAllText($injectedTransaction, $transactionText)
+    $injectedRevert = Join-Path $injectedRoot 'Invoke-AutoUpgradeRevert.ps1'
+
+    $liveWindow = New-RevertScenario -Name 'live-window'
+    $liveSource = Complete-CommittedUpgrade -Scenario $liveWindow
+    $liveSourceBytes = Get-Content -LiteralPath $liveSource.Record.recordPath -Raw
+    $env:AU_TEST_REVERT_MUTATE_LIVE = '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}'
+    $liveWindowRun = Invoke-Script @($injectedRevert, '-DshHome', $liveWindow.home, '-TxnId', $liveSource.TxnId, '-Confirm')
+    Remove-Item Env:AU_TEST_REVERT_MUTATE_LIVE -ErrorAction SilentlyContinue
+    $liveWindowJson = $liveWindowRun.json | ConvertFrom-Json
+    Assert-Equal 2 $liveWindowRun.code 'revert-window/live: drift after source proof is refused'
+    Assert-Equal 'aborted' ([string]$liveWindowJson.phase) 'revert-window/live: T2 draft converges to aborted'
+    Assert-True (Test-Path -LiteralPath (Join-Path $liveWindow.home 'profiles\demo')) 'revert-window/live: constructor performs no directory move'
+    Assert-Equal $liveSourceBytes (Get-Content -LiteralPath $liveSource.Record.recordPath -Raw) 'revert-window/live: T1 record bytes remain unchanged'
+
+    $candidateWindow = New-RevertScenario -Name 'candidate-window'
+    $candidateSource = Complete-CommittedUpgrade -Scenario $candidateWindow
+    $candidateSourceBytes = Get-Content -LiteralPath $candidateSource.Record.recordPath -Raw
+    $env:AU_TEST_REVERT_MUTATE_CANDIDATE = '{"name":"demo","dependencies":{"demo-plugin":"8.8.8"}}'
+    $candidateWindowRun = Invoke-Script @($injectedRevert, '-DshHome', $candidateWindow.home, '-TxnId', $candidateSource.TxnId, '-Confirm')
+    Remove-Item Env:AU_TEST_REVERT_MUTATE_CANDIDATE -ErrorAction SilentlyContinue
+    $candidateWindowJson = $candidateWindowRun.json | ConvertFrom-Json
+    Assert-Equal 2 $candidateWindowRun.code 'revert-window/candidate: quarantine drift is refused'
+    Assert-Equal 'aborted' ([string]$candidateWindowJson.phase) 'revert-window/candidate: T2 draft converges to aborted'
+    Assert-True (Test-Path -LiteralPath $candidateSource.Record.quarantinePath) 'revert-window/candidate: original quarantine is preserved'
+    Assert-Equal $candidateSourceBytes (Get-Content -LiteralPath $candidateSource.Record.recordPath -Raw) 'revert-window/candidate: T1 record bytes remain unchanged'
 
     # ------------------------------------------------------------ post-finalization failure keeps a recoverable T2
     $finalize = New-RevertScenario -Name 'finalize'
@@ -155,7 +219,7 @@ try {
     $finalizeEntry = Join-Path $finalize.home 'AUTO-UPGRADE-START-HERE.md'
     New-Item -ItemType Directory -Force -Path "$finalizeEntry.tmp" | Out-Null
     $fFinalize = Invoke-Script @($revertScript, '-DshHome', $finalize.home, '-TxnId', $zUpgrade.TxnId, '-Confirm')
-    Assert-Equal 2 $fFinalize.code 'revert-finalize: entry write failure is reported'
+    Assert-Equal 1 $fFinalize.code 'revert-finalize: entry write failure is reported'
     $finalizeJson = $fFinalize.json | ConvertFrom-Json
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$finalizeJson.txnId)) 'revert-finalize: failed T2 id is still returned'
     $finalizeRecord = Get-RecordFor -Scenario $finalize -TxnId $finalizeJson.txnId
@@ -198,6 +262,8 @@ try {
     Assert-Match (Get-Content -LiteralPath (Join-Path $stale.live 'package.json') -Raw) '1\.1\.0' 'revert-stale: live is untouched'
     Assert-Equal $null (Get-AutoUpgradeState -DshHome $stale.home).activeTransaction 'revert-stale: no stale owner is installed'
 } finally {
+    Remove-Item Env:AU_TEST_REVERT_MUTATE_LIVE -ErrorAction SilentlyContinue
+    Remove-Item Env:AU_TEST_REVERT_MUTATE_CANDIDATE -ErrorAction SilentlyContinue
     if ($null -eq $savedNoMarker) { Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue } else { $env:FAKE_BOOT_NO_MARKER = $savedNoMarker }
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
 }

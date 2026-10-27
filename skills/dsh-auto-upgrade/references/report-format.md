@@ -82,12 +82,15 @@ JSON 侧同一份数据，字段：
 Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestation，并由事务
 `attestations[]` 以 `path + sha256` 引用。至少校验：
 
-- `schemaVersion=1`、`type=postcheck`、`scene=live-candidate`、`probeSuite.id=boot-web-v1`、
+- `schemaVersion=1`、`type=postcheck`、`scene` 与本次用途一致（Commit 用
+  `live-candidate`，回滚后用 `live-base`）、`probeSuite.id=boot-web-v1`、
   `probeSuite.version=2`；
 - `txnId` / `profile` 与当前事务一致；
 - `result.status=passed`，且 `gateOk` 是真正的 JSON boolean `true`（字符串/数字不算）；
 - 带 token 的启动 URL 必须得到 HTTP 200 且 marker=true；401 只允许用于无 token 降级探针；
-- `artifactIdentity.liveOwnership` 与当前 live 重算值一致；
+- `artifactIdentity.liveOwnership` 与当前 live 重算值一致，并等于该场景要求的 transaction
+  ownership（候选场景用 `candidateOwnershipFingerprint`，回滚场景用
+  `baseOwnershipFingerprint`）；
 - `hostDescriptor.executable` 与 `version` 非空；
 - `rawEvidencePath` 位于本 Home 的 attestations 下，且 `rawEvidenceHash` 匹配；
 - raw JSON 必须可解析为 `kind=postcheck-raw`，txn/profile/scene、live identity、host、
@@ -96,6 +99,49 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 
 `Confirm -Postcheck` 与 promoted 状态独立 `-Postcheck` 都会写同一类证据；失败结果仍落盘，
 随后按策略回滚。Commit 成功后事务才进入 `committed`，成功 Postcheck 本身不自动 Commit。
+
+### 回滚后的 `live-base` 证据
+
+Restore、Switch Rollback 与候选 Postcheck 失败后的自动回滚，在两次目录 rename 完成后再运行
+同一 `boot-web-v1` 探针，但写 `scene=live-base`，并以 `baseOwnershipFingerprint` 校验
+attestation 身份。探针启动前保存、结束后恢复 `settings.yaml` / `compatibility.json`，
+避免临时宿主把运行期写入留在回滚现场；package/patch 层被改写仍由 ownership 校验拒绝。
+终态重试发现 `live-base` 缺失、失败或与当前 live 不符时，会重新探针；已有当前 passed
+证据则不重复启动宿主。
+
+CLI 的回滚结果至少带：
+
+```json
+{
+  "phase": "rolled-back",
+  "rollback": {
+    "physicalMs": 12,
+    "healthMs": 1830,
+    "totalMs": 1842,
+    "healthStatus": "passed|failed|unknown|not-run",
+    "attestation": { "status": "passed", "sha256": "..." }
+  }
+}
+```
+
+`healthStatus=failed/unknown` 时 CLI `ok=false`、exit 2，事务仍是物理 `rolled-back`，active
+owner 已清空，根入口进入 ATTENTION 并写明“生产健康未知”。不得自动再次提升候选，也不得把
+`live-base` 的失败证据用于 Commit。`totalMs` 包含探针与有界清理，不自动满足 AC-4 的 10 秒目标。
+
+## CLI JSON 与退出码
+
+- 显式 `-DshHome` 不存在或不是目录：五个入口均输出单行 JSON（`status=invalid-home`），exit 1，
+  不创建目录、不回显原始路径。
+- exit 0：成功或幂等 no-op；exit 2：预期门禁/前置/健康失败；exit 3：锁忙、参数冲突或需要
+  人工所有权裁决；exit 1：未知状态、损坏记录、意外 I/O 或 OutputPath 失败。
+- Switch/Restore 的 DryRun 与真实动作共享 lifecycle owner 判定；不得预览成可执行后再拒绝。
+- 缺 Postcheck 的 Commit 拒绝结果中，`next` 指向独立 `-Postcheck`，不是 Restore。
+
+## 快照发布
+
+快照先在 `.staging-*` 同级目录写入 `files/` 与 `manifest.json`，成功后一次目录 rename 发布。
+失败只清理本次 staging；遗留的半成品在 retention 中计入 `malformedSkipped` 并保留供检查。
+
 
 ## 根目录入口文件（`$DSH_HOME/AUTO-UPGRADE-START-HERE.md`）
 
@@ -111,8 +157,10 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 ## 令牌与隐私
 
 - 路径一律写成 `$DSH_HOME/...`，不写真实用户名。
-- 键名命中 token / api-key / secret / password / cookie / authorization（含 camelCase、
-  snake_case）时，结构化值整体替换为 `[REDACTED]`；文本与 JSON quoted-key 同样处理。
+- 键名命中 token / api-key / secret / password / passphrase / cookie / authorization /
+  private key / access key / secret access key / credential（含 camelCase、snake_case）时，
+  结构化值整体替换为 `[REDACTED]`；文本、quoted JSON、query 与 assignment 同样处理。
+- `tokenCount` 等非凭据计数键不能被过度遮蔽；`publicKey` 不是私钥。
 - 报告里不出现凭据、cookie、账号、机器名。
 - 门禁证据只落 `ConvertTo-GateEvidence` 的白名单字段；原始 stdout/stderr 不落盘，
   因为启动行可能含 token，错误日志可能含本机路径。需要排查时只在交互输出中给有界尾行，

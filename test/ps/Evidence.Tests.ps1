@@ -104,7 +104,10 @@ try {
     Assert-Equal 0 $missingConfirm.code 'evidence: candidate promotion succeeds before health gate'
     $missingCommit = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Commit')
     Assert-Equal 2 $missingCommit.code 'evidence: Commit without Postcheck is refused'
-    Assert-Equal 'postcheck-required' (($missingCommit.json | ConvertFrom-Json).status) 'evidence: missing Postcheck is mapped to a structured status'
+    $missingCommitJson = $missingCommit.json | ConvertFrom-Json
+    Assert-Equal 'postcheck-required' $missingCommitJson.status 'evidence: missing Postcheck is mapped to a structured status'
+    Assert-Match ([string]$missingCommitJson.next) 'Invoke-AutoUpgradeSwitch\.ps1.*-Postcheck' 'evidence: missing Postcheck next command offers standalone Postcheck'
+    Assert-True ([string]$missingCommitJson.next -notmatch 'Restore-AutoUpgrade') 'evidence: missing Postcheck does not steer the user into rollback'
     Assert-Match $missingCommit.text 'postcheck|health|attestation' 'evidence: missing health evidence is named'
     $missingRecord = Get-ScenarioRecord -Scenario $missing -TxnId $mj.txnId
     Assert-Equal 'promoted' $missingRecord.phase 'evidence: refused Commit leaves the transaction promoted'
@@ -310,8 +313,13 @@ try {
     Assert-Equal 2 $failedPost.code 'evidence: failed Postcheck returns failure'
     $failedRecord = Get-ScenarioRecord -Scenario $failed -TxnId $fj.txnId
     Assert-Equal 'rolled-back' $failedRecord.phase 'evidence: failed Postcheck rolls back'
-    Assert-Equal 1 @($failedRecord.attestations).Count 'evidence: failed Postcheck still records evidence'
-    Assert-Equal 'failed' (@($failedRecord.attestations)[0].status) 'evidence: failed attestation status is failed'
+    Assert-Equal 2 @($failedRecord.attestations).Count 'evidence: failed Postcheck records candidate and restored-base evidence'
+    $failedCandidateRef = @($failedRecord.attestations | Where-Object { [string]$_.scene -eq 'live-candidate' })
+    $failedBaseRef = @($failedRecord.attestations | Where-Object { [string]$_.scene -eq 'live-base' })
+    Assert-Equal 1 $failedCandidateRef.Count 'evidence: failed candidate attestation is retained'
+    Assert-Equal 'failed' ([string]$failedCandidateRef[0].status) 'evidence: failed candidate attestation status is failed'
+    Assert-Equal 1 $failedBaseRef.Count 'evidence: restored base is probed separately'
+    Assert-Equal 'failed' ([string]$failedBaseRef[0].status) 'evidence: base health failure is explicit'
     Assert-Match (Get-Content -LiteralPath (Join-Path $failed.live 'package.json') -Raw) '1\.0\.0' 'evidence: failed Postcheck restores the old live version'
 
     # ------------------------------------------------------------ v4 promoted records can attach new health evidence

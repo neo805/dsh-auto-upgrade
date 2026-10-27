@@ -127,24 +127,35 @@ function New-ProfileSnapshot {
         $id = "$baseId-$($collision.ToString('d2'))"
     }
     $snapshotDir = Assert-AutoUpgradePathWithin -Path (Join-Path $SnapshotRoot $id) -Root $SnapshotRoot
-    $filesDir = Join-Path $snapshotDir 'files'
-    New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
+    $stagingName = ".staging-$id-$([guid]::NewGuid().ToString('N'))"
+    $stageDir = Assert-AutoUpgradePathWithin -Path (Join-Path $SnapshotRoot $stagingName) -Root $SnapshotRoot
+    $published = $false
+    try {
+        $filesDir = Join-Path $stageDir 'files'
+        New-Item -ItemType Directory -Force -Path $filesDir | Out-Null
 
-    foreach ($file in $files) {
-        if ($file.Length -le $script:MaxSnapshotFileBytes) {
-            Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $filesDir $file.Name) -Force
+        foreach ($file in $files) {
+            if ($file.Length -le $script:MaxSnapshotFileBytes) {
+                Copy-Item -LiteralPath $file.FullName -Destination (Join-Path $filesDir $file.Name) -Force
+            }
+        }
+
+        $manifest = [ordered]@{
+            schemaVersion = 1
+            snapshotId    = $id
+            createdAt     = $Now
+            profile       = $Profile
+            dshVersion    = $DshVersion
+            files         = $entries
+        }
+        Write-TextAtomic -Path (Join-Path $stageDir 'manifest.json') -Text ((ConvertTo-CanonicalJson -Value $manifest) + "`n")
+        [System.IO.Directory]::Move($stageDir, $snapshotDir)
+        $published = $true
+    } finally {
+        if (-not $published -and (Test-Path -LiteralPath $stageDir -PathType Container)) {
+            Remove-Item -LiteralPath $stageDir -Recurse -Force -ErrorAction SilentlyContinue
         }
     }
-
-    $manifest = [ordered]@{
-        schemaVersion = 1
-        snapshotId    = $id
-        createdAt     = $Now
-        profile       = $Profile
-        dshVersion    = $DshVersion
-        files         = $entries
-    }
-    Write-TextAtomic -Path (Join-Path $snapshotDir 'manifest.json') -Text ((ConvertTo-CanonicalJson -Value $manifest) + "`n")
 
     return [pscustomobject]@{
         id             = $id
@@ -515,7 +526,10 @@ function Invoke-AutoUpgradeRetention {
         $snapshots = [System.Collections.Generic.List[object]]::new()
         foreach ($dir in @(Get-ChildItem -LiteralPath $snapshotRoot -Directory)) {
             $manifestPath = Join-Path $dir.FullName 'manifest.json'
-            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
+            if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+                $malformedSkipped++
+                continue
+            }
             try {
                 $manifest = Get-JsonFile -Path $manifestPath
                 if ($null -eq $manifest -or -not $manifest.Contains('profile') -or -not $manifest.Contains('createdAt')) {

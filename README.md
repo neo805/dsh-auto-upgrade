@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.4` (DSH baseline `0.2.1-rc.2`; R10 quality-only release: token-aware boot gate, post-gate candidate shape revalidation, fail-closed recovery schema/phase guards, durable finalization, source-safe executor deployment, UTC artifact chronology and retention, Scan report consistency, and same-boundary IO de-duplication; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.5` (DSH baseline `0.2.1-rc.2`; R11 quality-only release: broader credential-key redaction, one-pass transaction identity, DryRun/CLI ownership and output contracts, rollback live-base health evidence, snapshot staging publication, npm partial comparators and fail-closed install capture; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -23,10 +23,11 @@ with a rollback that needs no network and no reinstall.
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
 | Post-switch check: `-Postcheck` boots the live host and writes a machine attestation; failed checks roll back and Commit requires matching passed evidence | ✅ |
+| Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| Fail-closed CLI: one action per Switch call; successful and failed DryRun runs leave business state untouched; lock contention returns `status=locked` | ✅ |
+| Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; an invalid source tree preserves the last known-good executor | ✅ |
-| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; UTC chronology, malformed evidence preserved, single-sided reports left untouched, orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
+| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
@@ -34,11 +35,11 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.4` is covered by **1,131 PowerShell assertions across 15 files plus 17 Node tests**,
-including R10 post-gate shape drift, token-aware boot/Postcheck suite v2, fail-closed recovery
-schema/phase gates, durable Verify/Revert finalization, four real T2 kill windows, source-safe
-executor deployment, UTC artifact chronology, malformed-evidence preservation and Scan report
-consistency. The Desktop side is not covered by a real transaction yet.
+`0.1.2-rc.5` is covered by **1,373 PowerShell assertions across 18 files plus 17 Node tests**,
+including R11 expanded credential redaction, known fingerprint vectors and one-read identity,
+Promote/Revert ownership continuity, DryRun authority, CLI boot/exit contracts, install capture
+fail-closed checks, live-base rollback health, snapshot staging failure injection and npm partial
+comparator boundaries. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -52,7 +53,7 @@ consistency. The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.5.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -82,7 +83,11 @@ then kills that process tree and writes a machine attestation bound to the trans
 live identity; start the normal host afterwards (on this machine:
 `$DSH_HOME\DSH-Hidden-Launcher.vbs`). A postcheck failure rolls back automatically, and
 Commit is refused unless matching passed evidence exists. A failure inside the switch
-compensates back to the previous state; nothing is ever deleted.
+compensates back to the previous state; nothing is ever deleted. After a rollback, Restore and
+`-Rollback` also run a `live-base` probe against the restored profile; an unresponsive or broken
+base leaves the entry in `ATTENTION` rather than claiming production is healthy. The temporary
+probe preserves `settings.yaml` / `compatibility.json` so it does not leave runtime boot writes
+in the restored profile. Use `-DshCommand` on Restore when `dsh` is not resolved from `PATH`.
 
 Committed revert uses `Invoke-AutoUpgradeRevert.ps1`: it creates a new `kind=revert`
 transaction from the old committed record without rewriting that history, keeps the current
@@ -142,7 +147,8 @@ thing the version gate rejects on upgrade day.
 - One outer `$DSH_HOME` permits one non-terminal transaction; an older record cannot Commit
   or Rollback after a newer owner exists.
 - Commit validates a passed Postcheck attestation against the current txn, live identity,
-  suite and file hash.
+  suite and file hash. Rollback separately requires a current `live-base` health decision before
+  the entry can describe the restored production as healthy.
 - Candidate and live must be on the same volume, so the swap stays atomic.
 - The registrar deploys the executors outside the package, so a self-upgrade of the
   bundle cannot delete the thing doing the upgrading.
@@ -153,7 +159,9 @@ thing the version gate rejects on upgrade day.
 - `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
   automated yet (M2/M3).
 - Postcheck is `boot-web-v1` (suite version 2) health evidence, not tool-level A/B, normal-host full functionality
-  or Desktop health.
+  or Desktop health. The same limit applies to `live-base` rollback health. rc.5 reports
+  physical/health/total timings; it does not hard-guarantee AC-4's 10-second target when the
+  bounded process cleanup is included.
 - Committed revert needs the old transaction's quarantine and an unchanged live identity;
   it does not replay snapshots.
 - Functional regression detection is composition-level today (gates + evidence); a

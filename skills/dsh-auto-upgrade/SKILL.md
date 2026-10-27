@@ -45,10 +45,12 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 4. **G3 功能** —— 判断 / 重叠 / 消失 / 冲突四件事，各有独立证据。
 5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
 6. **G5 候选验证 / G6 生产健康** —— 当前实装候选形状检查**在门禁前后各一次** + 候选内容指纹
-   + dump 闸门 + 隔离 boot 闸门；门禁后目标偏离必须失败。提升后还必须写 Postcheck attestation
-   （`boot-web-v1` suite version 2；token URL 必须 200+marker，401 只用于无 token 探针），
-   Commit 会拒绝缺失、失败、过期或身份不符的健康证据。工具级 A/B 探针矩阵仍属 **M1 未完成范围，
-   出品人已决定暂停**。报告不得把现有闸门或 Postcheck 写成“已通过工具级 A/B”。
+   + dump 闸门 + 隔离 boot 闸门；门禁后目标偏离必须失败。提升后还必须写
+   `live-candidate` Postcheck attestation（`boot-web-v1` suite version 2；token URL 必须
+   200+marker，401 只用于无 token 探针），Commit 会拒绝缺失、失败、过期或身份不符的健康证据。
+   回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
+   ATTENTION。工具级 A/B 探针矩阵仍属 **M1 未完成范围，出品人已决定暂停**。报告不得把现有
+   闸门或 Postcheck 写成“已通过工具级 A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 
@@ -58,8 +60,8 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 - **任何生产变更之前，必须存在一个 `verified`、`readyToPromote=true` 的候选目录；
   切换只允许由 rename 构成。** `-NoBoot` 的 `rehearsed` 结果不具备提升资格。
 - 一个外层 Home 同时只能有一个非终态事务；新 Verify 在锁内发现 active/corrupt 时停止。
-- Commit 必须绑定当前 txn/live 的 passed Postcheck attestation，不能以“机器看起来还能启动”
-  或模型叙述代替。
+- Commit 必须绑定当前 txn/live 的 passed `live-candidate` attestation，不能以“机器看起来还能
+  启动”或模型叙述代替；回滚后的 `live-base` 证据不能反过来授权 Commit。
 - Committed 后回退必须创建 `kind=revert` 的独立事务；不得重开旧 committed 记录，也不能
   用 snapshot replay 冒充目录回滚。
 - 任何一项不确定 → 按最保守处置（不动），把「缺什么信息、谁能补」写进报告。

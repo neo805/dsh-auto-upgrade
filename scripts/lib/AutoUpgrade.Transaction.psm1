@@ -346,12 +346,14 @@ function Get-AutoUpgradeFingerprintOwnership {
     $candidateContentFileCount = $null
     $candidateContentBytes = $null
     if (Test-Path -LiteralPath $Record.livePath -PathType Container) {
-        $liveFp = Get-ProfileManifestFingerprint -ProfilePath $Record.livePath
-        $liveOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.livePath
+        $liveIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.livePath
+        $liveFp = $liveIdentity.manifest
+        $liveOwnership = $liveIdentity.ownership
     }
     if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
-        $candidateFp = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
-        $candidateOwnershipFp = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
+        $candidateIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+        $candidateFp = $candidateIdentity.manifest
+        $candidateOwnershipFp = $candidateIdentity.ownership
         if ($IncludeCandidateContent) {
             $content = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
             $candidateContentFp = [string]$content.hash
@@ -360,8 +362,9 @@ function Get-AutoUpgradeFingerprintOwnership {
         }
     }
     if (Test-Path -LiteralPath $Record.quarantinePath -PathType Container) {
-        $quarantineFp = Get-ProfileManifestFingerprint -ProfilePath $Record.quarantinePath
-        $quarantineOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.quarantinePath
+        $quarantineIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.quarantinePath
+        $quarantineFp = $quarantineIdentity.manifest
+        $quarantineOwnership = $quarantineIdentity.ownership
     }
     return [pscustomobject]@{
         fingerprintsPresent          = $present
@@ -423,6 +426,7 @@ function New-AutoUpgradeTransaction {
     $txDir = [System.IO.Path]::GetFullPath((Join-Path $DataDir 'tx'))
     $recordPath = Assert-AutoUpgradePathWithin -Path (Join-Path $txDir "$TxnId.json") -Root $txDir
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
+    $baseIdentity = Get-ProfileIdentitySnapshot -ProfilePath $LivePath
 
     $record = [ordered]@{
         schemaVersion              = $script:CurrentSchemaVersion
@@ -438,8 +442,8 @@ function New-AutoUpgradeTransaction {
         quarantinePath             = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\original")))
         discardedPath              = ([System.IO.Path]::GetFullPath((Join-Path $DataDir "quarantine\$TxnId\discarded")))
         recordPath                 = $recordPath
-        baseManifestFingerprint    = (Get-ProfileManifestFingerprint -ProfilePath $LivePath)
-        baseOwnershipFingerprint   = (Get-ProfileOwnershipFingerprint -ProfilePath $LivePath)
+        baseManifestFingerprint    = $baseIdentity.manifest
+        baseOwnershipFingerprint   = $baseIdentity.ownership
         candidateManifestFingerprint = $null
         candidateOwnershipFingerprint = $null
         candidateContentFingerprint = $null
@@ -526,7 +530,18 @@ function New-AutoUpgradeRevertTransaction {
         -LivePath ([string]$SourceRecord.livePath) -CandidatePath ([string]$SourceRecord.quarantinePath) `
         -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId) -TxnId $TxnId
     try {
+        $sourceCandidateOwnership = [string](Get-RecordField -Record $SourceRecord -Name 'candidateOwnershipFingerprint')
+        $sourceBaseOwnership = [string](Get-RecordField -Record $SourceRecord -Name 'baseOwnershipFingerprint')
+        if ([string]::IsNullOrWhiteSpace($sourceCandidateOwnership) -or [string]::IsNullOrWhiteSpace($sourceBaseOwnership)) {
+            throw 'revert source continuity is missing ownership fingerprints'
+        }
+        if ([string](Get-RecordField -Record $record -Name 'baseOwnershipFingerprint') -cne $sourceCandidateOwnership) {
+            throw 'revert source continuity changed: live base ownership no longer matches the proven source candidate'
+        }
         $record = Set-AutoUpgradeCandidateFingerprint -Record $record
+        if ([string](Get-RecordField -Record $record -Name 'candidateOwnershipFingerprint') -cne $sourceBaseOwnership) {
+            throw 'revert source continuity changed: quarantine candidate ownership no longer matches the proven source base'
+        }
         $record.revertSource = [ordered]@{
             sourceTxnId                       = [string]$SourceRecord.txnId
             sourceRecordPath                  = [string]$SourceRecord.recordPath
@@ -574,8 +589,9 @@ function Set-AutoUpgradePhase {
 function Set-AutoUpgradeCandidateFingerprint {
     <# .SYNOPSIS Freeze the staged candidate identity after installation finishes. #>
     param([Parameter(Mandatory = $true)]$Record)
-    $Record.candidateManifestFingerprint = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
-    $Record.candidateOwnershipFingerprint = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
+    $candidateIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+    $Record.candidateManifestFingerprint = $candidateIdentity.manifest
+    $Record.candidateOwnershipFingerprint = $candidateIdentity.ownership
     $content = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
     $Record.candidateContentFingerprint = [string]$content.hash
     $Record.candidateContentFileCount = [int]$content.fileCount
@@ -612,12 +628,11 @@ function Complete-AutoUpgradeVerification {
     if ($fingerprintVersion -notmatch '(^|\+)candidate-content-v2($|\+)') {
         throw 'verification: legacy candidate-content-v1 fingerprint cannot be finalized; re-run Verify to create a v2 candidate'
     }
-    $currentCandidate = Get-ProfileManifestFingerprint -ProfilePath $Record.candidatePath
-    if ($currentCandidate -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
+    $currentIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+    if ($currentIdentity.manifest -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: candidate manifest changed after its fingerprint was frozen'
     }
-    $currentOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $Record.candidatePath
-    if ($currentOwnership -cne [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')) {
+    if ($currentIdentity.ownership -cne [string](Get-RecordField -Record $Record -Name 'candidateOwnershipFingerprint')) {
         throw 'verification: candidate ownership changed after its fingerprint was frozen'
     }
     $currentContent = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
@@ -881,6 +896,9 @@ function Get-AutoUpgradePromotePlan {
                 if (-not $ownership.liveMatchesBase) {
                     $errors.Add('stale transaction: live manifest no longer matches the verified base')
                 }
+                if (-not $ownership.liveMatchesBaseOwnership) {
+                    $errors.Add('stale transaction: live ownership no longer matches the verified base ownership')
+                }
                 if (-not $ownership.candidateMatchesVerified) {
                     $errors.Add('candidate manifest changed after verification')
                 }
@@ -1064,16 +1082,15 @@ function Get-AutoUpgradeRecoveryPlan {
     param([Parameter(Mandatory = $true)]$Record)
 
     $phase = [string]$Record.phase
-    if ($phase -eq 'committed') {
-        return [pscustomobject]@{ action = 'committed'; reason = 'transaction is committed' }
-    }
-
     $schemaProblems = @(Get-AutoUpgradeRecoverySchemaProblems -Record $Record)
     if ($schemaProblems.Count -gt 0) {
         return [pscustomobject]@{ action = 'manual'; reason = "unsupported recovery schema: $($schemaProblems -join '; ')" }
     }
     if ($phase -notin $script:RecoveryPhases) {
         return [pscustomobject]@{ action = 'manual'; reason = "unknown transaction phase '$phase'; refusing to infer a recovery action" }
+    }
+    if ($phase -eq 'committed') {
+        return [pscustomobject]@{ action = 'committed'; reason = 'transaction is committed' }
     }
 
     $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container

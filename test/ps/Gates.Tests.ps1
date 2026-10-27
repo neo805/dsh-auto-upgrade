@@ -74,6 +74,9 @@ try {
     $mapping = With-Env @{ FAKE_DUMP_OUTPUT = 'mapping' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
     Assert-True (-not $mapping.ok) 'dump: a mapping is not a sequence'
     Assert-Match $mapping.error 'not a top-level YAML sequence' 'dump: mapping is named'
+    $twoDocuments = With-Env @{ FAKE_DUMP_OUTPUT = 'two-documents' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
+    Assert-True (-not $twoDocuments.ok) 'dump: a second YAML document marker is refused'
+    Assert-Match $twoDocuments.error 'second document' 'dump: multi-document output is named'
 
     $largeWarning = With-Env @{ FAKE_DUMP_LARGE_WARNING = '1' } {
         Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 60000

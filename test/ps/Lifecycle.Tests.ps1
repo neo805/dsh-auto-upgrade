@@ -10,6 +10,7 @@ $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
+$restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
 $scanScript = Join-Path $root 'scripts\Invoke-AutoUpgradeScan.ps1'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
 
@@ -141,6 +142,58 @@ try {
     Assert-Equal 'ATTENTION' $sj.phase 'lifecycle: scan phase is attention'
     Assert-Equal 'multiple-active-transactions' (Get-AutoUpgradeState -DshHome $home2).attention 'lifecycle: state records the ambiguity'
     Assert-Match (Get-Content -LiteralPath $entry2Path -Raw) 'T-NEW' 'lifecycle: scan preserves the existing owner entry'
+
+    # ------------------------------------------------------------ DryRun uses the same lifecycle authority as mutation
+    $homeDry = Join-Path $tmp 'home-dry'
+    $dataDry = Join-Path $homeDry 'auto-upgrade'
+    $liveDry = Join-Path $homeDry 'profiles\demo'
+    $candidateDryA = Join-Path $dataDry 'shadow\T-DRY-A\home\profiles\demo'
+    $candidateDryB = Join-Path $dataDry 'shadow\T-DRY-B\home\profiles\demo'
+    New-ProfileFixture -Path $liveDry -Version '1.0.0'
+    New-ProfileFixture -Path $candidateDryA -Version '1.1.0'
+    New-ProfileFixture -Path $candidateDryB -Version '1.2.0'
+    $journalDry = Join-Path $dataDry 'journal.jsonl'
+    $dryA = New-AutoUpgradeTransaction -DataDir $dataDry -Profile 'demo' -LivePath $liveDry `
+        -CandidatePath $candidateDryA -Now '2026-10-26T03:00:00+08:00' -TxnId 'T-DRY-A'
+    $null = Complete-TestVerification -Record $dryA -JournalPath $journalDry
+    $dryB = New-AutoUpgradeTransaction -DataDir $dataDry -Profile 'demo' -LivePath $liveDry `
+        -CandidatePath $candidateDryB -Now '2026-10-26T03:01:00+08:00' -TxnId 'T-DRY-B'
+    $null = Complete-TestVerification -Record $dryB -JournalPath $journalDry
+    $null = Set-AutoUpgradeActiveTransaction -DshHome $homeDry -TxnId 'T-DRY-B'
+    $entryDry = Set-AutoUpgradeEntryFile -DshHome $homeDry -TxnId 'T-DRY-B' -Phase 'VERIFIED（T-DRY-B）' `
+        -Summary 'dry owner' -ProductionState '未动' -RecoveryCommand 'restore T-DRY-B' `
+        -Evidence 'evidence' -Now '2026-10-26T03:01:01+08:00'
+    Assert-True $entryDry.written 'dry-authority: owner entry is written'
+    $dryEntryPath = Join-Path $homeDry 'AUTO-UPGRADE-START-HERE.md'
+    $dryEntryHash = (Get-FileHash -LiteralPath $dryEntryPath -Algorithm SHA256).Hash
+    $dryJournalHash = (Get-FileHash -LiteralPath $journalDry -Algorithm SHA256).Hash
+    $dryRecordHash = (Get-FileHash -LiteralPath (Join-Path $dataDry 'tx\T-DRY-A.json') -Algorithm SHA256).Hash
+
+    $switchDry = Invoke-Script @($switchScript, '-DshHome', $homeDry, '-TxnId', 'T-DRY-A', '-DryRun')
+    $switchDryJson = $switchDry.json | ConvertFrom-Json
+    Assert-Equal 3 $switchDry.code 'dry-authority: stale Switch DryRun reports the lifecycle conflict'
+    Assert-Equal 'transaction-authority' $switchDryJson.status 'dry-authority: Switch DryRun status matches mutation'
+    Assert-True (-not $switchDryJson.ok) 'dry-authority: stale Switch DryRun is not ok'
+    Assert-Equal $dryEntryHash (Get-FileHash -LiteralPath $dryEntryPath -Algorithm SHA256).Hash 'dry-authority: Switch DryRun leaves entry unchanged'
+    Assert-Equal $dryJournalHash (Get-FileHash -LiteralPath $journalDry -Algorithm SHA256).Hash 'dry-authority: Switch DryRun leaves journal unchanged'
+    Assert-Equal $dryRecordHash (Get-FileHash -LiteralPath (Join-Path $dataDry 'tx\T-DRY-A.json') -Algorithm SHA256).Hash 'dry-authority: Switch DryRun leaves record unchanged'
+
+    $switchConfirm = Invoke-Script @($switchScript, '-DshHome', $homeDry, '-TxnId', 'T-DRY-A', '-Confirm')
+    $switchConfirmJson = $switchConfirm.json | ConvertFrom-Json
+    Assert-Equal 3 $switchConfirm.code 'dry-authority: Confirm keeps the lifecycle rejection'
+    Assert-Equal $switchDryJson.status $switchConfirmJson.status 'dry-authority: DryRun and Confirm share the status'
+
+    $restoreNamedDry = Invoke-Script @($restoreScript, '-DshHome', $homeDry, '-TxnId', 'T-DRY-A', '-DryRun')
+    Assert-Equal 3 $restoreNamedDry.code 'dry-authority: stale named Restore DryRun reports the lifecycle conflict'
+    Assert-Equal 'transaction-authority' (($restoreNamedDry.json | ConvertFrom-Json).status) 'dry-authority: named Restore status matches mutation'
+
+    $restoreAutoDry = Invoke-Script @($restoreScript, '-DshHome', $homeDry, '-DryRun')
+    $restoreAutoJson = $restoreAutoDry.json | ConvertFrom-Json
+    Assert-Equal 3 $restoreAutoDry.code 'dry-authority: no-id Restore DryRun refuses ambiguous active records'
+    Assert-Equal 'transaction-authority' $restoreAutoJson.status 'dry-authority: no-id Restore names lifecycle authority'
+    Assert-Equal 2 @($restoreAutoJson.activeTransactions).Count 'dry-authority: no-id Restore lists both active records'
+    Assert-Equal $dryEntryHash (Get-FileHash -LiteralPath $dryEntryPath -Algorithm SHA256).Hash 'dry-authority: Restore DryRuns leave entry unchanged'
+    Assert-Equal $dryJournalHash (Get-FileHash -LiteralPath $journalDry -Algorithm SHA256).Hash 'dry-authority: Restore DryRuns leave journal unchanged'
 
     # ------------------------------------------------------------ v4 records remain readable and normalize to upgrade defaults
     $legacyPath = Join-Path $data2 'tx\LEGACY-V4.json'

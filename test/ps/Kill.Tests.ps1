@@ -57,7 +57,7 @@ try {
         $entryText = Get-Content -LiteralPath $entryPath -Raw
         Assert-Match $entryText 'KILL' "kill/${mode}: entry names the transaction to resume"
         Assert-Match $entryText 'Restore-AutoUpgrade\.ps1' "kill/${mode}: entry supplies a recovery command"
-        $recovery = Invoke-Script @($restoreScript, '-DshHome', $s.home, '-TxnId', 'KILL')
+        $recovery = Invoke-Script @($restoreScript, '-DshHome', $s.home, '-TxnId', 'KILL', '-DshCommand', $stub)
         Assert-Equal 0 $recovery.code "kill/${mode}: a second process converges recovery"
         $after = Read-TransactionRecord -Path (Join-Path $s.home 'auto-upgrade\tx\KILL.json')
         Assert-True ([string]$after.phase -in @('rolled-back', 'aborted')) "kill/${mode}: recovery reaches a terminal phase"
@@ -87,7 +87,7 @@ try {
         $t2 = if ($t2Id) { Read-TransactionRecord -Path $t2File.FullName } else { $null }
         $expectedPhase = if ($mode -like '*rollback*') { 'rolling-back' } else { 'promoting' }
         Assert-Equal $expectedPhase ([string]$t2.phase) "revert-kill/${mode}: durable T2 phase survived"
-        $recovery = Invoke-Script @($restoreScript, '-DshHome', $s.home, '-TxnId', $t2Id)
+        $recovery = Invoke-Script @($restoreScript, '-DshHome', $s.home, '-TxnId', $t2Id, '-DshCommand', $stub)
         Assert-Equal 0 $recovery.code "revert-kill/${mode}: a second process converges T2"
         $after = Read-TransactionRecord -Path $t2File.FullName
         Assert-True ([string]$after.phase -in @('rolled-back', 'aborted')) "revert-kill/${mode}: T2 reaches a terminal phase"
@@ -131,7 +131,7 @@ try {
     $blocked = Invoke-Script @($switchScript, '-DshHome', $post.home, '-TxnId', $vj.txnId, '-Commit')
     Assert-Equal 2 $blocked.code 'kill/postcheck: Commit is blocked without evidence'
     Assert-Equal 'promoted' (Read-TransactionRecord -Path (Join-Path $post.home "auto-upgrade\tx\$($vj.txnId).json")).phase 'kill/postcheck: blocked Commit leaves the record promoted'
-    $recoverPost = Invoke-Script @($restoreScript, '-DshHome', $post.home, '-TxnId', $vj.txnId)
+    $recoverPost = Invoke-Script @($restoreScript, '-DshHome', $post.home, '-TxnId', $vj.txnId, '-DshCommand', $stub)
     Assert-Equal 0 $recoverPost.code 'kill/postcheck: a second process rolls back after Postcheck interruption'
     Assert-Match (Get-Content -LiteralPath (Join-Path $post.live 'package.json') -Raw) '1\.0\.0' 'kill/postcheck: old version is live again'
     Assert-Equal 'rolled-back' (Read-TransactionRecord -Path (Join-Path $post.home "auto-upgrade\tx\$($vj.txnId).json")).phase 'kill/postcheck: recovery reaches rolled-back'

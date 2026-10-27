@@ -40,7 +40,7 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnI
 
 # 3) 只有 passed attestation 才允许提交；若要退回则运行 Restore
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -DshCommand <dsh-shim>
 
 # 4) Committed 后回退：创建独立 T2，再复用 Switch 的 DryRun/Confirm/Postcheck/Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun
@@ -55,9 +55,19 @@ committed 历史不改写；旧版目录作为 T2 candidate 源，当前新版�
 quarantine。T2 也必须过 Postcheck 才能 Commit。
 
 **DryRun 零业务写入**：成功或异常的 Switch/Restore DryRun 都不改写入口文件、事务记录、
-journal 或 state；Restore DryRun 只获取既有的事务锁。失败时必须直接报告结构化错误，
-不要把 DryRun 失败当成已经发生生产变更。已 committed 的事务不能由 Restore 回退；
-按输出指引使用 `Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun` 创建独立 T2。
+journal 或 state；Restore DryRun 只获取既有的事务锁。Switch/Restore DryRun 与真实动作
+使用同一 lifecycle ownership 判定；旧 owner、多 active 或 corrupt 现场不得预览成
+`canExecute=true`。失败时必须直接报告结构化错误，不要把 DryRun 失败当成已经发生生产变更。
+已 committed 的事务不能由 Restore 回退；按输出指引使用
+`Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun` 创建独立 T2。
+
+**回滚后的健康是独立声明**：Restore、`Switch -Rollback` 和候选 Postcheck 失败后的自动回滚
+都会在物理恢复后运行 `live-base` 探针，并把结果写入 attestation。CLI 的
+`rollback.healthStatus` 为 `passed / failed / unknown / not-run`；只有 `passed` 才可把入口
+描述为“生产已恢复”。健康失败时事务仍是 `rolled-back`，active 已清空，入口为 `ATTENTION`；
+不得再自动提升候选。`-DshCommand` 可指定用于恢复后探针的宿主 shim；Restore 还接受
+`-HealthTimeoutMs / -HealthProbeTimeoutSeconds / -HealthSettleSeconds / -HealthCleanupBudgetMs`。
+CLI 同时返回 `physicalMs / healthMs / totalMs`，它们不是 AC-4 10 秒目标的自动豁免。
 
 **failed 现场的人工出口**：候选缺失且 live 无法证明为原 base 时，事务会停在 `failed`，
 普通 Restore 会拒绝以免覆盖未知生产。人工核验 live 后，若确认只需关闭失败事务并保留
@@ -83,7 +93,11 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 - Commit 前还必须通过 `Test-AutoUpgradePostcheckEvidence` 的同一组校验；缺证据、失败、
   scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。suite version 2
   的旧证据不能绕过 version 2 的 token 判据，必须重跑 `-Postcheck`。
-- 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载。
+- 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载；回滚后的生产健康是另一条
+  证据，必须由 `live-base` 探针单独证明。
+- DryRun 的错误分类与真实动作一致；无效 Home 输出单行 JSON/exit 1，预期门禁/前置失败
+  exit 2，锁或参数冲突 exit 3，未知状态/I/O exit 1。缺 Postcheck 时 `next` 指向独立
+  `-Postcheck`，不得引导用户直接 Restore。
 - Committed 后不得重开旧事务。Revert 必须新建 T2（`revertOf=T1`），重新证明 live 与 T1
   quarantine 身份；T1 记录不改写，现场被后续事务接管时零 rename 拒绝。
 - `.prev` / `quarantine` 保留到下一次升级成功。
@@ -91,8 +105,9 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ## 报告
 
 同 `dsh-auto-upgrade` 的三段式，但第 2 段要写**真实可复核的闸门证据**（不是声明 diff）：
-dump/boot 的结论、耗时与错误，候选形状检查；Postcheck 要给出 attestation 路径、状态、
-suite 与 SHA-256。当前尚未实现工具级 A/B 探针矩阵，不得把 dump+boot 或 Postcheck 表述成
-“已通过工具级 A/B”。失败时写失败门、原始错误、实际反向 rename 后的 live 状态、原版所在
-quarantine 与校验哈希；不要把快照说成已自动还原，也不要把 committed revert 说成 snapshot
-replay。
+dump/boot 的结论、耗时与错误，候选形状检查；Postcheck 要给出 attestation 路径、场景
+（`live-candidate` / `live-base`）、状态、suite 与 SHA-256。回滚还要分别写物理耗时、健康
+耗时和总耗时；健康失败必须写“生产健康未知”，不能写成“已恢复可用”。当前尚未实现工具级
+A/B 探针矩阵，不得把 dump+boot 或 Postcheck 表述成“已通过工具级 A/B”。失败时写失败门、
+原始错误、实际反向 rename 后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成
+已自动还原，也不要把 committed revert 说成 snapshot replay。

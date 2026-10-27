@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.4`（DSH 基线 `0.2.1-rc.2`；R10 纯质量收束：token 感知启动门禁、门禁后候选形状复验、恢复 schema/phase fail-closed、持久化最终化判定、无效部署源保护旧执行器、UTC 工件时间与保留、Scan 报告一致性及同决策点去重；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.5`（DSH 基线 `0.2.1-rc.2`；R11 纯质量收束：扩大凭据键脱敏、单次事务身份读取、DryRun/CLI 所有权与输出契约、回滚后 live-base 健康证据、快照 staging 发布、npm partial comparator 与安装 capture fail-closed；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -22,10 +22,11 @@
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
 | 切换后复验：`-Postcheck` 启动 live 宿主并写出机器 attestation；失败自动回滚，Commit 必须有匹配的 passed 证据 | ✅ |
+| 回滚后复验：Restore、Switch Rollback 与自动回滚把恢复后的原版作为 `scene=live-base` 探活，返回物理/健康/总耗时；健康失败时写 ATTENTION，不宣称生产可用 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
-| 失效即拒绝：Switch 每次只接受一个动作；成功或失败的 DryRun 都不改业务状态；锁忙返回 `status=locked` | ✅ |
+| 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；源树缺失/空/不完整时保留最后一份可用执行器 | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；按嵌入的 UTC 时间排序，非法证据保留，单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -33,10 +34,10 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.4` 由 **1,131 条 PowerShell 断言（15 个文件）+ 17 个 Node 测试**覆盖，包含
-R10 门后候选目标漂移、token 感知启动门/Postcheck suite v2、恢复 schema/phase fail-closed、
-Verify/Revert 持久化最终化、四个真实 T2 kill 窗口、无效部署源保护、UTC 工件时间、非法证据
-保留与 Scan 报告一致性；Desktop 尚未执行真实事务。
+`0.1.2-rc.5` 由 **1,373 条 PowerShell 断言（18 个文件）+ 17 个 Node 测试**覆盖，包含
+R11 扩大凭据脱敏、已知指纹向量与单次身份读取、Promote/Revert 身份连续性、DryRun 所有权、
+CLI 初始化/退出码契约、安装 capture fail-closed、live-base 回滚健康、快照 staging 故障注入
+与 npm partial comparator 边界；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -50,7 +51,7 @@ Verify/Revert 持久化最终化、四个真实 T2 kill 窗口、无效部署源
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.5.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -78,7 +79,11 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnI
 现役 profile 上临时启动宿主、探活后杀掉整棵进程树，并写出与 txn/live 身份绑定的机器
 attestation；随后仍需按平时方式启动宿主（本机用 `$DSH_HOME\DSH-Hidden-Launcher.vbs`）。
 Postcheck 失败会自动回滚；**没有 passed attestation 时 Commit 会拒绝**。切换过程中任何
-一步失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。
+一步失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。回滚完成后，
+Restore / `-Rollback` 还会对恢复后的原版运行 `live-base` 探针；原版不健康时入口保持
+`ATTENTION`，不会把“目录已恢复”写成“生产可用”。探针会保存并恢复
+`settings.yaml` / `compatibility.json`，不把临时启动的运行期写入留在回滚现场。`dsh` 不在
+`PATH` 时给 Restore 传 `-DshCommand`。
 
 Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed 事务为来源创建
 新的 `kind=revert` 事务，不改写旧历史；当前新版会留在新事务的 quarantine 中作为 redo
@@ -127,7 +132,8 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
   都可重放。
 - DryRun 不能与 `-Rollback/-Commit` 组合；每次只接受一个动作，冲突在加锁和写盘之前拒绝。
 - 一个外层 `$DSH_HOME` 同时只允许一个非终态事务；旧事务不能在新 owner 存在时继续 Commit/Rollback。
-- `Commit` 必须核验与当前 txn / live 身份、suite 和哈希匹配的 passed Postcheck attestation。
+- `Commit` 必须核验与当前 txn / live 身份、suite 和哈希匹配的 passed Postcheck attestation；
+  回滚还必须先有当前 `live-base` 健康决定，入口才可描述生产已恢复。
 - 候选与现役必须在同一卷上，切换才是原子的。
 - 注册器把执行器部署在包外，自更新时不会把「正在升级自己的那个东西」删掉。
 - **永不提供 UI**：所有配置都在会话里对模型说。
@@ -135,7 +141,7 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 ## 已知边界
 
 - `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
-- Postcheck 当前是 `boot-web-v1`（suite version 2）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康。
+- Postcheck 当前是 `boot-web-v1`（suite version 2）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
   **M1 未完成范围**，不是 M2；当前已决定暂缓开工。

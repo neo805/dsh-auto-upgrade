@@ -55,6 +55,49 @@ try {
     Assert-True (-not $bad.ok) 'snapshot: tamper detected'
     Assert-True ($bad.mismatches.Count -eq 1) 'snapshot: one mismatch reported'
 
+    # ------------------------------------------------------------ failed snapshots never publish a half directory
+    $injectedSnapshotRoot = Join-Path $tmp 'snapshot-injected'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\..\scripts') -Destination $injectedSnapshotRoot -Recurse
+    $injectedArtifacts = Join-Path $injectedSnapshotRoot 'lib\AutoUpgrade.Artifacts.psm1'
+    $artifactText = [System.IO.File]::ReadAllText($injectedArtifacts)
+    $copyPattern = 'Copy-Item -LiteralPath \$file\.FullName -Destination'
+    if ($artifactText -notmatch $copyPattern) { throw 'snapshot copy injection anchor not found' }
+    $artifactText = [regex]::Replace($artifactText, $copyPattern, {
+            param($match)
+            "if (`$env:AU_TEST_SNAPSHOT_COPY_FAIL -eq `$file.Name) { throw 'injected snapshot copy failure' }`n            " + $match.Value
+        })
+    $manifestPattern = 'Write-TextAtomic -Path \(Join-Path \$[A-Za-z]+ ''manifest\.json''\)'
+    if ($artifactText -notmatch $manifestPattern) { throw 'snapshot manifest injection anchor not found' }
+    $artifactText = [regex]::Replace($artifactText, $manifestPattern, {
+            param($match)
+            "if (`$env:AU_TEST_SNAPSHOT_MANIFEST_FAIL) { throw 'injected snapshot manifest failure' }`n            " + $match.Value
+        })
+    [System.IO.File]::WriteAllText($injectedArtifacts, $artifactText)
+    Import-Module $injectedArtifacts -Force
+    $snapshotBaseline = @(Get-ChildItem -LiteralPath $snapshotRoot -Directory).Count
+    $copyFailure = $null
+    $env:AU_TEST_SNAPSHOT_COPY_FAIL = 'package.json'
+    try {
+        $null = New-ProfileSnapshot -DshHome $fixtureHome -Profile web -SnapshotRoot $snapshotRoot -Now '2026-10-18T21:00:00+08:00' -DshVersion '0.2.1-rc.2'
+    } catch { $copyFailure = $_.Exception.Message } finally {
+        Remove-Item Env:AU_TEST_SNAPSHOT_COPY_FAIL -ErrorAction SilentlyContinue
+    }
+    Assert-Match $copyFailure 'copy failure' 'snapshot-staging: copy failure is surfaced'
+    Assert-Equal $snapshotBaseline @(Get-ChildItem -LiteralPath $snapshotRoot -Directory).Count 'snapshot-staging: copy failure leaves no final or staging directory'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $snapshotRoot -Directory | Where-Object { $_.Name -like '.staging-*' }).Count 'snapshot-staging: copy failure removes staging'
+
+    $manifestFailure = $null
+    $env:AU_TEST_SNAPSHOT_MANIFEST_FAIL = '1'
+    try {
+        $null = New-ProfileSnapshot -DshHome $fixtureHome -Profile web -SnapshotRoot $snapshotRoot -Now '2026-10-18T21:00:00+08:00' -DshVersion '0.2.1-rc.2'
+    } catch { $manifestFailure = $_.Exception.Message } finally {
+        Remove-Item Env:AU_TEST_SNAPSHOT_MANIFEST_FAIL -ErrorAction SilentlyContinue
+    }
+    Assert-Match $manifestFailure 'manifest failure' 'snapshot-staging: manifest failure is surfaced'
+    Assert-Equal $snapshotBaseline @(Get-ChildItem -LiteralPath $snapshotRoot -Directory).Count 'snapshot-staging: manifest failure leaves no final or staging directory'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $snapshotRoot -Directory | Where-Object { $_.Name -like '.staging-*' }).Count 'snapshot-staging: manifest failure removes staging'
+    Import-Module $modulePath -Force
+
     # ------------------------------------------------------------ report
     $result = [pscustomobject]@{
         generatedAt  = '2026-10-18T21:00:00+08:00'
@@ -213,6 +256,8 @@ try {
         $manifest = [ordered]@{ schemaVersion = 1; profile = 'demo'; createdAt = $snap.At; files = @() }
         Set-Content -LiteralPath (Join-Path $snapPath 'manifest.json') -Value ((ConvertTo-Json -InputObject $manifest -Compress) + "`n") -Encoding utf8
     }
+    $halfSnapshot = Join-Path $malformedSnapshots 'demo.20260104000000-dddddddd'
+    New-Item -ItemType Directory -Force -Path (Join-Path $halfSnapshot 'files') | Out-Null
     $malformedPair = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = 'not-a-time' }
     Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json') -Value ((ConvertTo-Json -InputObject $malformedPair -Compress) + "`n") -Encoding utf8
     Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.md') -Value '# malformed' -Encoding utf8
@@ -220,7 +265,8 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260103000000-cccccccc')) 'retention-malformed: snapshot with invalid createdAt is preserved'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260101000000-aaaaaaaa'))) 'retention-malformed: valid older snapshot is still bounded'
     Assert-True (Test-Path -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json')) 'retention-malformed: report with invalid generatedAt is preserved'
-    Assert-True ([int]$malformedRetention.malformedSkipped -ge 2) 'retention-malformed: skipped malformed evidence is reported'
+    Assert-True (Test-Path -LiteralPath $halfSnapshot) 'retention-malformed: manifest-less snapshot is preserved for inspection'
+    Assert-True ([int]$malformedRetention.malformedSkipped -ge 3) 'retention-malformed: manifest-less snapshot is counted as malformed'
 
     # New artifact ids use UTC milliseconds and allocate a deterministic collision suffix.
     $idHome = Join-Path $tmp 'artifact-id-home'

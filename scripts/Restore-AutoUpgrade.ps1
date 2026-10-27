@@ -20,15 +20,31 @@ param(
     [string]$DshHome,
     [string]$TxnId,
     [switch]$DryRun,
-    [switch]$CloseFailed
+    [switch]$CloseFailed,
+    [string]$DshCommand,
+    [ValidateRange(100, 600000)][int]$HealthTimeoutMs = 20000,
+    [ValidateRange(1, 120)][int]$HealthProbeTimeoutSeconds = 10,
+    [ValidateRange(0, 120)][int]$HealthSettleSeconds = 0,
+    [ValidateRange(0, 120000)][int]$HealthCleanupBudgetMs = 2000
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Health.psm1')
 
-$resolvedHome = Resolve-DshHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+if (-not $homeResolution.ok) {
+    $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
+            ok = $false; phase = 'RESTORE'; status = 'invalid-home'; error = $homeResolution.error
+        }) -Code 1
+    Write-Output $failed.Json
+    exit $failed.Code
+}
+$resolvedHome = $homeResolution.path
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $txDir = Join-Path $dataDir 'tx'
@@ -37,12 +53,88 @@ $lock = $null
 $stateChanged = $false
 $actionStartPhase = $null
 $terminalPhases = @('committed', 'rolled-back', 'aborted')
+$expectedFailureCode = 1
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
     $result = Write-AutoUpgradeCliJson -Value $Value -DshHome $resolvedHome -Code $Code
     Write-Output $result.Json
     exit $result.Code
+}
+
+function Complete-RestoreOutcome {
+    <#
+    .SYNOPSIS  Finish a restore only after a live-base health decision when production moved.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][int]$PhysicalMs,
+        [Parameter(Mandatory = $true)][string]$Context
+    )
+    $healthStatus = 'not-run'
+    $healthMs = 0
+    $healthError = $null
+    $healthRef = $null
+    if ([string]$Record.phase -eq 'rolled-back') {
+        $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
+        if ($existing.ok) {
+            $healthStatus = 'passed'
+            $healthRef = $existing.reference
+        } else {
+            try {
+                $health = Invoke-AutoUpgradeLiveBaseHealth -Record $Record -DshHome $resolvedHome `
+                    -JournalPath $journalPath -DshCommand $DshCommand -TimeoutMs $HealthTimeoutMs `
+                    -ProbeTimeoutSeconds $HealthProbeTimeoutSeconds -SettleSeconds $HealthSettleSeconds `
+                    -CleanupBudgetMs $HealthCleanupBudgetMs
+                $Record = $health.Record
+                $healthStatus = [string]$health.Status
+                $healthMs = [int]$health.HealthMs
+                $healthRef = $health.Reference
+            } catch {
+                $healthStatus = 'unknown'
+                $healthError = $_.Exception.Message
+            }
+        }
+    }
+    $isAbort = [string]$Record.phase -eq 'aborted'
+    if ($healthStatus -eq 'failed' -or $healthStatus -eq 'unknown') {
+        $phase = "ATTENTION（已物理回滚，健康复验失败 $TxnId）"
+        $summary = "$Context；原版本目录已恢复，但恢复后健康复验未通过。"
+        $production = '已物理恢复；生产健康未知。不要再次自动提升候选，先读 attestation 与 journal。'
+    } elseif ($healthStatus -eq 'passed') {
+        $phase = "IDLE（已回滚并复验 $TxnId）"
+        $summary = "$Context；原版本已恢复，并通过 live-base 健康复验。"
+        $production = '已恢复：现役目录为原版本，且恢复后健康探针通过。'
+    } else {
+        $phase = "IDLE（$(if ($isAbort) { '已终止' } else { '已恢复' }) $TxnId）"
+        $summary = "$Context；$(if ($isAbort) { '候选已丢弃，生产未动' } else { '生产已恢复为切换前版本' })。"
+        $production = '生产面可用；如需再次升级，重新跑 verify 生成新候选。'
+    }
+    $entry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
+        -Phase $phase -Summary $summary -ProductionState $production `
+        -RecoveryCommand $recoveryScan `
+        -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+        -Now (Get-Date).ToString('o')
+    if (-not $entry.written) { throw "restore entry ownership moved to '$($entry.skippedFor)'" }
+    $rollback = $null
+    if ([string]$Record.phase -eq 'rolled-back') {
+        $rollback = [ordered]@{
+            physicalMs   = $PhysicalMs
+            healthMs     = $healthMs
+            totalMs      = $PhysicalMs + $healthMs
+            healthStatus = $healthStatus
+            attestation  = if ($healthRef) { [ordered]@{ status = $healthRef.status; sha256 = $healthRef.sha256 } } else { $null }
+        }
+        if ($healthError) { $rollback['healthError'] = $healthError }
+    }
+    return [pscustomobject]@{
+        Record       = $Record
+        Entry        = $entry
+        HealthStatus = $healthStatus
+        HealthError  = $healthError
+        Rollback     = $rollback
+        Success      = ($healthStatus -ne 'failed' -and $healthStatus -ne 'unknown')
+    }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($TxnId) -and ($TxnId -match '[\\/]' -or $TxnId -in @('.', '..'))) {
@@ -74,6 +166,14 @@ try {
         if ($candidate.Count -eq 0) {
             Write-Result ([ordered]@{ ok = $true; changed = $false; phase = 'RESTORE'; message = 'nothing to roll back' }) 0
         }
+        $allActive = @($inventory.records | Where-Object { [string]$_.phase -notin $terminalPhases })
+        if ($allActive.Count -gt 1) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = 'RESTORE'; status = 'transaction-authority'
+                    activeTransactions = @($allActive | ForEach-Object { [string]$_.txnId })
+                    error = "multiple non-terminal transactions exist; pass an explicit TxnId after review"
+                }) 3
+        }
         $TxnId = [string]$candidate[0].txnId
     }
 
@@ -84,13 +184,29 @@ try {
     $record = Read-TransactionRecord -Path $recordPath
     $actionStartPhase = [string]$record.phase
     $null = Assert-AutoUpgradeProfileName -Profile ([string]$record.profile)
+    $expectedFailureCode = 2
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
     if ($contextProblems.Count -gt 0) {
         throw "transaction path context is invalid: $($contextProblems -join '; ')"
     }
+    $expectedFailureCode = 1
     $plan = Get-AutoUpgradeRecoveryPlan -Record $record
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $record.profile)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
+
+    if ($plan.action -notin @('noop', 'committed')) {
+        $authorityState = Get-AutoUpgradeState -DshHome $resolvedHome
+        $authorityOwner = if ($authorityState.Contains('activeTransaction')) { [string]$authorityState['activeTransaction'] } else { $null }
+        $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -TxnId $TxnId -StateOwner $authorityOwner
+        if (@($lifecycle.problems).Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                    status = 'transaction-authority'; activeTransaction = $lifecycle.activeOwner
+                    activeTransactions = @($lifecycle.activeTxnIds)
+                    error = ($lifecycle.problems -join '; ')
+                }) 3
+        }
+    }
 
     if ($DryRun) {
         Write-Result ([ordered]@{
@@ -118,27 +234,20 @@ try {
             }) 2
     }
 
-    if ($plan.action -notin @('noop', 'committed')) {
-        $authorityState = Get-AutoUpgradeState -DshHome $resolvedHome
-        $authorityOwner = if ($authorityState.Contains('activeTransaction')) { [string]$authorityState['activeTransaction'] } else { $null }
-        $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -TxnId $TxnId -StateOwner $authorityOwner
-        if (@($lifecycle.problems).Count -gt 0) {
-            Write-Result ([ordered]@{
-                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
-                    status = 'transaction-authority'; activeTransaction = $lifecycle.activeOwner
-                    error = ($lifecycle.problems -join '; ')
-                }) 3
-        }
-    }
-
     $mutatingPlan = $plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')
+    $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
     if ($CloseFailed) {
+        $expectedFailureCode = 2
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
+        $expectedFailureCode = 1
         $stateChanged = $true
     } else {
+        $expectedFailureCode = 2
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+        $expectedFailureCode = 1
         if ($mutatingPlan) { $stateChanged = $true }
     }
+    $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
 
     if ($plan.action -eq 'noop') {
         # A previous rollback may have restored the profile but failed to persist its
@@ -147,19 +256,13 @@ try {
         $state = Get-AutoUpgradeState -DshHome $resolvedHome
         $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
         if ($owner -eq $TxnId) {
-            $restored = $record.phase -eq 'rolled-back'
-            $repairEntry = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
-                -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
-                -ProductionState '生产面可用；入口在失败后已由幂等恢复补齐。' `
-                -RecoveryCommand $recoveryScan `
-                -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
-                -Now (Get-Date).ToString('o')
-            if (-not $repairEntry.written) { throw "restore entry repair was skipped for '$($repairEntry.skippedFor)'" }
-            $stateChanged = [bool]$repairEntry.changed
+            $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context "事务 $TxnId 已处于终态"
+            $stateChanged = [bool]$outcome.Entry.changed
             Write-Result ([ordered]@{
-                    ok = $true; changed = [bool]$stateChanged; phase = $record.phase; txnId = $TxnId
-                    message = 'terminal transaction entry and active owner repaired'
-                }) 0
+                    ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
+                    message = 'terminal transaction entry, active owner and live-base health repaired'
+                    rollback = $outcome.Rollback
+                }) $(if ($outcome.Success) { 0 } else { 2 })
         }
         Write-Result ([ordered]@{
                 ok = $true; changed = $false; phase = $record.phase; txnId = $TxnId
@@ -167,17 +270,12 @@ try {
             }) 0
     }
 
-    $restored = $record.phase -eq 'rolled-back'
-    $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已恢复 $TxnId）" `
-        -Summary "事务 $TxnId 已处理：$(if ($restored) { '已回滚到切换前版本' } else { '候选已丢弃，生产未动' })。" `
-        -ProductionState '生产面可用；如需再次升级，重新跑 verify 生成新候选。' `
-        -RecoveryCommand $recoveryScan `
-        -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
-        -Now (Get-Date).ToString('o')
-    if (-not $entryResult.written) { throw "restore entry ownership moved to '$($entryResult.skippedFor)'" }
-    $stateChanged = $stateChanged -or [bool]$entryResult.changed
-
-    Write-Result ([ordered]@{ ok = $true; changed = [bool]$stateChanged; phase = $record.phase; txnId = $TxnId }) 0
+    $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行恢复"
+    $stateChanged = $stateChanged -or [bool]$outcome.Entry.changed
+    Write-Result ([ordered]@{
+            ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
+            rollback = $outcome.Rollback
+        }) $(if ($outcome.Success) { 0 } else { 2 })
 } catch {
     $message = $_.Exception.Message
     $actualPhase = if ($null -ne $record) { [string]$record.phase } else { 'RESTORE' }
@@ -207,7 +305,7 @@ try {
         phase = $actualPhase; txnId = $TxnId; error = $message
     }
     if ($entryError) { $failure.entryError = $entryError }
-    Write-Result $failure 2
+    Write-Result $failure $expectedFailureCode
 } finally {
     Exit-AutoUpgradeLock -Lock $lock
 }

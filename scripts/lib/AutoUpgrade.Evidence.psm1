@@ -88,7 +88,8 @@ function Write-AutoUpgradePostcheckAttestation {
         [Parameter(Mandatory = $true)]$Gate,
         [AllowNull()][string]$HostVersion,
         [AllowNull()][string]$HostSource,
-        [string]$Now
+        [string]$Now,
+        [ValidateSet('live-candidate', 'live-base')][string]$Scene = 'live-candidate'
     )
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
     $gateOk = Get-EvidenceField -Value $Gate -Name 'ok'
@@ -129,7 +130,7 @@ function Write-AutoUpgradePostcheckAttestation {
         kind             = 'postcheck-raw'
         txnId            = [string]$Record.txnId
         profile          = [string]$Record.profile
-        scene            = $script:PostcheckScene
+        scene            = $Scene
         capturedAt       = $Now
         hostDescriptor   = $hostDescriptor
         artifactIdentity = $artifactIdentity
@@ -140,7 +141,7 @@ function Write-AutoUpgradePostcheckAttestation {
 
     $status = if ([bool]$gateOk) { 'passed' } else { 'failed' }
     $planSeed = New-AutoUpgradePostcheckPlanSeed -TxnId ([string]$Record.txnId) -Profile ([string]$Record.profile) `
-        -Scene $script:PostcheckScene -Suite $script:PostcheckSuiteId -HostExecutable $hostExecutable `
+        -Scene $Scene -Suite $script:PostcheckSuiteId -HostExecutable $hostExecutable `
         -LiveOwnership $liveOwnership
     $planHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $planSeed) -Length 64
     $document = [ordered]@{
@@ -149,7 +150,7 @@ function Write-AutoUpgradePostcheckAttestation {
         attestationId    = $baseName
         txnId            = [string]$Record.txnId
         profile          = [string]$Record.profile
-        scene            = $script:PostcheckScene
+        scene            = $Scene
         createdAt        = $Now
         hostDescriptor   = $hostDescriptor
         artifactIdentity = $artifactIdentity
@@ -179,7 +180,7 @@ function Write-AutoUpgradePostcheckAttestation {
         sha256    = $hash
         suiteId   = $script:PostcheckSuiteId
         status    = $status
-        scene     = $script:PostcheckScene
+        scene     = $Scene
         createdAt = $Now
     }
 }
@@ -188,10 +189,15 @@ function Test-AutoUpgradePostcheckEvidence {
     <#
     .SYNOPSIS  Validate the latest postcheck attestation against the current transaction and live profile.
     #>
-    param([Parameter(Mandatory = $true)]$Record)
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [ValidateSet('live-candidate', 'live-base')][string]$Scene = 'live-candidate'
+    )
 
     $problems = [System.Collections.Generic.List[string]]::new()
-    $refs = @($Record.attestations | Where-Object { [string]$_.type -eq 'postcheck' })
+    $refs = @($Record.attestations | Where-Object {
+            [string]$_.type -eq 'postcheck' -and [string]$_.scene -eq $Scene
+        })
     if ($refs.Count -eq 0) {
         $problems.Add('postcheck attestation is missing')
         return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $null; document = $null }
@@ -212,9 +218,9 @@ function Test-AutoUpgradePostcheckEvidence {
         $problems.Add('postcheck attestation hash does not match the transaction reference')
         return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
     }
-    if ([string]$reference.status -cne 'passed' -or [string]$reference.scene -cne $script:PostcheckScene -or
+    if ([string]$reference.status -cne 'passed' -or [string]$reference.scene -cne $Scene -or
         [string]$reference.suiteId -cne $script:PostcheckSuiteId) {
-        $problems.Add('postcheck reference does not describe a passed live-candidate boot-web-v1 attestation')
+        $problems.Add("postcheck reference does not describe a passed $Scene boot-web-v1 attestation")
     }
     $document = $null
     try { $document = Get-JsonFile -Path $path } catch {
@@ -239,8 +245,8 @@ function Test-AutoUpgradePostcheckEvidence {
         }
     }
     $documentScene = [string](Get-EvidenceField -Value $document -Name 'scene')
-    if ($documentScene -cne $script:PostcheckScene) {
-        $problems.Add("postcheck attestation scene '$documentScene' is not $($script:PostcheckScene)")
+    if ($documentScene -cne $Scene) {
+        $problems.Add("postcheck attestation scene '$documentScene' is not $Scene")
     }
     $documentType = [string](Get-EvidenceField -Value $document -Name 'type')
     if ($documentType -cne 'postcheck') {
@@ -270,6 +276,13 @@ function Test-AutoUpgradePostcheckEvidence {
     $artifactIdentity = Get-EvidenceField -Value $document -Name 'artifactIdentity'
     $attestedOwnership = [string](Get-EvidenceField -Value $artifactIdentity -Name 'liveOwnership')
     $attestedLivePath = [string](Get-EvidenceField -Value $artifactIdentity -Name 'livePath')
+    $expectedOwnershipField = if ($Scene -eq 'live-base') { 'baseOwnershipFingerprint' } else { 'candidateOwnershipFingerprint' }
+    $expectedOwnership = [string](Get-EvidenceField -Value $Record -Name $expectedOwnershipField)
+    if ([string]::IsNullOrWhiteSpace($expectedOwnership)) {
+        $problems.Add("transaction $expectedOwnershipField is missing for $Scene evidence")
+    } elseif ($attestedOwnership -cne $expectedOwnership) {
+        $problems.Add("postcheck attestation ownership does not match the transaction $expectedOwnershipField")
+    }
     $hostDescriptor = Get-EvidenceField -Value $document -Name 'hostDescriptor'
     $hostExecutable = [string](Get-EvidenceField -Value $hostDescriptor -Name 'executable')
     $hostVersion = [string](Get-EvidenceField -Value $hostDescriptor -Name 'version')
@@ -291,7 +304,7 @@ function Test-AutoUpgradePostcheckEvidence {
         $problems.Add('postcheck probe planHash is missing or malformed')
     } else {
         $expectedPlan = New-AutoUpgradePostcheckPlanSeed -TxnId $recordTxnId -Profile $recordProfile `
-            -Scene $documentScene -Suite $suiteId -HostExecutable $hostExecutable -LiveOwnership $attestedOwnership
+            -Scene $Scene -Suite $suiteId -HostExecutable $hostExecutable -LiveOwnership $attestedOwnership
         $expectedPlanHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $expectedPlan) -Length 64
         if ($planHash -cne $expectedPlanHash) {
             $problems.Add('postcheck probe planHash does not match the bound transaction/host/live identity')

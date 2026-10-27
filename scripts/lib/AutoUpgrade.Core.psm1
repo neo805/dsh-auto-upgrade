@@ -143,11 +143,15 @@ function Test-AutoUpgradeSensitiveKey {
     <# .SYNOPSIS True for credential-like object keys, including common camelCase names. #>
     param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Name)
     $compact = ($Name.ToLowerInvariant() -replace '[-_\s]', '')
-    if ($compact -match '^(?:token|apikey|secret|password|passwd|cookie|authorization)$') { return $true }
-    if ($compact -match '^(?:access|refresh|id|auth|client|api)?token$') { return $true }
-    if ($compact -match '^(?:client|api|app|access)?secret$') { return $true }
+    if ($compact -match '^(?:token|apikey|secret|password|passwd|passphrase|cookie|authorization|credential|credentials)$') { return $true }
+    if ($compact -match '^(?:access|refresh|id|auth|client|api|session|bearer|security|personalaccess|delegation|xsrf|csrf)?token$') { return $true }
+    if ($compact -match '^(?:client|api|app|access|session|webhook|totp|otp|aws)?secret$') { return $true }
     if ($compact -match '^(?:db|user|admin|client)?password$') { return $true }
     if ($compact -match '^(?:set)?cookie$' -or $compact -eq 'proxyauthorization') { return $true }
+    # Key material is not a credential identifier: accessKeyId remains readable,
+    # while privateKey/rsaPrivateKey/secretAccessKey are treated as secrets.
+    if ($compact -match '^(?:[a-z0-9]+)?(?:private|secret|access|signing|encryption)key$') { return $true }
+    if ($compact -match '^(?:aws|gcp)?secretaccesskey$') { return $true }
     return $false
 }
 
@@ -308,46 +312,79 @@ function Write-AutoUpgradeCliJson {
     return [pscustomobject]@{ Json = $json; Code = $Code; Value = $safe }
 }
 
-function Get-ManifestFingerprint {
+function New-ManifestFingerprintFromRecords {
     <#
-    .SYNOPSIS  Digest a declared subset of profile manifests.
-    .DESCRIPTION  Missing files are encoded explicitly. Raw bytes are hashed; no YAML/JSON
-                  semantic normalisation is attempted.
+    .SYNOPSIS  Build one fingerprint document from already-read manifest records.
+    .DESCRIPTION  The record order is the caller's documented allowlist order. Changing it
+                  would change manifest-v1/ownership-v1, so this helper deliberately does not
+                  re-sort the names.
     #>
     param(
-        [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [Parameter(Mandatory = $true)][System.Collections.IDictionary]$Records,
         [Parameter(Mandatory = $true)][string[]]$Names,
         [Parameter(Mandatory = $true)][string]$Algorithm
     )
+    $entries = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in $Names) {
+        $record = $Records[$name]
+        $entries.Add([ordered]@{
+                path  = $name
+                state = [string]$record.state
+                size  = $record.size
+                hash  = $record.hash
+            })
+    }
+    $document = [ordered]@{
+        algorithm = $Algorithm
+        files     = @($entries)
+    }
+    return (Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64)
+}
+
+function Get-ProfileIdentitySnapshot {
+    <#
+    .SYNOPSIS  Read the profile allowlist once and derive both identity fingerprints.
+    .DESCRIPTION  manifest-v1 includes runtime settings while ownership-v1 excludes them, so a
+                  split read could otherwise compare two different disk states. Missing files are
+                  encoded explicitly; raw bytes are hashed without YAML/JSON normalisation.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
 
     if (-not (Test-Path -LiteralPath $ProfilePath -PathType Container)) {
         throw "fingerprint: profile directory not found: $ProfilePath"
     }
-    $records = [System.Collections.Generic.List[object]]::new()
-    foreach ($name in ($Names | Sort-Object Name)) {
+    $manifestNames = @(Get-AutoUpgradeManifestFileNames)
+    $ownershipNames = @($script:OwnershipFileNames)
+    $modelNames = [System.Collections.Generic.List[string]]::new()
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($name in @($manifestNames + $ownershipNames)) {
+        if ($seen.Add($name)) { $modelNames.Add($name) }
+    }
+    $records = [System.Collections.Generic.Dictionary[string, object]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $hashedFileCount = 0
+    foreach ($name in $modelNames) {
         $path = Join-Path $ProfilePath $name
         if (Test-Path -LiteralPath $path -PathType Leaf) {
             $file = Get-Item -LiteralPath $path
-            $records.Add([ordered]@{
-                    path  = $name
-                    state = 'file'
-                    size  = [long]$file.Length
-                    hash  = Get-FileHashHex -Path $path
-                })
+            $records[$name] = [ordered]@{
+                state = 'file'
+                size  = [long]$file.Length
+                hash  = Get-FileHashHex -Path $path
+            }
+            $hashedFileCount++
         } else {
-            $records.Add([ordered]@{
-                    path  = $name
-                    state = 'missing'
-                    size  = $null
-                    hash  = $null
-                })
+            $records[$name] = [ordered]@{
+                state = 'missing'
+                size  = $null
+                hash  = $null
+            }
         }
     }
-    $document = [ordered]@{
-        algorithm = $Algorithm
-        files     = @($records)
+    return [pscustomobject]@{
+        manifest        = (New-ManifestFingerprintFromRecords -Records $records -Names $manifestNames -Algorithm 'manifest-v1')
+        ownership       = (New-ManifestFingerprintFromRecords -Records $records -Names $ownershipNames -Algorithm 'ownership-v1')
+        hashedFileCount = $hashedFileCount
     }
-    return (Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64)
 }
 
 function Get-ProfileManifestFingerprint {
@@ -357,7 +394,7 @@ function Get-ProfileManifestFingerprint {
                   settings.yaml participates, so any live rewrite requires a fresh Verify.
     #>
     param([Parameter(Mandatory = $true)][string]$ProfilePath)
-    return (Get-ManifestFingerprint -ProfilePath $ProfilePath -Names (Get-AutoUpgradeManifestFileNames) -Algorithm 'manifest-v1')
+    return (Get-ProfileIdentitySnapshot -ProfilePath $ProfilePath).manifest
 }
 
 function Get-ProfileOwnershipFingerprint {
@@ -367,7 +404,7 @@ function Get-ProfileOwnershipFingerprint {
                   (settings.yaml, compatibility.json) is evidence, not transaction identity.
     #>
     param([Parameter(Mandatory = $true)][string]$ProfilePath)
-    return (Get-ManifestFingerprint -ProfilePath $ProfilePath -Names $script:OwnershipFileNames -Algorithm 'ownership-v1')
+    return (Get-ProfileIdentitySnapshot -ProfilePath $ProfilePath).ownership
 }
 
 function Get-ProfileContentFingerprint {
@@ -777,12 +814,35 @@ function Get-SemVerRangeAlternatives {
             if ($token -match '^(>=|<=|>|<|=)(.+)$') {
                 $op = $Matches[1]
                 $partial = Get-SemVerPartial -Version $Matches[2]
-                if ($null -eq $partial.Major -or $null -eq $partial.Minor -or $null -eq $partial.Patch) {
+                if ($null -eq $partial.Major) { continue }
+                if ($null -eq $partial.Minor -or $null -eq $partial.Patch) {
                     if ($op -eq '=') {
                         foreach ($c in (Get-XRangeComparators $partial)) { $comparators.Add($c) }
                         continue
                     }
-                    throw "semver: partial version with '$op' is not supported"
+                    $lower = Format-SemVerBound $partial -FillZeros
+                    if (-not $partial.Pre -and $partial.Explicit -lt 3) { $lower += '-0' }
+                    switch ($op) {
+                        '>=' { $comparators.Add((New-SemVerComparator '>=' $lower)) }
+                        '<' { $comparators.Add((New-SemVerComparator '<' $lower)) }
+                        '>' {
+                            $next = if ($null -eq $partial.Minor) {
+                                "$($partial.Major + 1).0.0-0"
+                            } else {
+                                "$($partial.Major).$($partial.Minor + 1).0-0"
+                            }
+                            $comparators.Add((New-SemVerComparator '>=' $next))
+                        }
+                        '<=' {
+                            $next = if ($null -eq $partial.Minor) {
+                                "$($partial.Major + 1).0.0-0"
+                            } else {
+                                "$($partial.Major).$($partial.Minor + 1).0-0"
+                            }
+                            $comparators.Add((New-SemVerComparator '<' $next))
+                        }
+                    }
+                    continue
                 }
                 $comparators.Add((New-SemVerComparator $op (Format-SemVerBound $partial -FillZeros)))
                 continue
@@ -1081,6 +1141,28 @@ function Resolve-DshHome {
     return (Join-Path $HOME '.dsh')
 }
 
+function Resolve-AutoUpgradeCliHome {
+    <#
+    .SYNOPSIS  Resolve an explicit CLI home without escaping the JSON output contract.
+    .DESCRIPTION  Only an explicit override is required to exist; the default/env home keeps
+                  the historical create-on-first-write behaviour. The error never echoes the
+                  caller-supplied path.
+    #>
+    param([string]$Override)
+    if ([string]::IsNullOrWhiteSpace($Override)) {
+        return [pscustomobject]@{ ok = $true; path = (Resolve-DshHome); error = $null }
+    }
+    try {
+        $resolved = (Resolve-Path -LiteralPath $Override -ErrorAction Stop).Path
+        if (-not (Test-Path -LiteralPath $resolved -PathType Container)) {
+            return [pscustomobject]@{ ok = $false; path = $null; error = 'DshHome override is not an accessible directory' }
+        }
+        return [pscustomobject]@{ ok = $true; path = $resolved; error = $null }
+    } catch {
+        return [pscustomobject]@{ ok = $false; path = $null; error = 'DshHome override is not an accessible directory' }
+    }
+}
+
 function Get-JsonFile {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -1332,6 +1414,7 @@ Export-ModuleMember -Function @(
     'Get-FileHashHex'
     'Get-AutoUpgradeManifestFileNames'
     'Write-AutoUpgradeCliJson'
+    'Get-ProfileIdentitySnapshot'
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'
     'Get-ProfileContentFingerprint'
@@ -1357,6 +1440,7 @@ Export-ModuleMember -Function @(
     'New-SnapshotId'
     'Get-AutoUpgradeUtcSortTicks'
     'Resolve-DshHome'
+    'Resolve-AutoUpgradeCliHome'
     'Get-JsonFile'
     'Get-DshInstallation'
     'Get-DshVersion'

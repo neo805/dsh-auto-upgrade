@@ -72,3 +72,7 @@
 
 停生产 → 现役 rename `quarantine/<ts>/original` → 候选 rename 就位 → 启动 → 极简探针。
 通过则 commit；失败则反向 rename 回滚。**切换阶段不允许出现安装命令。**
+
+回滚不是“健康通过”的同义词：物理 rename 完成后还要对恢复后的原版运行 `live-base` 探针并
+写 attestation。通过才可描述生产已恢复；失败则保留 `rolled-back` 事实、清 active、入口转
+ATTENTION，等待人工处理，不得自动再次提升候选。

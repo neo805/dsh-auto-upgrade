@@ -120,7 +120,7 @@ if (-not $finalized) {
         @{
             File = 'scripts\lib\AutoUpgrade.Core.psm1'
             Old  = @'
-    if ($compact -match '^(?:access|refresh|id|auth|client|api)?token$') { return $true }
+    if ($compact -match '^(?:access|refresh|id|auth|client|api|session|bearer|security|personalaccess|delegation|xsrf|csrf)?token$') { return $true }
 '@
             New  = ''
         }

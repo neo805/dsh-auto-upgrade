@@ -71,9 +71,10 @@ function Add-YamlSequenceLine {
         return
     }
     if ($line -eq '---') {
-        if ($State.seenContent) {
+        if ($State.documentSeen) {
             $State.ok = $false
             $State.reason = 'dump output has a second document'
+            return
         }
         $State.documentSeen = $true
         return

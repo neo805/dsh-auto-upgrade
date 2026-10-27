@@ -52,7 +52,15 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $started = Get-Date
 $now = $started.ToString('o')
-$resolvedHome = Resolve-DshHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+if (-not $homeResolution.ok) {
+    $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
+            ok = $false; phase = 'VERIFY'; status = 'invalid-home'; error = $homeResolution.error
+        }) -OutputPath $OutputPath -Code 1
+    Write-Output $failed.Json
+    exit $failed.Code
+}
+$resolvedHome = $homeResolution.path
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $liveProfile = Join-Path $resolvedHome (Join-Path 'profiles' $Profile)
 $journalPath = Join-Path $dataDir 'journal.jsonl'
@@ -321,6 +329,14 @@ try {
             Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-timeout' -Ok $false -Detail @{ timeoutMs = $InstallTimeoutMs }
             throw "candidate install timed out after $InstallTimeoutMs ms"
         }
+        if ($installRun.captureError) {
+            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-capture-failed' -Ok $false -Detail @{ error = [string]$installRun.captureError }
+            throw "candidate install capture failed: $($installRun.captureError)"
+        }
+        if ($installRun.cleanupTimedOut) {
+            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-cleanup-failed' -Ok $false
+            throw 'candidate install output cleanup timed out'
+        }
         if ($installRun.exitCode -ne 0) {
             Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ code = $installRun.exitCode }
             $tail = ($installOutput -split "`n" | Select-Object -Last 3) -join ' '
@@ -515,6 +531,7 @@ try {
         if (-not $verificationFinalized -and $null -ne $report -and -not [string]::IsNullOrWhiteSpace($jsonPath) -and
             (Test-Path -LiteralPath $jsonPath -PathType Leaf)) {
             try {
+                $report['ok'] = $false
                 $report['finalized'] = $false
                 $report['evidenceComplete'] = $false
                 $report['readyToPromote'] = $false
@@ -534,7 +551,29 @@ try {
                     -Now (Get-Date).ToString('o')
             } catch { $entryError = $_.Exception.Message }
         } else {
-            $entryError = "evidence was finalized, but the final entry update failed: $message"
+            $durableLevel = if ($actualPhase -eq 'rehearsed') { 'rehearsed' } else { 'verified' }
+            $durableNext = if ($durableLevel -eq 'verified') {
+                Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
+            } else {
+                Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)
+            }
+            if ($null -ne $snapshot -and $null -ne $dumpGate -and -not [string]::IsNullOrWhiteSpace($mdPath)) {
+                try {
+                    $repairBoot = if ($NoBoot) { '- boot：skipped（rehearsal，不产生可提升候选）' } elseif ($bootGate) { "- boot：$(if ($bootGate.ok) { 'ok' } else { 'failed' })，HTTP $($bootGate.status)，marker=$($bootGate.marker)，$($bootGate.durationMs) ms" } else { '- boot：not run（dump gate failed）' }
+                    Write-VerifyMarkdown -Path $mdPath -Snapshot $snapshot -DumpGate $dumpGate -BootLine $repairBoot `
+                        -Conclusion "证据已最终化（$durableLevel），但收尾操作失败" -NextLine $durableNext
+                } catch { $entryError = "evidence was finalized and entry repair is pending: $($_.Exception.Message)" }
+            }
+            try {
+                $phaseLabel = if ($durableLevel -eq 'verified') { 'VERIFIED' } else { 'REHEARSED' }
+                $repairEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$phaseLabel（$txnId · 收尾失败）" `
+                    -Summary "证据已最终化，但收尾操作失败：$message" `
+                    -ProductionState '未动。候选位于 shadow/ 下；事务证据已最终化，可先 DryRun 复核再决定后续。' `
+                    -RecoveryCommand $durableNext `
+                    -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `
+                    -Now (Get-Date).ToString('o')
+                if (-not $repairEntry.written) { $entryError = "evidence was finalized, but entry ownership moved to '$($repairEntry.skippedFor)'" }
+            } catch { $entryError = "evidence was finalized, but entry repair failed: $($_.Exception.Message)" }
         }
     }
     try {

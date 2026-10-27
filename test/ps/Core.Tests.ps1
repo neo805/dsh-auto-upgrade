@@ -62,12 +62,28 @@ $structuredSecret = ConvertTo-AutoUpgradeSafeValue -Value ([ordered]@{
 $structuredJson = ConvertTo-CanonicalJson -Value $structuredSecret
 Assert-True ($structuredJson -notmatch 'top-secret|nested-secret|list-secret|json-secret') 'redaction: structured credential values are removed'
 Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'clientSecret')) 'redaction: camelCase credential key is recognised'
+Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'sessionToken')) 'redaction: sessionToken is recognised'
+Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'privateKey')) 'redaction: privateKey is recognised'
+Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'secretAccessKey')) 'redaction: secretAccessKey is recognised'
+Assert-True ([bool](Test-AutoUpgradeSensitiveKey -Name 'passphrase')) 'redaction: passphrase is recognised'
+Assert-True (-not [bool](Test-AutoUpgradeSensitiveKey -Name 'publicKey')) 'redaction: publicKey is not treated as a secret'
 Assert-True (-not [bool](Test-AutoUpgradeSensitiveKey -Name 'tokenCount')) 'redaction: ordinary key is not over-redacted'
+$extendedStructuredSecret = ConvertTo-AutoUpgradeSafeValue -Value ([ordered]@{
+        sessionToken = 'dummy-session-token'
+        privateKey = 'dummy-private-key'
+        nested = [ordered]@{ secretAccessKey = 'dummy-secret-access-key'; passphrase = 'dummy-passphrase' }
+    })
+$extendedStructuredJson = ConvertTo-CanonicalJson -Value $extendedStructuredSecret
+Assert-True ($extendedStructuredJson -notmatch 'dummy-session-token|dummy-private-key|dummy-secret-access-key|dummy-passphrase') 'redaction: extended structured credential keys are removed'
 $compositeSecretCases = @(
     @{ Text = '{"accessToken":"dummy-access-token"}'; Secret = 'dummy-access-token'; Name = 'quoted accessToken' }
     @{ Text = '{"clientSecret":"dummy-client-secret"}'; Secret = 'dummy-client-secret'; Name = 'quoted clientSecret' }
     @{ Text = '{"refresh_token":"dummy-refresh-token"}'; Secret = 'dummy-refresh-token'; Name = 'quoted refresh_token' }
+    @{ Text = '{"sessionToken":"dummy-session-json-token"}'; Secret = 'dummy-session-json-token'; Name = 'quoted sessionToken' }
+    @{ Text = '{"privateKey":"dummy-private-json-key"}'; Secret = 'dummy-private-json-key'; Name = 'quoted privateKey' }
     @{ Text = 'accessToken=dummy-assignment-token'; Secret = 'dummy-assignment-token'; Name = 'assigned accessToken' }
+    @{ Text = 'sessionToken=dummy-session-assignment'; Secret = 'dummy-session-assignment'; Name = 'assigned sessionToken' }
+    @{ Text = 'https://example.invalid/cb?sessionToken=dummy-query-session&x=1'; Secret = 'dummy-query-session'; Name = 'query sessionToken' }
     @{ Text = 'https://example.invalid/?access_token=dummy-query-token&x=1'; Secret = 'dummy-query-token'; Name = 'query access_token' }
     @{ Text = 'client_secret: dummy-colon-secret'; Secret = 'dummy-colon-secret'; Name = 'colon client_secret' }
 )
@@ -132,6 +148,31 @@ Assert-True (Get-RangeResult '1.2.0-rc.1' '~1.2') 'range: partial tilde includes
 Assert-True (-not (Get-RangeResult '0.3.1-rc.1' '0.2.x')) 'range: x-range upper bound'
 Assert-True (Get-RangeResult '2.3.5' '1.2 - 2.3') 'range: hyphen partial upper'
 Assert-True (-not (Get-RangeResult '2.4.0-rc.1' '1.2 - 2.3')) 'range: hyphen excludes next line prerelease'
+$partialComparatorCases = @(
+    @{ Range = '>=1.2'; Included = @('1.2.0', '1.2.3', '1.2.9', '1.3.0', '1.9.9', '2.0.0'); Excluded = @('1.1.9') }
+    @{ Range = '>1.2'; Included = @('1.3.0', '1.9.9', '2.0.0'); Excluded = @('1.1.9', '1.2.0', '1.2.3', '1.2.9') }
+    @{ Range = '<=1.2'; Included = @('1.1.9', '1.2.0', '1.2.3', '1.2.9'); Excluded = @('1.3.0', '1.9.9', '2.0.0') }
+    @{ Range = '<1.2'; Included = @('1.1.9'); Excluded = @('1.2.0', '1.2.3', '1.3.0', '2.0.0') }
+    @{ Range = '>=1'; Included = @('1.1.9', '1.2.0', '1.3.0', '1.9.9', '2.0.0'); Excluded = @() }
+    @{ Range = '>1'; Included = @('2.0.0'); Excluded = @('1.1.9', '1.2.9', '1.9.9') }
+    @{ Range = '<=1'; Included = @('1.1.9', '1.2.0', '1.3.0', '1.9.9'); Excluded = @('2.0.0') }
+    @{ Range = '<1'; Included = @(); Excluded = @('1.0.0', '1.1.9', '2.0.0') }
+)
+foreach ($case in $partialComparatorCases) {
+    foreach ($version in $case.Included) {
+        Assert-Equal $true (Get-RangeResult $version $case.Range) "range-partial: $version satisfies $($case.Range)"
+    }
+    foreach ($version in $case.Excluded) {
+        Assert-Equal $false (Get-RangeResult $version $case.Range) "range-partial: $version does not satisfy $($case.Range)"
+    }
+}
+Assert-Equal $true (Get-RangeResult '1.2.0-rc.1' '>=1.2') 'range-partial-prerelease: >=1.2 includes the lower release prerelease'
+Assert-Equal $true (Get-RangeResult '1.3.0-rc.1' '>1.2') 'range-partial-prerelease: >1.2 starts below the next release'
+Assert-Equal $false (Get-RangeResult '1.3.0-rc.1' '<=1.2') 'range-partial-prerelease: <=1.2 stops below the next release'
+Assert-Equal $false (Get-RangeResult '1.2.0-rc.1' '<1.2') 'range-partial-prerelease: <1.2 excludes the lower release prerelease'
+Assert-Equal $true (Get-RangeResult '1.0.0-rc.1' '>=1') 'range-partial-prerelease: >=1 starts at the lower release prerelease'
+Assert-Equal $true (Get-RangeResult '2.0.0-rc.1' '>1') 'range-partial-prerelease: >1 starts below the next major release'
+Assert-Equal $false (Get-RangeResult '1.0.0-rc.1' '<1') 'range-partial-prerelease: <1 excludes the release prerelease'
 Assert-True (Get-RangeResult '1.2.3' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: OR alternatives'
 Assert-True (Get-RangeResult '3.1.0' '>=1.2.3 <2.0.0 || >=3.0.0') 'range: second OR alternative'
 Assert-Equal '__THREW__' (Get-RangeResult '0.2.1-rc.2' 'not-a-range') 'range: invalid input is rejected, not accepted'

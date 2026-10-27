@@ -25,7 +25,7 @@ $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'
 $recordedHome = Join-Path $tmp 'dump-home.txt'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable","range-plugin":">=1.0.0 <2.0.0 || >=3.0.0"}}'
+$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable","range-plugin":">=1.0.0 <2.0.0 || >=3.0.0","secret-spec":"git+https://example.invalid/private.git?sessionToken=dummy-scan-session"}}'
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value $manifest -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
 foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag', 'range-plugin')) {
@@ -60,6 +60,8 @@ try {
     $report = Get-Content -LiteralPath $reportJsonPath -Raw | ConvertFrom-Json
     Assert-True ($run.text -notmatch [regex]::Escape($fixtureHome)) 'scan-cli: stdout contains no absolute home path'
     Assert-Match $run.text '\$DSH_HOME' 'scan-cli: stdout uses the home placeholder'
+    Assert-True ($run.text -notmatch 'dummy-scan-session') 'scan-cli: extended credential keys are redacted from stdout'
+    Assert-True ((Get-Content -LiteralPath $reportJsonPath -Raw) -notmatch 'dummy-scan-session') 'scan-report: extended credential keys are redacted from JSON'
     Assert-Equal 0 $report.profiles.demo.gate.exitCode 'scan: dump exit recorded'
     Assert-True $report.gatesOk 'scan: gate health is reported separately from completion'
     Assert-True ($report.PSObject.Properties.Name -contains 'retentionDeleted') 'scan-report: retentionDeleted is persisted'
@@ -105,12 +107,14 @@ try {
     $snapMdPath = Resolve-ScanReportPath -Summary $snapSummary -HomeDir $fixtureHome -Extension '.md'
     $snapMd = Get-Content -LiteralPath $snapMdPath -Raw
     Assert-True ($snapMd -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: Markdown report contains no absolute home'
+    Assert-True ($snapMd -notmatch 'dummy-scan-session') 'scan-markdown: extended credential keys are redacted from Markdown'
     Assert-Match $snapMd '\[invalid-range\]' 'scan-markdown: ordered pending carries its reasonKind'
     Assert-True ($snapMd.Contains('\|\|')) 'scan-markdown: a legal || range is escaped inside the table'
     Assert-True (-not $snapMd.Contains('||')) 'scan-markdown: no raw || remains to split the table'
     $latestBaseline = Get-ChildItem -LiteralPath (Join-Path $fixtureHome 'auto-upgrade\baseline') -Filter 'demo-*.json' | Sort-Object LastWriteTime -Descending | Select-Object -First 1
     Assert-True ($null -ne $latestBaseline) 'scan-redaction: baseline exists'
     Assert-True ((Get-Content -LiteralPath $latestBaseline.FullName -Raw) -notmatch [regex]::Escape($fixtureHome)) 'scan-redaction: baseline contains no absolute home'
+    Assert-True ((Get-Content -LiteralPath $latestBaseline.FullName -Raw) -notmatch 'dummy-scan-session') 'scan-redaction: baseline redacts extended credential keys'
 
     $env:FAKE_DUMP_MODE = 'hang'
     $started = Get-Date

@@ -5,7 +5,7 @@
 > **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
 > **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论；
 > R9 审查与任务设计）· DeepSeek-V4.1-Flash-1017 · 2026-10-26（R9 施工）
-> · DeepSeek-V4.1-Flash-1017 · 2026-10-27（R10 施工与交付）
+> · DeepSeek-V4.1-Flash-1017 · 2026-10-27（R10 施工与交付；R11 施工）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -235,11 +235,14 @@ dsh-auto-upgrade/
 │  ├─ Invoke-AutoUpgradeScan.ps1        只读扫描 + 快照 + 报告 + 入口保真
 │  ├─ Invoke-AutoUpgradeVerify.ps1      候选构建 + 形状/目标校验 + dump/boot + finalize
 │  ├─ Invoke-AutoUpgradeSwitch.ps1      promote + postcheck + commit / rollback
-│  ├─ Restore-AutoUpgrade.ps1           rollback / 终止事务
+│  ├─ Invoke-AutoUpgradeRevert.ps1      committed 后独立 T2
+│  ├─ Restore-AutoUpgrade.ps1           rollback / 终止事务 + live-base 健康
 │  ├─ lib/AutoUpgrade.Core.psm1         纯函数：canonicalJson/hash/journal/lock/semver/脱敏
 │  ├─ lib/AutoUpgrade.Artifacts.psm1    快照、报告、入口文件、state 所有权
 │  ├─ lib/AutoUpgrade.Transaction.psm1  事务、指纹、提升、恢复、finalize
-│  └─ lib/AutoUpgrade.Gates.psm1        dump/boot 闸门与进程执行
+│  ├─ lib/AutoUpgrade.Evidence.psm1     attestation 写入/校验与场景绑定
+│  ├─ lib/AutoUpgrade.Gates.psm1        dump/boot 闸门与进程执行
+│  └─ lib/AutoUpgrade.Health.psm1       回滚后 live-base 健康证据
 ├─ test/
 │  ├─ *.test.mjs                node --test：纯函数契约、schema、注册器形态
 │  └─ ps/*.ps1                  无依赖断言 harness：事务、快照、故障注入
@@ -255,11 +258,13 @@ dsh-auto-upgrade/
 
 | 约定 | 规则 |
 |---|---|
-| 输入 | `-Home <path>`、`-Profile <name>`、`-Target <kind>:<name>@<version>`、`-Policy <path>` |
-| 输出 | stdout 一行 JSON：`{ ok, phase, target, evidence[], next, error? }` |
-| 退出码 | `0` 成功 · `2` 门禁未过（预期失败） · `3` 需要人工（审批/待决） · `1` 意外错误 |
+| 输入 | `-DshHome <path>`、`-Profile <name>`、`-TxnId <id>`、`-DshCommand <shim>`、`-OutputPath <path>`；Verify 另需 `-Plugin`/`-Spec` |
+| 输出 | stdout 一行 JSON；字段随命令变化，但错误时至少有 `ok=false`、`phase`、`error`（拒绝原因尽量带 `status`/`next`） |
+| 退出码 | `0` 成功/幂等 no-op · `2` 门禁、前置或健康复验的预期失败 · `3` 锁忙、参数冲突或所有权需人工裁决 · `1` 未知状态、损坏记录、意外 I/O、无效显式 Home、OutputPath 写入失败 |
 | 日志 | 追加 `journal.jsonl`；脚本自身不打印人类话术 |
 | 副作用声明 | 每个脚本文件头写明「读哪些路径 / 写哪些路径」 |
+| DryRun | 零业务写入；与真实 mutation 使用相同 lifecycle owner 判定；Restore DryRun 仍持锁 |
+| 恢复健康 | 物理 `rolled-back` 后另跑 `live-base` 探针；结果字段 `rollback.healthStatus/physicalMs/healthMs/totalMs`，失败转 ATTENTION 且不自动再提升 |
 
 `Invoke-AutoUpgradeScan.ps1` 的 `-DryRun` 是默认值；只有 `Switch` 会动生产。
 
@@ -901,6 +906,57 @@ token-bearing 启动 URL 的 401 是认证失败，不是 alive 证据；无 tok
   安装，24/24 文件一致、无 junction，`auto-upgrade-skill` 保持 `disabled: true`。
   不宣称真实 Desktop 事务或出口验收。
 - `plugin_check` 在 Web/Desktop 只报告既有的无关 `dsh-excel-chat` peer 范围问题。
+- 未执行真实 Verify/Switch/Commit/Revert，未 push/tag。
+
+---
+
+### 9.4 R11 施工记录（`0.1.2-rc.5`）
+
+R11 是 Kimi-K3.1-Pro 审查后的纯质量收束，不重开 A/B、本体升级、双端编排或新装流程。
+按测试先行顺序落地：
+
+| # | 任务 | 结果 |
+|---|---|---|
+| R11.1 | 统一敏感键 | 扩展 sessionToken/privateKey/secretAccessKey/passphrase 等明确凭据键；四类文本通道与结构化投影共用同一判据 |
+| R11.2 | 单次身份读取与 Promote 守卫 | `Get-ProfileIdentitySnapshot` 一次读取 7 个 allowlist 文件派生两套旧向量；Promote 同时校验 manifest 与 ownership；旧已知向量保持不变 |
+| R11.3 | Revert 身份连续 | source proof 后、T2 base/candidate 冻结后交叉绑定 ownership；两个构造窗口漂移均收敛 aborted |
+| R11.4 | CLI 与最终化契约 | DryRun/真实动作共享 lifecycle；无 Home 单行 JSON；预期失败 2、未知 I/O 1；失败报告不再 ok=true；durable 后修复 FINALIZING；缺 Postcheck 的 next 指向 Postcheck；future committed 先转 manual |
+| R11.5 | 门禁边界 | pnpm exit 0 也检查 capture/cleanup；拒绝第二个 YAML document marker；支持 npm partial comparator 并保留项目 prerelease 语义 |
+| R11.6 | live-base 回滚健康 | Restore、Switch Rollback、自动回滚和终态重试写 scene=live-base attestation；返回 physical/health/total 耗时；健康失败转 ATTENTION，不自动再提升 |
+| R11.7 | 快照 staging | files+manifest 在 `.staging-*` 完成后一次 rename；失败零残留；遗留半成品计入 malformedSkipped |
+| R11.8 | 文档与交付 | 版本、双语 README、CHANGELOG、ROADMAP、skill references 同步；全量测试、打包、安装与 Web RPC 证据按 §9.4.1 记录 |
+
+未施工残留：Postcheck ABA 持续监测、候选整树重复哈希测量、Switch/Restore 大恢复器合并、
+异步部署/缓存、journal O(file) 重写；均已写入 `ROADMAP.md` 或维持既有记录。
+
+### 9.4.1 本地验证与包
+
+- `node --test "test/*.test.mjs"`：17/17，exit 0。
+- `pwsh -File test/ps/Run-All.ps1`：18/18 文件、1,373/1,373 断言，exit 0；墙钟 26.3 分钟。
+- 新增三个测试文件：`CliContract.Tests.ps1`（57）、`InstallGate.Tests.ps1`（11）、
+  `RollbackHealth.Tests.ps1`（42）。
+- 本机无 PSScriptAnalyzer；运行时 PowerShell 文件已用 `[Parser]::ParseFile` 全量解析通过。
+- `plugin_check` 仅报告既有的无关 `dsh-excel-chat` peer 范围问题；本 bundle 无上报。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.5.tgz`：25 文件，SHA-256
+  `44A5B15CE3065769888CE54CFF15A6A39B58FBE429B5AF3A1E50EF8A929193DA`。
+- 最终文档包仅在 Markdown 上不同；其哈希与最终重装比对写入
+  `$DSH_HOME/auto-upgrade/reports/rc5-delivery-evidence.json`，因为包不能包含自身哈希。
+
+### 9.4.2 Web/Desktop 安装与 RPC
+
+- **Web**：备份 `auto-upgrade/install-backups/20261027-090247-web/`。25/25 预期文件均在，
+  24 个字节一致，`package.json` 仅被 npm 重排键序且 JSON 语义相等；依赖指向 rc.5 tgz。
+  RPC 会话 `session-2344d01f-37e2-4fe4-9785-ee89f884cd5c`：两个 skill 可见，
+  `dsh-auto-upgrade` modelInvocable=true、`dsh-auto-upgrade-apply`=false。只读扫描
+  `reports/20261027-010548-959-scan.json`：`ok=true`、`phase=SCANNED`、`gatesOk=true`、
+  6 pending、2,218 ms（collection 1,502 ms）；journal scan.end seq 242，报告无真实 Home/用户名；
+  部署执行器 stamp 为 `0.1.2-rc.5 c2753acc…`。验证从投放 prompt 到报告完成约 10 秒，
+  低于 30 分钟闸门；随后仅停止本次自管 Web 宿主。
+- **Desktop**：备份 `auto-upgrade/install-backups/20261027-090601-desktop/`；经
+  `plugin_manager` 安装（`application=applied`）。最终文档包重装后 25 个预期文件均在，
+  24 个字节一致，`package.json` 仅键序重排且 JSON 语义相等；`auto-upgrade-skill` 保持
+  `disabled: true`。不宣称真实 Desktop 事务或出口验收。
+- Web/Desktop 最终文档包重装与哈希比对见 `$DSH_HOME/auto-upgrade/reports/rc5-delivery-evidence.json`。
 - 未执行真实 Verify/Switch/Commit/Revert，未 push/tag。
 
 ---

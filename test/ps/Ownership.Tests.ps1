@@ -169,6 +169,25 @@ try {
     $plan = Get-AutoUpgradePromotePlan -Record $txn
     Assert-True $plan.canExecute 'planner: finalized matching txn is promotable'
 
+    $identityDir = Join-Path $tmp 'identity-vector'
+    New-Item -ItemType Directory -Force -Path $identityDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $identityDir 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $identityDir 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $identityDir 'settings.yaml') -Value 'runtime: vector' -Encoding utf8
+    $identity = Get-ProfileIdentitySnapshot -ProfilePath $identityDir
+    Assert-Equal '4dfe4ee93b77e34cc75548977356470d9b0eaed15168e0ed0fb4abe6221b15d8' $identity.manifest 'identity-snapshot: manifest-v1 known vector is unchanged'
+    Assert-Equal '36cad8fe5d1d9c9f978ece9dd43b5e5f85c54496e390a403eacd60eabb8ec262' $identity.ownership 'identity-snapshot: ownership-v1 known vector is unchanged'
+    Assert-Equal 3 ([int]$identity.hashedFileCount) 'identity-snapshot: each allowlisted file is hashed once'
+    Assert-Equal $identity.manifest (Get-ProfileManifestFingerprint -ProfilePath $identityDir) 'identity-snapshot: manifest public wrapper remains compatible'
+    Assert-Equal $identity.ownership (Get-ProfileOwnershipFingerprint -ProfilePath $identityDir) 'identity-snapshot: ownership public wrapper remains compatible'
+
+    $ownershipMismatch = [ordered]@{}
+    foreach ($key in $txn.Keys) { $ownershipMismatch[$key] = $txn[$key] }
+    $ownershipMismatch['baseOwnershipFingerprint'] = $txn.candidateOwnershipFingerprint
+    $ownershipMismatchPlan = Get-AutoUpgradePromotePlan -Record $ownershipMismatch
+    Assert-True (-not $ownershipMismatchPlan.canExecute) 'planner: live manifest match is insufficient when live ownership differs'
+    Assert-Match ($ownershipMismatchPlan.errors -join ';') 'live ownership|base ownership' 'planner: live ownership mismatch is named'
+
     $candidateCode = Join-Path $candidate 'node_modules\demo-plugin\index.js'
     Set-Content -LiteralPath $candidateCode -Value 'module.exports = 2' -Encoding utf8
     $contentPlan = Get-AutoUpgradePromotePlan -Record $txn

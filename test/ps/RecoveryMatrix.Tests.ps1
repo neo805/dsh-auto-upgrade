@@ -197,6 +197,21 @@ try {
     Assert-True (Test-Path -LiteralPath $futureRestore.Record.quarantinePath) 'schema-future: quarantine evidence stays in place'
     Assert-Equal $futureBytes (Get-Content -LiteralPath $futureRestore.Record.recordPath -Raw) 'schema-future: record bytes are unchanged'
 
+    $futureCommitted = New-RecoveryFixture -Name 'future-committed'
+    $futureCommitted.Record.phase = 'committed'
+    $futureCommitted.Record.schemaVersion = 6
+    Save-RecoveryRecord -Record $futureCommitted.Record
+    $futureCommittedBytes = Get-Content -LiteralPath $futureCommitted.Record.recordPath -Raw
+    $futureCommittedPlan = Get-AutoUpgradeRecoveryPlan -Record $futureCommitted.Record
+    Assert-Equal 'manual' $futureCommittedPlan.action 'schema-future: committed is classified before the terminal shortcut'
+    Assert-Match $futureCommittedPlan.reason 'schema' 'schema-future: committed names the unsupported schema'
+    $futureCommittedRun = Invoke-Script @($restoreScript, '-DshHome', $futureCommitted.HomeDir, '-TxnId', $futureCommitted.Record.txnId)
+    Assert-Equal 2 $futureCommittedRun.code 'schema-future: committed restore remains human-gated'
+    $futureCommittedJson = $futureCommittedRun.json | ConvertFrom-Json
+    Assert-Equal 'manual-recovery' $futureCommittedJson.status 'schema-future: committed is not routed to Revert'
+    Assert-True ([string]$futureCommittedJson.next -notmatch 'Revert') 'schema-future: committed next does not name the doomed Revert path'
+    Assert-Equal $futureCommittedBytes (Get-Content -LiteralPath $futureCommitted.Record.recordPath -Raw) 'schema-future: committed record bytes are unchanged'
+
     $futureActivated = New-RecoveryFixture -Name 'future-activated'
     New-Item -ItemType Directory -Force -Path (Split-Path -Parent $futureActivated.Record.quarantinePath) | Out-Null
     [System.IO.Directory]::Move($futureActivated.Live, $futureActivated.Record.quarantinePath)

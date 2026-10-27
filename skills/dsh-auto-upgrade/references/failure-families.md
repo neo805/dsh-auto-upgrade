@@ -76,3 +76,22 @@
 - **检查**：安装是否走统一的有界进程运行器；超时后整棵进程树是否被杀；锁是否在 finally
   释放。
 - **判据**：`-InstallTimeoutMs` 到点即 failed，锁可再次获取；不接受无限等待。
+
+## F12 回滚目录正确但生产不健康
+
+- **症状**：Restore 已把原版目录换回，宿主却仍起不来；旧 CLI 却只凭反向 rename 报告
+  “生产面已恢复/可用”。
+- **检查**：事务的 `attestations[]` 是否有当前 live ownership 绑定、`scene=live-base` 的
+  passed 证据；检查 `rollback.healthStatus`、`physicalMs`、`healthMs`、`totalMs`。
+- **判据**：没有当前 passed `live-base` 证据，就不得宣称健康。物理回滚仍是
+  `rolled-back`，入口应转 ATTENTION；不要再次自动提升候选，也不要拿候选的
+  `live-candidate` 证据代替。
+
+## F13 DryRun 与真实动作结论不一致
+
+- **症状**：预演返回 `canExecute=true`，随后 Confirm 以旧 owner、多 active 或 corrupt
+  record 拒绝；或无效 Home 让上层 JSON 解析器直接失败。
+- **检查**：DryRun 是否执行与 mutation 相同的 lifecycle owner 判定；五个入口的初始化错误
+  是否在统一 JSON writer 内；输出是否恰好一行。
+- **判据**：同一固定现场，预演与真实动作的所有权结论必须一致且预演零业务写入；
+  无效显式 Home 输出 `status=invalid-home`、exit 1，不创建目录。

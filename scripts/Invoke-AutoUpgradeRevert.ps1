@@ -24,7 +24,15 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 
-$resolvedHome = Resolve-DshHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+if (-not $homeResolution.ok) {
+    $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
+            ok = $false; phase = 'REVERT'; status = 'invalid-home'; error = $homeResolution.error
+        }) -Code 1
+    Write-Output $failed.Json
+    exit $failed.Code
+}
+$resolvedHome = $homeResolution.path
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $journalPath = Join-Path $dataDir 'journal.jsonl'
 $reportsDir = Join-Path $dataDir 'reports'
@@ -33,6 +41,7 @@ $revertTxnId = $null
 $lock = $null
 $finalized = $false
 $stateChanged = $false
+$expectedFailureCode = 1
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -90,7 +99,9 @@ try {
         (Join-Path $reportsDir '{id}-revert.json')
         (Join-Path $reportsDir '{id}-revert.md')
     )
+    $expectedFailureCode = 2
     $txn = New-AutoUpgradeRevertTransaction -DataDir $dataDir -DshHome $resolvedHome -SourceRecord $source -Now $now -StateOwner $stateOwner -TxnId $revertTxnId
+    $expectedFailureCode = 1
     $stateChanged = $true
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
 
@@ -200,7 +211,8 @@ try {
     }
     if ($nextCommand) { $failure.next = $nextCommand }
     if ($entryError) { $failure.entryError = $entryError }
-    Write-Result $failure 2
+    if ($null -ne $txn -and [string]$txn.phase -eq 'aborted') { $expectedFailureCode = 2 }
+    Write-Result $failure $expectedFailureCode
 } finally {
     Exit-AutoUpgradeLock -Lock $lock
 }
