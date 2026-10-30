@@ -4,6 +4,45 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.7] - 2026-10-30
+
+R12 acceptance-repair release. It closes the boundaries found after the first R12 review:
+explicit hosts no longer borrow an ambient identity, readiness and recovery validate evidence
+against the same current host, v3 candidate evidence is always attempt-bound, and a failed
+executor stamp publication restores the previous tree and stamp. No new product surface is added.
+
+### Changed
+
+- **Explicit-host fail-closed at every entry point.** Scan and Verify now resolve an explicit
+  `-DshCommand` before writing a report or creating a transaction; a command without its own
+  owning installation returns `status=host-descriptor-invalid` / `HOST_BINDING_INVALID` instead
+  of using ambient version/source.
+- **Current-host evidence is one decision.** `AutoUpgradeReady(COMMIT)`, fresh Postcheck
+  validation, reused live-base evidence in Restore/Switch and the natural terminal retry all
+  compare evidence with the current `HostDescriptor`.
+- **Attempt-bound v3 evidence.** The writer and validator require an `attemptId` for
+  `scene=live-candidate` evidence, and reject missing, one-sided or mismatched bindings.
+- **Atomic executor stamp publication.** `deployScripts()` writes the stamp through a sibling
+  staging file, keeps the previous executor tree until publication succeeds, and restores the
+  old tree/stamp if publication fails. Failure readiness still reports the source hash.
+
+### Fixed
+
+- Scan returning `ok=true` with an ambient host after a missing explicit command.
+- Readiness returning `ready/OK` when the direct validator rejected the current host.
+- A terminal `passed` live-base reference being treated as a successful noop without
+  revalidating its host/evidence freshness.
+- A coherently re-hashed v3 attestation without an `attemptId` passing validation and Commit.
+- A stamp write failure leaving the new executor tree paired with the old stamp, after deleting
+  the known-good backup.
+
+### Tests
+
+- **1,877 PowerShell assertions across 22 files + 21 Node tests.**
+- Added explicit-host no-write checks for Scan/Verify, readiness-vs-validator host mismatch,
+  terminal current-host evidence refresh, missing attempt binding, old suite-v2 rejection, and
+  a read-only-stamp deployment failure that proves old-tree/stamp restoration.
+
 ## [0.1.2-rc.6] - 2026-10-30
 
 R12 readiness and evidence-hardening release. Adds a closed per-action readiness projection,

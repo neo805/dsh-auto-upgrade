@@ -112,6 +112,9 @@ function Write-AutoUpgradePostcheckAttestation {
             throw "postcheck gate $($field.Name) must be a JSON boolean before evidence is written"
         }
     }
+    if ($Scene -eq 'live-candidate' -and [string]::IsNullOrWhiteSpace($AttemptId)) {
+        throw 'postcheck live-candidate evidence requires an attemptId'
+    }
     $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
     $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
@@ -295,9 +298,13 @@ function Test-AutoUpgradePostcheckEvidence {
     }
     $referenceAttempt = [string](Get-EvidenceField -Value $reference -Name 'attemptId')
     $documentAttempt = [string](Get-EvidenceField -Value $document -Name 'attemptId')
-    if (-not [string]::IsNullOrWhiteSpace($referenceAttempt) -and
-        -not [string]::IsNullOrWhiteSpace($documentAttempt) -and
-        $referenceAttempt -cne $documentAttempt) {
+    $referenceAttemptMissing = [string]::IsNullOrWhiteSpace($referenceAttempt)
+    $documentAttemptMissing = [string]::IsNullOrWhiteSpace($documentAttempt)
+    if ($Scene -eq 'live-candidate' -and ($referenceAttemptMissing -or $documentAttemptMissing)) {
+        $problems.Add('postcheck live-candidate evidence is missing its attemptId binding')
+    } elseif ($referenceAttemptMissing -ne $documentAttemptMissing) {
+        $problems.Add('postcheck attestation attemptId is present on only one side of the transaction binding')
+    } elseif (-not $referenceAttemptMissing -and $referenceAttempt -cne $documentAttempt) {
         $problems.Add("postcheck attestation attemptId '$documentAttempt' does not match the transaction reference '$referenceAttempt'")
     }
 

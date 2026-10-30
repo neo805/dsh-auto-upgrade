@@ -273,6 +273,14 @@ try {
     Assert-True (-not $suiteHealth.ok) 'evidence-suite: an unknown suite version is refused'
     Assert-Match ($suiteHealth.problems -join ';') 'suite.*version|version' 'evidence-suite: version mismatch is named'
 
+    # rc.5 and earlier produced v2 evidence. It must fail closed and force a fresh Postcheck,
+    # not be accepted because its plan shape was otherwise valid.
+    $contractDoc['probeSuite']['version'] = 2
+    $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
+    $oldSuiteHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
+    Assert-True (-not $oldSuiteHealth.ok) 'evidence-suite: old v2 evidence is refused'
+    Assert-Match ($oldSuiteHealth.problems -join ';') 'suite.*version|version' 'evidence-suite: v2 mismatch is named'
+
     $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $freshContract.code 'evidence-livepath: fresh Postcheck before path tamper succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId

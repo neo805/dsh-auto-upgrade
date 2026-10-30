@@ -8,11 +8,15 @@ $root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
 $evidenceModulePath = Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
+$readinessModulePath = Join-Path $root 'scripts\lib\AutoUpgrade.Readiness.psm1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
+$scanScript = Join-Path $root 'scripts\Invoke-AutoUpgradeScan.ps1'
+$verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 
 Import-Module $coreModule -Force
 Import-Module $evidenceModulePath -Force
 Import-Module $transactionModule -Force
+Import-Module $readinessModulePath -Force
 
 function New-PortableHostFixture {
     param(
@@ -95,7 +99,8 @@ function Write-HostAttestation {
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$DshHome,
         [Parameter(Mandatory = $true)]$HostDescriptor,
-        [Parameter(Mandatory = $true)][string]$Now
+        [Parameter(Mandatory = $true)][string]$Now,
+        [string]$AttemptId = 'pc-host-fixture'
     )
 
     $gate = [pscustomobject]@{
@@ -105,7 +110,7 @@ function Write-HostAttestation {
         hostExecutable = [string]$HostDescriptor.executable
     }
     return Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
-        -Gate $gate -HostDescriptor $HostDescriptor -Now $Now
+        -Gate $gate -HostDescriptor $HostDescriptor -AttemptId $AttemptId -Now $Now
 }
 
 function New-AttestedHostScenario {
@@ -226,6 +231,39 @@ try {
         Assert-Equal $null $brokenDescriptor 'host-descriptor: failed explicit resolution never falls back to ambient A'
     }
 
+    # An explicit host that cannot be resolved must fail before Scan/Verify publish any
+    # business artifact. Ambient resolution is only a fallback when no command was supplied.
+    $boundaryHome = Join-Path $tmp 'explicit-host-boundary'
+    $boundaryLive = Join-Path $boundaryHome 'profiles\demo'
+    $boundaryCandidate = Join-Path $tmp 'explicit-host-candidate'
+    New-Item -ItemType Directory -Force -Path $boundaryLive, (Join-Path $boundaryCandidate 'node_modules\demo-plugin') | Out-Null
+    Set-Content -LiteralPath (Join-Path $boundaryLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $boundaryLive 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $boundaryCandidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $boundaryCandidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
+    $missingExplicit = Join-Path $tmp 'missing-explicit-dsh.cmd'
+
+    $scanBoundary = Invoke-Script @($scanScript, '-DshHome', $boundaryHome, '-Profiles', 'demo', '-NoSnapshot', '-DshCommand', $missingExplicit)
+    $scanBoundaryJson = $null
+    try { $scanBoundaryJson = $scanBoundary.json | ConvertFrom-Json } catch { }
+    Assert-True ($scanBoundary.code -ne 0) 'explicit-host/scan: missing explicit command is a failure'
+    Assert-Equal $false ([bool]$scanBoundaryJson.ok) 'explicit-host/scan: result is not ok'
+    Assert-Equal 'host-descriptor-invalid' ([string]$scanBoundaryJson.status) 'explicit-host/scan: structured host status is returned'
+    Assert-Equal 'HOST_BINDING_INVALID' ([string]$scanBoundaryJson.reasonCode) 'explicit-host/scan: reason code is stable'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $boundaryHome 'auto-upgrade\reports'))) `
+        'explicit-host/scan: no report is published for an unresolvable explicit host'
+
+    $verifyBoundary = Invoke-Script @($verifyScript, '-DshHome', $boundaryHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', `
+            '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $boundaryCandidate, '-NoBoot', '-DshCommand', $missingExplicit)
+    $verifyBoundaryJson = $null
+    try { $verifyBoundaryJson = $verifyBoundary.json | ConvertFrom-Json } catch { }
+    Assert-True ($verifyBoundary.code -ne 0) 'explicit-host/verify: missing explicit command is a failure'
+    Assert-Equal $false ([bool]$verifyBoundaryJson.ok) 'explicit-host/verify: result is not ok'
+    Assert-Equal 'host-descriptor-invalid' ([string]$verifyBoundaryJson.status) 'explicit-host/verify: structured host status is returned'
+    Assert-Equal 'HOST_BINDING_INVALID' ([string]$verifyBoundaryJson.reasonCode) 'explicit-host/verify: reason code is stable'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath (Join-Path $boundaryHome 'auto-upgrade\tx') -File -Filter '*.json' -ErrorAction SilentlyContinue).Count `
+        'explicit-host/verify: no transaction is created for an unresolvable explicit host'
+
     if ($evidenceReady) {
         # Same executable, installation and ownership remain a valid passing attestation.
         # Each scenario owns a separate data home so one promoted case cannot become the
@@ -238,6 +276,29 @@ try {
             'evidence-normal: complete descriptor packageRoot is persisted'
         $normalHealth = Test-AutoUpgradePostcheckEvidence -Record $normal.Record -HostDescriptor $descriptorA
         Assert-True $normalHealth.ok "evidence-normal: same-installation evidence passes: $($normalHealth.problems -join '; ')"
+        $missingAttemptGate = [pscustomobject]@{
+            gate = 'start'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0
+            note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $true
+            durationMs = 1; error = $null; stdoutTail = $null; stderrTail = $null
+            hostExecutable = [string]$descriptorA.executable
+        }
+        $missingAttemptError = $null
+        try {
+            $null = Write-AutoUpgradePostcheckAttestation -Record $normal.Record -DshHome $normalHome `
+                -Gate $missingAttemptGate -HostDescriptor $descriptorA -Now '2026-10-28T10:00:09+08:00'
+        } catch {
+            $missingAttemptError = $_.Exception.Message
+        }
+        Assert-Match ([string]$missingAttemptError) 'attemptId|attempt' `
+            'evidence-normal: writer refuses v3 candidate evidence without an attempt binding'
+        $normalReady = Get-AutoUpgradeReadiness -Action COMMIT -DshHome $normalHome -Record $normal.Record `
+            -HostDescriptor $descriptorA -ApplyAuthorized $true
+        Assert-Equal 'ready' ([string]$normalReady.decision) 'evidence-normal: readiness accepts the attested host'
+        $foreignReady = Get-AutoUpgradeReadiness -Action COMMIT -DshHome $normalHome -Record $normal.Record `
+            -HostDescriptor $descriptorB -ApplyAuthorized $true
+        Assert-True ([string]$foreignReady.decision -ne 'ready') 'evidence-normal: readiness rejects a different current host'
+        Assert-True ([string]$foreignReady.reasonCode -in @('POSTCHECK_REQUIRED', 'HOST_BINDING_INVALID')) `
+            'evidence-normal: host mismatch returns a stable refresh/host reason'
         $normalCommit = Invoke-Script @($switchScript, '-DshHome', $normalHome, '-TxnId', $normal.Record.txnId, `
                 '-Commit', '-DshCommand', $hostA.executable)
         Assert-Equal 0 $normalCommit.code 'evidence-normal: same-installation evidence permits Commit'

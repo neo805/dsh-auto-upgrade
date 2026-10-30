@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.6` (DSH baseline `0.2.1-rc.2`; R12 readiness and evidence hardening: per-action `AutoUpgradeReady` envelope, one owning-host descriptor bound through Postcheck/Commit, structural credential redaction, postcheck attempt/finalizer and structured executor deployment readiness; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.7` (DSH baseline `0.2.1-rc.2`; R12 acceptance repair: explicit-host fail-closed in Scan/Verify, readiness and live-base evidence bound to the current host, attempt-required v3 candidate evidence, and executor deployment that restores the previous tree/stamp on failure; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -27,7 +27,7 @@ with a rollback that needs no network and no reinstall.
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
-| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails, while an invalid source tree preserves the last known-good executor | ✅ |
+| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
@@ -36,12 +36,13 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.6` is covered by **1,849 PowerShell assertions across 22 files plus 20 Node tests**,
-including R12 per-action readiness and closed envelopes, explicit owning-host resolution and
-suite-v3 evidence freshness, structural credential/container redaction, dependency-name path
-boundaries, postcheck attempt/intent finalisation, future-schema gates, candidate/live-base drift
-stops, natural live-base health retry, exception timing, and structured executor deployment
-readiness. The Desktop side is not covered by a real transaction yet.
+`0.1.2-rc.7` is covered by **1,877 PowerShell assertions across 22 files plus 21 Node tests**,
+including R12 per-action readiness and closed envelopes, explicit-host fail-closed before any
+report/transaction, current-host evidence agreement across readiness/Commit/live-base recovery,
+suite-v3 evidence freshness and required attempts, structural credential/container redaction,
+dependency-name path boundaries, future-schema gates, candidate/live-base drift stops, natural
+live-base health retry, exception timing, and executor deployment that restores the known-good
+tree/stamp on a failed stamp publication. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -55,7 +56,7 @@ readiness. The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.6.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.7.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

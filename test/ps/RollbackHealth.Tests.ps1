@@ -83,6 +83,25 @@ try {
         Assert-Equal (Get-FileHashHex -Path ([string]$switchRefs[0].path)) ([string]$switchRefs[0].sha256) 'rollback-health/switch: evidence hash matches'
     }
 
+    # A terminal Switch retry must revalidate reused evidence against the current host, not
+    # return a noop merely because the reference status says "passed".
+    $otherHostRoot = Join-Path $switchScenario.base 'other-host'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\fixtures\fake-host') -Destination $otherHostRoot -Recurse
+    $fakeBootScript = (Resolve-Path (Join-Path $PSScriptRoot '..\fixtures\fake-dsh.ps1')).Path
+    $otherHostCommand = Join-Path $otherHostRoot 'bin\dsh-other.cmd'
+    Set-Content -LiteralPath $otherHostCommand -Value "@echo off`r`npwsh -NoProfile -File `"$fakeBootScript`" %*`r`n" -Encoding ascii
+    $switchRepair = Invoke-Script @($switchScript, '-DshHome', $switchScenario.home, '-TxnId', $switchVerify.txnId, `
+            '-Rollback', '-DshCommand', $otherHostCommand)
+    $switchRepairJson = Convert-JsonSafe $switchRepair.json
+    Assert-Equal 0 $switchRepair.code 'rollback-health/switch-host: terminal retry can refresh live-base evidence'
+    Assert-Equal $true ([bool]$switchRepairJson.ok) 'rollback-health/switch-host: result is not a false noop'
+    $switchRepairRecord = Get-HealthRecord -Scenario $switchScenario -TxnId $switchVerify.txnId
+    $switchRepairRefs = @(Get-LiveBaseReferences -Record $switchRepairRecord)
+    Assert-Equal 2 $switchRepairRefs.Count 'rollback-health/switch-host: current-host evidence is appended'
+    $switchRepairDocument = Get-JsonFile -Path ([string]$switchRepairRefs[-1].path)
+    Assert-Equal $otherHostCommand ([string]$switchRepairDocument.hostDescriptor.executable) `
+        'rollback-health/switch-host: new evidence is bound to the current executable'
+
     # ------------------------------------------------------------ Restore runs health before claiming production is usable
     $restoreScenario = New-HealthScenario -Name 'restore'
     Set-Content -LiteralPath (Join-Path $restoreScenario.live 'settings.yaml') -Value 'runtime: original' -Encoding utf8

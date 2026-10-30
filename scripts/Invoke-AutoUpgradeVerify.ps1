@@ -250,6 +250,20 @@ try { $null = Assert-AutoUpgradePackageName -Package $Plugin } catch {
     Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
 }
 
+# Resolve an explicit host before acquiring the lock or creating a transaction. A command
+# without its own installation must fail closed, never borrow the ambient DSH identity.
+$hostDescriptor = $null
+try {
+    $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand
+} catch {
+    if (-not [string]::IsNullOrWhiteSpace($DshCommand)) {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'VERIFY'; status = 'host-descriptor-invalid'
+                reasonCode = 'HOST_BINDING_INVALID'; error = $_.Exception.Message
+            }) 2
+    }
+}
+
 try {
     New-Item -ItemType Directory -Force -Path $reportsDir | Out-Null
     $lock = Enter-AutoUpgradeLock -Path (Join-Path $dataDir 'locks\upgrade.lock')
@@ -275,8 +289,6 @@ try {
     )
 
     # Snapshot before anything else, so a bad candidate always has a rollback point.
-    $hostDescriptor = $null
-    try { $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand } catch { $hostDescriptor = $null }
     $hostVersion = if ($null -ne $hostDescriptor) { $hostDescriptor.version } else { (Get-DshVersion -DshHome $resolvedHome).version }
     $snapshot = New-ProfileSnapshot -DshHome $resolvedHome -Profile $Profile -SnapshotRoot (Join-Path $dataDir 'snapshots') -Now $now -DshVersion $hostVersion
 

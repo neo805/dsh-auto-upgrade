@@ -105,6 +105,31 @@ try {
     Write-ScanResult ([ordered]@{ ok = $false; phase = 'SCANNING'; error = $_.Exception.Message }) 1
 }
 
+# An explicit DshCommand is authoritative. If it does not resolve to an owning
+# installation, stop before publishing a report or falling back to the ambient host.
+$hostDescriptor = $null
+try {
+    $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand
+} catch {
+    if (-not [string]::IsNullOrWhiteSpace($DshCommand)) {
+        Write-ScanResult ([ordered]@{
+                ok = $false; phase = 'SCANNING'; status = 'host-descriptor-invalid'
+                reasonCode = 'HOST_BINDING_INVALID'; error = $_.Exception.Message
+            }) 2
+    }
+}
+$dshInstallation = if ($null -ne $hostDescriptor) {
+    [pscustomobject]@{
+        version         = $hostDescriptor.version
+        source          = $hostDescriptor.source
+        path            = $hostDescriptor.packageJson
+        packageRoot     = $hostDescriptor.packageRoot
+        nodeModulesRoot = $hostDescriptor.nodeModulesRoot
+    }
+} else {
+    Get-DshInstallation -DshHome $resolvedHome
+}
+
 $dataDir = Join-Path $resolvedHome 'auto-upgrade'
 $reportsDir = Join-Path $dataDir 'reports'
 $baselineDir = Join-Path $dataDir 'baseline'
@@ -141,21 +166,6 @@ try {
     }
     Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.start' -Ok $true
 
-    # Resolve the installation that owns the actual executable first. Explicit DshCommand is
-    # authoritative; Get-DshInstallation remains the ambient fallback when no owner exists.
-    $hostDescriptor = $null
-    try { $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand } catch { $hostDescriptor = $null }
-    $dshInstallation = if ($null -ne $hostDescriptor) {
-        [pscustomobject]@{
-            version         = $hostDescriptor.version
-            source          = $hostDescriptor.source
-            path            = $hostDescriptor.packageJson
-            packageRoot     = $hostDescriptor.packageRoot
-            nodeModulesRoot = $hostDescriptor.nodeModulesRoot
-        }
-    } else {
-        Get-DshInstallation -DshHome $resolvedHome
-    }
     $dsh = [pscustomobject]@{
         version = $dshInstallation.version
         source = $dshInstallation.source

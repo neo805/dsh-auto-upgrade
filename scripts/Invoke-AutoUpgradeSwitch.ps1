@@ -157,8 +157,10 @@ function Complete-RollbackOutcome {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][int]$PhysicalMs,
-        [Parameter(Mandatory = $true)][string]$Context
+        [Parameter(Mandatory = $true)][string]$Context,
+        [AllowNull()]$HostDescriptor
     )
+    if ($null -eq $HostDescriptor) { $HostDescriptor = Resolve-SwitchHostDescriptor }
     $healthStatus = 'not-run'
     $healthMs = 0
     $healthError = $null
@@ -167,7 +169,7 @@ function Complete-RollbackOutcome {
     $healthWatch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if ([string]$Record.phase -eq 'rolled-back') {
-            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
+            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record -HostDescriptor $HostDescriptor
             if ($existing.ok) {
                 $healthStatus = 'passed'
                 $healthRef = $existing.reference
@@ -339,17 +341,27 @@ try {
     }
 
     if ($mode -eq 'Rollback') {
+        # Resolve before any rename: an explicit command that cannot identify its own
+        # installation is a precondition failure, not an ambient fallback.
+        $rollbackDescriptor = Resolve-SwitchHostDescriptor
         $plan = Get-AutoUpgradeRecoveryPlan -Record $record
         if ($plan.action -eq 'noop') {
             $state = Get-AutoUpgradeState -DshHome $resolvedHome
             $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
-            if ($owner -ne $TxnId) {
+            if ([string]::IsNullOrWhiteSpace($owner)) { $owner = $null }
+            $healthNeedsRepair = $false
+            if ([string]$record.phase -eq 'rolled-back') {
+                $existingHealth = Test-AutoUpgradeLiveBaseHealth -Record $record -HostDescriptor $rollbackDescriptor
+                $healthNeedsRepair = -not [bool]$existingHealth.ok
+            }
+            if ($owner -ne $TxnId -and -not ($null -eq $owner -and $healthNeedsRepair)) {
                 Write-Result ([ordered]@{
                         ok = $true; changed = $false; phase = $record.phase; txnId = $TxnId
                         message = 'nothing to roll back; entry file left untouched'
                     }) 0
             }
-            $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs 0 -Context '终态回滚重试'
+            $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs 0 -Context '终态回滚重试' `
+                -HostDescriptor $rollbackDescriptor
             $stateChanged = [bool]$outcome.Entry.changed
             Write-Result ([ordered]@{
                     ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
@@ -363,7 +375,8 @@ try {
         $expectedFailureCode = 1
         $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
         $stateChanged = $true
-        $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行物理回滚"
+        $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行物理回滚" `
+            -HostDescriptor $rollbackDescriptor
         $record = $outcome.Record
         Write-Result ([ordered]@{
                 ok = [bool]$outcome.Success; changed = $true; phase = [string]$record.phase; txnId = $TxnId

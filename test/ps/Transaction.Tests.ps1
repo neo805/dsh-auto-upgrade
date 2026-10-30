@@ -20,7 +20,7 @@ function Add-TestPostcheck {
         hostExecutable = 'C:\fixture\dsh.cmd'
     }
     $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
-        -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'test'
+        -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'test' -AttemptId 'pc-transaction'
     return (Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $journal)
 }
 

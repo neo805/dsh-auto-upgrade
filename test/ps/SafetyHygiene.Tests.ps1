@@ -188,7 +188,7 @@ try {
     try {
         try {
             $attestation = Write-AutoUpgradePostcheckAttestation -Record $record -DshHome $evidenceHome `
-                -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'fixture' -Now '2026-10-28T12:00:00+08:00'
+                -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'fixture' -AttemptId 'pc-safety' -Now '2026-10-28T12:00:00+08:00'
         } catch {
             $attestationError = $_.Exception.Message
         }

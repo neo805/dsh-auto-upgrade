@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, cp, mkdir } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, cp, mkdir, chmod } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -218,6 +218,32 @@ test("an invalid source tree never replaces the known-good executor", async () =
       }
     });
   }
+});
+
+test("a stamp write failure restores the known-good tree and stamp", async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const target = join(tmp, "auto-upgrade", "scripts");
+    const scan = join(target, "Invoke-AutoUpgradeScan.ps1");
+    const stamp = join(tmp, "auto-upgrade", ".scripts-version");
+    const originalStamp = await readFile(stamp, "utf8");
+    const oldTree = "known-good-tree-sentinel\n";
+    await writeFile(scan, oldTree, "utf8");
+    await chmod(stamp, 0o444);
+    let result;
+    try {
+      result = mod.deployScripts();
+    } finally {
+      await chmod(stamp, 0o666);
+    }
+
+    assert.equal(result.ready, false, "a stamp write failure is not ready");
+    assert.equal(result.published, false, "a stamp write failure is not a publication");
+    assert.ok(result.error, "the failure carries a diagnostic");
+    assert.match(result.sourceHash, /^[0-9a-f]{64}$/, "failure identifies the source tree it refused to publish");
+    assert.equal(await readFile(scan, "utf8"), oldTree, "the previous executor tree is restored");
+    assert.equal(await readFile(stamp, "utf8"), originalStamp, "the previous stamp is preserved");
+  });
 });
 
 test("deployment returns structured readiness for a complete executor", async () => {

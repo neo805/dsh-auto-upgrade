@@ -34,12 +34,13 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Executor deployment has a fixed-path rename window.** Deployment moves the old
   `$DSH_HOME/auto-upgrade/scripts/` directory aside and then moves the staged tree into the
   fixed path. Between those two renames the executor path does not exist, and concurrent host
-  processes have no cross-process deployment lock. A failed or invalid deployment is reported as
-  `EXECUTOR_NOT_READY` (with `model-required` guidance), is retried on the next mount, preserves
-  the last known-good tree and never blocks skill registration. A complete fix still needs either
-  immutable versioned directories plus a thin stable launcher or a crash-safe cross-process
-  protocol. This is deliberately deferred to a separate design round; removing the target hash
-  check is not an acceptable shortcut.
+  processes have no cross-process deployment lock. Stamp publication is now atomic and a failed
+  stamp restores the previous tree/stamp, but the rename window itself remains. A failed or
+  invalid deployment is reported as `EXECUTOR_NOT_READY` (with `model-required` guidance), is
+  retried on the next mount, preserves the last known-good tree and never blocks skill
+  registration. A complete fix still needs either immutable versioned directories plus a thin
+  stable launcher or a crash-safe cross-process protocol. This is deliberately deferred to a
+  separate design round; removing the target hash check is not an acceptable shortcut.
 - **Executor deployment hashes synchronously on the mount path.** `apply()` verifies both the
   source and deployed tree byte-for-byte on every mount; the stamp cannot replace the target
   comparison because a correct stamp must not hide missing or modified files. Cold/warm mount

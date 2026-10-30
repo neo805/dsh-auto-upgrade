@@ -1113,7 +1113,7 @@ attestation 写失败，不把前置拒绝误计为 health work。`test/fixtures
 本阶段只修改开发计划、测试与测试夹具，**没有修改生产代码，没有 commit/push，也没有运行完整
 Run-All 来制造预期的整组红灯**。施工者应先逐项让上述新测试转绿，再执行完整回归和交付阶梯。
 
-### 9.6 R12 施工记录（`0.1.2-rc.6`，本地待验收）
+### 9.6 R12 施工记录（`0.1.2-rc.6`，已由 §9.7 返修收口）
 
 R12 已按 **R12.1 → R12.2 → R12.3 → R12.4 → R12.5** 完成施工，没有新增需求面，也没有把
 readiness 做成复制全部 planner 的集中式决策器。新增模块 `AutoUpgrade.Readiness.psm1` 只做
@@ -1174,6 +1174,44 @@ readiness 做成复制全部 planner 的集中式决策器。新增模块 `AutoU
 - 未 push、未打 tag；commit 由本地完成后在简报中给出。
 - 不宣称 M1/M2/M3/M4 或 N/N+1 已完成；ROADMAP 残留项（固定路径 rename 窗口、ABA、
   工具级 A/B 等）保持不变。
+
+### 9.7 R12 验收返修施工记录（`0.1.2-rc.7`，本地待验收）
+
+Kimi-K3.1-Pro 复核 rc.6 后确认：六处测试/夹具修正本身合理，但施工仍有五组测试未覆盖的
+反向边界。返修仍按测试先行执行，未扩大需求面，也未删除既有断言或降低身份/证据要求。
+
+| # | 复核发现 | 返修结果 | 回归 |
+|---|---|---|---|
+| 1 | Scan/Verify 对显式 `-DshCommand` 解析失败仍回退 ambient；Scan 甚至返回 `ok=true` 并采用 ambient 版本 | 两个入口都在写 report、建事务之前解析显式宿主；失败返回 `status=host-descriptor-invalid`、`reasonCode=HOST_BINDING_INVALID`、exit 2 | HostIdentity 新增 6 条无写入断言 |
+| 2 | `AutoUpgradeReady(COMMIT)` 未把当前 descriptor 交给 validator；同一证据可直接 validator=false 而 readiness=ready | readiness facts 与 COMMIT validator 都接收当前 `HostDescriptor`；`gate.ok` 不再是独立授权 | HostIdentity 新增 readiness 正/反断言 |
+| 3 | Restore/Switch 复用既存 live-base 证据时未传当前 descriptor；终态 noop 只看 `reference.status=passed` | 两入口的 existing/fresh validator 共用当前 descriptor；Restore 与 Switch 均用新鲜 validator 决定 `healthNeedsRepair`，并归一化空 owner；需修复时重探并追加当前宿主证据 | ManifestReadiness + RollbackHealth 各新增真实 CLI 场景 |
+| 4 | v3 live-candidate 证据可在 raw/main/tx 同删 attemptId 后通过 validator 与 Commit | writer 与 validator 都要求 `scene=live-candidate` 的非空 attempt；拒绝缺失、单边缺失和错绑；标准调用与直接测试 writer 全部显式绑定 | ManifestReadiness + HostIdentity 新增 writer/validator/Commit 反向例 |
+| 5 | `deployScripts()` 在 stamp 写入前删除 backup；stamp 失败会留下“新树 + 旧 stamp”，旧树已丢失 | stamp 改为 sibling 文件原子发布；backup 保留到发布成功；失败时把新树移回 staging 并恢复旧树；失败 readiness 保留 sourceHash | registrar 新增只读 stamp 故障注入，证明旧树/旧 stamp 恢复 |
+
+补充覆盖：`Evidence.Tests.ps1` 明确拒绝旧 suite-v2 证据，证明 rc.5 及更早证据必须重跑。
+
+测试先行红灯（生产代码修改前）：
+
+- `HostIdentity.Tests.ps1`：11/50 失败；显式 Scan/Verify、writer attempt、readiness host 均复现。
+- `ManifestReadiness.Tests.ps1`：6/57 失败；终态宿主重验与 attempt 删除均复现。
+- `registrar.test.mjs`：1 个新增部署用例失败；旧树断言实际读到新树。
+
+本地验证（2026-10-30）：
+
+- `pwsh -File test/ps/Run-All.ps1`：22/22 文件、**1,877/1,877 断言**、exit 0。
+- `node --test "test/*.test.mjs"`：**21/21**，exit 0。
+- 36 个 PowerShell 源码/测试文件 `[Parser]::ParseFile` 通过；`node --check` 与
+  `git diff --check` 通过。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.7.tgz`：26 文件，SHA-256
+  `B8E9F8B41330218C1B5ED7071940055D9AC2A4019B45015314BF6DECDA61B0FF`（`npm pack
+  --ignore-scripts`，未安装）。
+
+未完成/待出品人：
+
+- 未安装到 Web/Desktop，未做 Web RPC 实机验证；按交接要求停在验收前。
+- 未 push、未打 tag。
+- 固定路径 rename 窗口、跨进程部署锁、ABA 持续监测、工具级 A/B 与 N/N+1 仍是已公示
+  残留，不由本次返修关闭。
 
 ## 10. 事实清单（本计划依据，可复核）
 

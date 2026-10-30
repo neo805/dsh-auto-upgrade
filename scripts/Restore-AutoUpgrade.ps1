@@ -62,6 +62,16 @@ function Write-Result {
     exit $result.Code
 }
 
+function Resolve-RestoreHostDescriptor {
+    <#
+    .SYNOPSIS  Current host identity for evidence validity, with explicit-command fail-closed.
+    #>
+    if (-not [string]::IsNullOrWhiteSpace($DshCommand)) {
+        return (Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand)
+    }
+    try { return (Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome) } catch { return $null }
+}
+
 function Complete-RestoreOutcome {
     <#
     .SYNOPSIS  Finish a restore only after a live-base health decision when production moved.
@@ -69,7 +79,8 @@ function Complete-RestoreOutcome {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][int]$PhysicalMs,
-        [Parameter(Mandatory = $true)][string]$Context
+        [Parameter(Mandatory = $true)][string]$Context,
+        [AllowNull()]$HostDescriptor
     )
     $healthStatus = 'not-run'
     $healthMs = 0
@@ -79,7 +90,7 @@ function Complete-RestoreOutcome {
     $healthWatch = [System.Diagnostics.Stopwatch]::StartNew()
     try {
         if ([string]$Record.phase -eq 'rolled-back') {
-            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
+            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record -HostDescriptor $HostDescriptor
             if ($existing.ok) {
                 $healthStatus = 'passed'
                 $healthRef = $existing.reference
@@ -146,6 +157,16 @@ function Complete-RestoreOutcome {
 
 if (-not [string]::IsNullOrWhiteSpace($TxnId) -and ($TxnId -match '[\\/]' -or $TxnId -in @('.', '..'))) {
     Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = 'invalid transaction id' }) 1
+}
+
+$hostDescriptor = $null
+try {
+    $hostDescriptor = Resolve-RestoreHostDescriptor
+} catch {
+    Write-Result ([ordered]@{
+            ok = $false; phase = 'RESTORE'; status = 'host-descriptor-invalid'
+            reasonCode = 'HOST_BINDING_INVALID'; error = $_.Exception.Message
+        }) 2
 }
 
 try {
@@ -263,18 +284,19 @@ try {
         $state = Get-AutoUpgradeState -DshHome $resolvedHome
         $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
         if ([string]::IsNullOrWhiteSpace($owner)) { $owner = $null }
-        $baseRefs = @($record.attestations | Where-Object {
-                [string]$_.type -eq 'postcheck' -and [string]$_.scene -eq 'live-base'
-            })
-        $lastBase = if ($baseRefs.Count -gt 0) { $baseRefs[$baseRefs.Count - 1] } else { $null }
-        $healthNeedsRepair = ([string]$record.phase -eq 'rolled-back') -and
-            ($null -eq $lastBase -or [string]$lastBase.status -ne 'passed')
-        # A rolled-back site without passing live-base evidence is not a successful noop:
+        $healthNeedsRepair = $false
+        if ([string]$record.phase -eq 'rolled-back') {
+            # A recorded "passed" status is not enough: the evidence must still describe this
+            # live profile and the host asking to recover. Otherwise this is a false noop.
+            $existingHealth = Test-AutoUpgradeLiveBaseHealth -Record $record -HostDescriptor $hostDescriptor
+            $healthNeedsRepair = -not [bool]$existingHealth.ok
+        }
+        # A rolled-back site without current live-base evidence is not a successful noop:
         # re-probe it even after the active pointer was naturally cleared. Never do this
         # when a different transaction owns the current entry.
         if ($owner -eq $TxnId -or (($null -eq $owner -or $owner -eq $TxnId) -and $healthNeedsRepair)) {
             $context = if ($healthNeedsRepair -and $owner -ne $TxnId) { "事务 $TxnId 已回滚，补做 live-base 健康复验" } else { "事务 $TxnId 已处于终态" }
-            $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context $context
+            $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context $context -HostDescriptor $hostDescriptor
             $stateChanged = [bool]$outcome.Entry.changed
             Write-Result ([ordered]@{
                     ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
@@ -288,7 +310,7 @@ try {
             }) 0
     }
 
-    $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行恢复"
+    $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行恢复" -HostDescriptor $hostDescriptor
     $stateChanged = $stateChanged -or [bool]$outcome.Entry.changed
     Write-Result ([ordered]@{
             ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId

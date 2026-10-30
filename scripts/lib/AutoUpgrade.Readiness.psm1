@@ -171,14 +171,14 @@ function New-ReadinessFacts {
         } elseif ($phase -eq 'promoted') {
             $scene = 'live-candidate'
             try {
-                $evidence = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene $scene
+                $evidence = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene $scene -HostDescriptor $HostDescriptor
                 $evidenceStatus = if ($evidence.ok) { 'passed' } else { 'failed' }
             } catch {
                 $evidenceStatus = 'invalid'
             }
         } elseif ($phase -eq 'rolled-back') {
             try {
-                $evidence = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene 'live-base'
+                $evidence = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene 'live-base' -HostDescriptor $HostDescriptor
                 $evidenceStatus = if ($evidence.ok) { 'passed' } else { 'failed' }
             } catch {
                 $evidenceStatus = 'invalid'
@@ -414,7 +414,9 @@ function Get-AutoUpgradeReadiness {
             if ($facts.hostBinding -ne 'ok') {
                 return (& $emit 'deny' 'HOST_BINDING_INVALID' @('HOST_DESCRIPTOR') @())
             }
-            try { $evidence = Test-AutoUpgradePostcheckEvidence -Record $current -Scene 'live-candidate' } catch {
+            try {
+                $evidence = Test-AutoUpgradePostcheckEvidence -Record $current -Scene 'live-candidate' -HostDescriptor $HostDescriptor
+            } catch {
                 return (& $emit 'deny' 'EVIDENCE_INVALID')
             }
             if (-not $evidence.ok) {

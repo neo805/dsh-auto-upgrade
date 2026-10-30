@@ -196,6 +196,26 @@ pwsh -NoProfile -File "$driftScript" %*
     Assert-Equal 2 $baseRefs.Count 'health-retry: failed and fresh passed evidence are both retained'
     Assert-Match (Get-EntryText -Scenario $retry) 'IDLE|已回滚并复验' 'health-retry: successful fresh evidence repairs entry'
 
+    # A terminal "passed" reference is not enough after the current host changes. The natural
+    # retry must revalidate the existing evidence against the host asking to recover, then
+    # either refresh it or stop; it must not report a false noop.
+    $otherHostRoot = Join-Path $retry.base 'other-host'
+    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\fixtures\fake-host') -Destination $otherHostRoot -Recurse
+    $fakeBootScript = (Resolve-Path (Join-Path $PSScriptRoot '..\fixtures\fake-dsh.ps1')).Path
+    $otherHostCommand = Join-Path $otherHostRoot 'bin\dsh-other.cmd'
+    $otherHostLauncher = "@echo off`r`npwsh -NoProfile -File `"$fakeBootScript`" %*`r`n"
+    Set-Content -LiteralPath $otherHostCommand -Value $otherHostLauncher -Encoding ascii
+    $hostRepair = Invoke-Script @($restoreScript, '-DshHome', $retry.home, '-TxnId', $retryVerify.txnId, '-DshCommand', $otherHostCommand)
+    $hostRepairJson = Convert-JsonSafe $hostRepair.json
+    Assert-Equal 0 $hostRepair.code 'health-retry/host: current-host revalidation can repair the terminal site'
+    Assert-Equal $true ([bool]$hostRepairJson.ok) 'health-retry/host: result is not a false noop'
+    $hostRepairRecord = Get-ManifestRecord -Scenario $retry -TxnId $retryVerify.txnId
+    $hostBaseRefs = @($hostRepairRecord.attestations | Where-Object { [string]$_.scene -eq 'live-base' })
+    Assert-Equal 3 $hostBaseRefs.Count 'health-retry/host: current-host evidence is appended instead of reusing stale evidence'
+    $hostRepairDocument = Get-JsonFile -Path ([string]$hostBaseRefs[-1].path)
+    Assert-Equal $otherHostCommand ([string]$hostRepairDocument.hostDescriptor.executable) `
+        'health-retry/host: refreshed evidence is bound to the current executable'
+
     # An evidence-write exception still consumes real health time and must be measured by the outer finalizer.
     $throw = New-ManifestScenario -Name 'health-write-throw'
     $throwVerify = Invoke-ManifestVerify -Scenario $throw
@@ -232,6 +252,29 @@ $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $Dsh
         $attemptDoc = Get-JsonFile -Path ([string]$attemptRef.path)
         Assert-Equal ([string]$intents[0].attemptId) ([string]$attemptDoc.attemptId) 'postcheck-attempt: attestation document binds the same attemptId'
     }
+
+    # v3 candidate evidence without an attempt binding is not a valid standard Postcheck.
+    # Remove it coherently from raw/main/tx and re-hash so this is semantic, not file tamper.
+    $attemptDoc = Get-JsonFile -Path ([string]$attemptRef.path)
+    $attemptRaw = Get-JsonFile -Path ([string]$attemptDoc.rawEvidencePath)
+    $attemptDoc.attemptId = $null
+    $attemptRaw.attemptId = $null
+    Write-TextAtomic -Path ([string]$attemptDoc.rawEvidencePath) -Text ((ConvertTo-CanonicalJson -Value $attemptRaw) + "`n")
+    $attemptDoc.rawEvidenceHash = Get-FileHashHex -Path ([string]$attemptDoc.rawEvidencePath)
+    Write-TextAtomic -Path ([string]$attemptRef.path) -Text ((ConvertTo-CanonicalJson -Value $attemptDoc) + "`n")
+    $unboundRef = [ordered]@{}
+    foreach ($key in $attemptRef.Keys) { $unboundRef[$key] = $attemptRef[$key] }
+    $unboundRef.attemptId = $null
+    $unboundRef.sha256 = Get-FileHashHex -Path ([string]$attemptRef.path)
+    $attemptRecord.attestations = @($unboundRef)
+    Save-ManifestRecord -Record $attemptRecord
+    $unboundHealth = Test-AutoUpgradePostcheckEvidence -Record $attemptRecord
+    Assert-Equal $false ([bool]$unboundHealth.ok) 'postcheck-attempt: a missing attemptId invalidates v3 candidate evidence'
+    Assert-Match ($unboundHealth.problems -join ';') 'attemptId|attempt' 'postcheck-attempt: missing attempt binding is named'
+    $unboundCommit = Invoke-Script @($switchScript, '-DshHome', $attempt.home, '-TxnId', $attemptVerify.txnId, '-Commit', '-DshCommand', $stub)
+    Assert-Equal 2 $unboundCommit.code 'postcheck-attempt: Commit refuses unbound v3 evidence'
+    Assert-Equal 'promoted' (Get-ManifestRecord -Scenario $attempt -TxnId $attemptVerify.txnId).phase `
+        'postcheck-attempt: refused Commit leaves the transaction promoted'
 } finally {
     Remove-Item Env:FAKE_BOOT_FAIL_ONCE_FILE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
