@@ -52,6 +52,7 @@ $record = $null
 $lock = $null
 $actionStartPhase = $null
 $stateChanged = $false
+$recordHashAtStart = $null
 $terminalPhases = @('committed', 'rolled-back', 'aborted')
 $expectedFailureCode = 1
 
@@ -284,6 +285,7 @@ try {
     # Re-read after acquiring the lock: the phase we saw before waiting may be stale.
     $record = Read-TransactionRecord -Path $recordPath
     $actionStartPhase = [string]$record.phase
+    try { $recordHashAtStart = Get-FileHashHex -Path $recordPath } catch { }
     $profileName = [string]$record.profile
     $null = Assert-AutoUpgradeProfileName -Profile $profileName
     $expectedFailureCode = 2
@@ -353,6 +355,18 @@ try {
             if ([string]$record.phase -eq 'rolled-back') {
                 $existingHealth = Test-AutoUpgradeLiveBaseHealth -Record $record -HostDescriptor $rollbackDescriptor
                 $healthNeedsRepair = -not [bool]$existingHealth.ok
+            }
+            if ($healthNeedsRepair) {
+                # Reject an older terminal record before its health probe or evidence write.
+                # A foreign-owner no-op without health work remains read-only and successful.
+                $repairOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $resolvedHome -TxnId $TxnId
+                if (-not $repairOwner.ok) {
+                    Write-Result ([ordered]@{
+                            ok = $false; changed = $false; phase = [string]$record.phase; txnId = $TxnId
+                            status = 'transaction-authority'; reasonCode = [string]$repairOwner.reasonCode
+                            error = [string]$repairOwner.reason
+                        }) 3
+                }
             }
             if ($owner -ne $TxnId -and -not ($null -eq $owner -and $healthNeedsRepair)) {
                 Write-Result ([ordered]@{
@@ -585,8 +599,12 @@ try {
         } catch { $entryError = $_.Exception.Message }
     }
     $phaseChanged = $null -ne $actionStartPhase -and $actualPhase -ne $actionStartPhase
+    $recordChanged = $false
+    if (-not [string]::IsNullOrWhiteSpace([string]$recordHashAtStart)) {
+        try { $recordChanged = (Get-FileHashHex -Path $recordPath) -cne [string]$recordHashAtStart } catch { }
+    }
     $failure = [ordered]@{
-        ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged)
+        ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged -or $recordChanged)
         phase = $actualPhase; txnId = $TxnId; error = $message
         next = $nextCommand
     }

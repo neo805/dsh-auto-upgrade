@@ -62,6 +62,16 @@ or explicitly retired; it must not be silently dropped from a release report.
   declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
   writers or a host installation replaced between evaluation and execution. It also does not
   make CloseFailed/live-base repair automatic: those remain explicit decisions.
+- **Readiness can validate the same Postcheck evidence twice.** The facts projection validates
+  promoted evidence and the COMMIT branch validates it again, including raw/main hashes and a
+  fresh ownership read. A call-count measurement supports action-lazy evaluation plus reuse
+  within one readiness call; cross-call or cross-side-effect caching remains unsafe and is not
+  planned as a shortcut.
+- **Attestation names can collide within one millisecond.** The writer API uses only txnId and
+  its caller-supplied timestamp in the basename. Two writes with the same record and `Now` can
+  replace the first raw/main pair and invalidate its transaction reference. Standard CLI probes
+  take longer and hold the transaction lock, so this is a low-frequency writer-API residue;
+  add collision-free names or fail-closed overwrite protection in a later evidence cleanup.
 - **Postcheck evidence is sampled, not continuous.** The suite-v3 attestation binds the owning
   host installation and live ownership before Commit or after rollback, but it cannot detect a
   full `candidate → foreign → candidate` ABA change that starts and finishes between finite
@@ -111,10 +121,11 @@ or explicitly retired; it must not be silently dropped from a release report.
   for automatic live-touching Confirm/Commit/Rollback. An in-flight or failed legacy transaction
   should be finished or restored before installing a later release; otherwise named Restore
   reports explicit manual recovery.
-- **Host descriptor is not unified.** Postcheck attestations now record the actual gate
-  executable and resolved host version, but candidate installs still resolve node/pnpm
-  separately. A custom `-DshCommand` or unusual portable layout can mix installations; a
-  single installation descriptor across scan, install, gate and postcheck remains deferred.
+- **Host/tool routing is only partly unified.** Postcheck attestations resolve one owning host
+  installation and bind its executable/version/package identity; R13 also shares `.ps1` shim
+  normalization and cross-checks the Gate executable. Candidate installs still resolve node/pnpm
+  through a separate portable/PATH path, so routing package-manager invocation through the same
+  descriptor remains deferred until host-A/B integration coverage is added.
 - **Local dependency closure is incomplete.** The candidate copies a shared allow-list of
   profile manifests but does not chase relative `file:`/workspace source trees. Unsupported
   layouts fail visibly; they are not silently rewritten.
@@ -171,15 +182,30 @@ or explicitly retired; it must not be silently dropped from a release report.
 - Candidate verification report schema: v3 (pending → final publication bound to
   txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
   the transaction's `revertOf` and `revertSource.sourceTxnId`).
-- Postcheck attestations: schema v1, suite `boot-web-v1` version 2, scene `live-candidate` for
+- Postcheck attestations: schema v1, suite `boot-web-v1` version 3, scene `live-candidate` for
   Commit eligibility and `live-base` for post-rollback health. A startup URL containing `token=`
   requires HTTP 200 plus `__DSH_BOOT__`; only a token-less probe may use the 401-alive fallback.
-  Suite-v1 evidence from the older token+401 acceptance path must be regenerated. Authorization
+  Suite-v1/v2 evidence predating the current host-installation binding must be regenerated. Authorization
   flags (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw
   `gate.ok`/`gate.marker`) must be real JSON booleans; string or numeric spellings are rejected
   both at the writer boundary and during Commit validation. The canonical plan hash,
   `artifactIdentity.livePath` and ownership expected for the selected scene (candidate for
   `live-candidate`, base for `live-base`) are part of the validated binding.
+- Promotion re-proves the resources at both rename boundaries: before the first rename live must
+  still be the verified base and the candidate its verified manifest/ownership/content; before the
+  second the candidate must still match, quarantine must be the verified base, and live must be
+  absent. Compensation restores quarantine only when that base identity is proven; otherwise the
+  record stays `failed` for manual recovery and is never reported `rolled-back`.
+- Terminal health/metadata repair is owned by the newest terminal transaction when
+  `state.activeTransaction` is empty. A corrupt inventory, any non-terminal transaction, a stale
+  state owner, or equal newest terminal timestamps return `OWNER_CONFLICT` before any probe or
+  evidence write. A failed action reports `changed=true` when the transaction record hash changed,
+  even if the entry write later failed.
+- Postcheck evidence binds the actual Gate executable: the writer rejects a Gate/descriptor
+  mismatch before creating files, and the validator compares the raw gate executable with the
+  attested descriptor. `.ps1` commands normalize to their sibling `.cmd/.exe/.bat` in both Core
+  and Gates. Attestation retention treats the parsed record `txnId` as ownership authority, not
+  the transaction filename.
 - Recovery CLI: a `failed` transaction without a provable base requires the explicit
   `Restore-AutoUpgrade.ps1 -CloseFailed` decision; it refuses when live is missing or a
   candidate remains. Restore and Switch Rollback accept `-DshCommand`; optional

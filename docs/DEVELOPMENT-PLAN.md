@@ -1245,6 +1245,104 @@ Kimi-K3.1-Pro 复核 rc.6 后确认：六处测试/夹具修正本身合理，�
 - 固定路径 rename 窗口、跨进程部署锁、ABA 持续监测、工具级 A/B 与 N/N+1 仍是已公示
   残留，不由本次返修关闭。
 
+### 9.8 下一阶段施工前任务：R13 安全边界与代码质量收束（已施工，见 §9.9）
+
+本轮审查覆盖全部生产脚本、注册器与主要测试，并并行复核核心库、事务/恢复路径。结论是**不安排独立的大规模性能或去重改造**：候选整树哈希位于不同安全边界，不能为减少 I/O 随意缓存；Switch/Restore 只合并本轮需要的终态 owner 判据，不重写整个恢复框架；journal、部署同步哈希等继续按 ROADMAP 保留。R13 只处理已能复现的错误授权、证据失真、泄漏与误删风险。
+
+现有回归基线：Node **21/21**；PowerShell **22/22 文件、1,877/1,877 断言**，exit 0。以下测试均已在生产代码保持不变的前提下单独运行并取得预期红灯。
+
+| # | 技术路线 | 验收目标 | 施工前测试 |
+|---|---|---|---|
+| **R13.1 脱敏边界统一** | Authorization/Proxy-Authorization/Cookie/Set-Cookie 在 generic assignment 前按完整逻辑行遮蔽，Bearer 规则保留作纵深；嵌入 JSON 的 scalar/container 共用 quoted-key scanner，先 JSON-unescape 再走同一敏感键判据，不重写通用 assignment。 | 复合 header 不残留第二段，空格/escaped key 不泄漏，多行下一行保持；journal 落点同样无 sentinel，tokenCount/publicKey 控制值不消失。 | `InputBoundary.Tests.ps1` 的 redaction 用例 |
+| **R13.2 dump 多文档状态修复** | 在流式 YAML 状态机中，只允许内容前的单个 `---`；`documentSeen` 或 `seenContent` 后再出现 marker 即判 second document。保留全流校验与有界 capture，不回退到 tail 猜测。 | 开头单 marker 正常；`- id → --- → - id` 必须 `ok=false` 且错误指向 second document，现有双 marker/大流行为不变。 | `InputBoundary.Tests.ps1` 的 dump 用例 |
+| **R13.3 readiness 与 executor 同判** | 抽共享 executor-preflight，复用 transaction context/lifecycle，不让 VERIFY/PROMOTE/POSTCHECK/COMMIT/RECOVER 各自补一套。REVERT_CREATE 传全 Home/DataDir 并区分 preview/execute 授权；CLOSE_FAILED 复用 RecoveryPlan 且只接受 manual。 | 合法 committed T1 preview/execute 均可 ready，execute 缺 apply 仍拒绝；双 active、copied-home、已有 active Verify 均与 CLI 同判；owner/context 错误优先于证据分支，非 manual CloseFailed 不得 ready。 | `ReadinessExecutor.Tests.ps1` |
+| **R13.4 Promote 每次 rename 前重证身份** | 增加阶段感知 guard，不能直接重跑只接受 verified 的 PromotePlan。第一次前重证 live=base 与 candidate=verified，第二次前重证 candidate manifest/ownership/content、quarantine=base 且 live 空缺；补偿恢复前也必须证明 quarantine 仍是可信 base。 | intent 后 live 漂移零 rename；第一次 rename 后 candidate content 漂移不激活且安全恢复 base；quarantine 漂移不恢复、不标 rolled-back，保留人工恢复现场。既有 move-failure/kill 路径保持。 | `PromoteBoundary.Tests.ps1` |
+| **R13.5 终态 health-repair 先核 owner，`changed` 按持久化事实** | Switch/Restore 共用终态修复 owner planner：active 为空时还要解析 latest terminal owner，旧事务在任何 probe/attestation 前拒绝；readiness 的 RECOVER/POSTCHECK_LIVE_BASE 使用同一判据。catch 用 action 前后 record hash 兜底计算 changed，不只依赖内存 flag。 | 旧 rolled-back + 新 terminal + active=null 时，Restore/Switch 均 exit 3、零 probe、零 evidence、entry/tx 不变；若健康证据已写后 entry 失败，JSON.changed 与 tx hash 变化一致。合法当前 owner 的健康重试仍可用。 | `TerminalRepairBoundary.Tests.ps1` |
+| **R13.6 证据 executable 与 retention 归属** | HostDescriptor 与 Gates 共用 shim 规范化，`.ps1` 记录为实际 `.cmd/.exe/.bat`；writer 在写文件前拒绝 Gate/Descriptor executable 不一致，validator 同时校验 raw gate。retention 的 known 直接来自已解析 inventory.records.txnId，删除第二次 tx 枚举。 | A Gate+B Descriptor 写前拒绝且零文件；coherent re-hash 的 raw mismatch 仍 invalid；合法 `.ps1→.cmd` 正例通过。alias 文件名/内嵌 victim 下 victim 证据保留，真 orphan 仍删除。 | `EvidenceBoundary.Tests.ps1` |
+| **R13.7 文档、全量回归与交付** | 施工后同步 ROADMAP、双语 README、CHANGELOG 和本计划；按实际改动核定 rc，不预改版本。依次跑完整 JS/PS 测试、解析、打包、plugin_check 与协作规范的 Web/Desktop 阶梯。 | 新红灯全部转绿且旧 1,877 断言无回归；交付报告给实际通过数、包哈希和实机证据，真实切换仍需当次批准，push/tag 逐次批准。 | 全量回归与交付阶梯 |
+
+施工顺序建议为 **R13.1 → R13.2 → R13.4 → R13.5 → R13.3 → R13.6 → R13.7**：先收小边界，再处理生产 rename；终态 owner planner 先于 readiness 复用，避免再造一套判据。不得通过删除断言、放宽身份/owner 要求、把预期拒绝改成自由文本或跳过二次磁盘复查来求绿。
+
+#### 9.8.1 施工前红灯记录（已确认）
+
+| 测试 | 当前结果 | 红灯所证明的缺失/缺陷 |
+|---|---|---|
+| `InputBoundary.Tests.ps1` | **30 断言：17 失败 / 13 通过** | Cookie/Set-Cookie 等复合 header 只遮首段、嵌入 spaced/escaped key 泄漏、中央 `---` 被接受；开头 marker 与非敏感控制通过 |
+| `ReadinessExecutor.Tests.ps1` | **31 断言：18 失败 / 13 通过** | Revert preview/正路径不可用，VERIFY/PROMOTE/POSTCHECK/COMMIT/RECOVER 与 executor 的 owner/context 判据漂移，非 manual CloseFailed 错放 |
+| `PromoteBoundary.Tests.ps1` | **18 断言：17 失败 / 1 通过** | intent 后 live 漂移、rename 间 candidate-content/quarantine 漂移均可进入 promoted，且磁盘 phase 同样错误 |
+| `TerminalRepairBoundary.Tests.ps1` | **27 断言：19 失败 / 8 通过** | 旧 terminal health-repair 先 probe/写证据再发现新 owner；readiness 同样错放；已证明 probe+attestation 发生后，tx 已变时 changed=false |
+| `EvidenceBoundary.Tests.ps1` | **12 断言：9 失败 / 3 通过** | Gate/Descriptor executable 未交叉校验、`.ps1` 证据身份未规范化、retention 按文件名误删 victim；合法 writer/真 orphan 控制通过 |
+
+合计 **118 条新断言：80 失败 / 38 通过**。Promote/Terminal 初次运行曾先暴露测试变量命名问题，已仅修夹具并重跑；独立复核后又补齐 Set-Cookie、changed 目标路径证明、磁盘 phase 与身份错误断言并再次重跑，以上均为最终计数。46 个 PowerShell 源码/测试文件已做语法解析。施工前只修改开发计划、ROADMAP、测试与测试夹具，**没有修改生产代码，没有 commit/push，也没有在新增测试后运行完整 Run-All**。
+
+### 9.9 R13 施工记录（`0.1.2-rc.8`，本地待验收）
+
+R13 按 **R13.1 → R13.2 → R13.4 → R13.5 → R13.3 → R13.6 → R13.7** 施工。所有生产修改均发生在对应红灯之后；没有删除既有断言、放宽 owner/身份要求或跳过磁盘复查。新增行为只覆盖 R13 已批准范围，不重开 A/B、本体升级、双端编排或新装流程。
+
+| # | 落地结果 |
+|---|---|
+| R13.1 | 复合 header 在 generic assignment 前按完整逻辑行遮蔽；嵌入 JSON 的 scalar/container 共用 quoted-key 语法，并先做 JSON 转义解码再走敏感键判据。新增 `ConvertFrom-AutoUpgradeJsonQuotedKey`。 |
+| R13.2 | 流式 YAML 状态机只接受内容前的单个 `---`；`documentSeen` 或 `seenContent` 后再次出现 marker 即判 second document。 |
+| R13.4 | 新增 `Get-AutoUpgradePromoteIdentityProblems`、`Assert-AutoUpgradePromoteIdentity` 与 `Test-AutoUpgradeQuarantineMatchesBase`。两次 rename 前分别重证 physical identity；补偿只移动已证明为 base 的 quarantine，drifted quarantine 保留为 failed 现场。 |
+| R13.5 | 新增 `Get-AutoUpgradeRepairOwnerDecision`：corrupt、foreign active owner、多个 active、latest terminal 时间相同均 fail-closed。Restore/Switch 只在健康修复这一有副作用分支调用；普通旧终态 no-op 保持 exit 0。catch 用 record 前后哈希补 `changed`。 |
+| R13.3 | 新增 `Get-ReadinessExecutorPreflight`，按 action 复用 context/lifecycle。`REVERT_CREATE` 传入完整 Home/DataDir/StateOwner，preview 不再要求 apply；`CLOSE_FAILED` 复用 RecoveryPlan 并要求 `manual`；VERIFY 对任何既有记录不再宣称可 resume，返回 `OWNER_CONFLICT`。 |
+| R13.6 | Core/Gates 共用 `Resolve-AutoUpgradeExecutableShim`；writer 在任何目录/文件写入前比较 Gate/descriptor executable，validator 交叉核对 raw gate；retention 的 attestation 归属改为 inventory 中解析后的 `txnId`，并移除第二次 tx 目录枚举。 |
+
+**兼容性**：transaction schema 仍为 v5，verification report v3，attestation schema v1 / `boot-web-v1` suite v3。raw Gate 与 descriptor executable 不一致的旧证据会 fail closed，必须重跑 Postcheck；合法 v3 证据不变。旧终态记录只有在需要健康修复时才要求成为 latest terminal owner；无副作用的只读 no-op 契约保持不变。
+
+#### 9.9.1 本地验证与交付证据
+
+- `pwsh -File test/ps/Run-All.ps1`：**27/27 文件、1,995/1,995 断言**，exit 0。
+- `node --test "test/*.test.mjs"`：**21/21**，exit 0。
+- 46 个 PowerShell 源码/测试文件 `[Parser]::ParseFile` 通过；`node --check test/registrar.test.mjs` 与 `git diff --check` 通过。
+- 新 R13 五组测试全部由施工前 **118 断言 / 80 失败**转为全绿；旧 1,877 条断言无回归。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.8.tgz`：26 文件，SHA-256
+  `180C7FB664D2A903481FB5AEA8B2A63433F47C4AB4ED340C09C4F157EAA0AABD`。
+- 最终文档包（仅 Markdown 与候选包不同）：26 文件，SHA-256
+  `B58350CF9D8263B9CAB5AC5A1639B39F08C3BE0B0C0915345F6C8748FAA40DBC`；最终包哈希
+  记录在外部证据 `$DSH_HOME/auto-upgrade/reports/rc8-delivery-evidence.json`。
+- `plugin_check`：48 个已安装插件中仅报告既有的无关 `dsh-excel-chat` peer-range 问题；
+  本 bundle 无上报。
+
+**Web 安装与实机**：
+
+- 备份 `$DSH_HOME/auto-upgrade/install-backups/20261030-234940-web/`（package + patch，
+  package SHA-256 `A7121DD5…D239`，patch `494FD313…8FD1`）。
+- 先按完整命令行确认真实 Web 宿主 PID 38720（父进程 `dsh.cmd web --no-open` 且日志重定向到
+  `web-portable.stdout.log`）后停止；安装 rc.8 并重启 launcher。
+- 安装后 26/26 预期文件齐全：25 个字节一致，`package.json` 语义一致；profile patch 哈希
+  保持 `494FD313…8FD1`。
+- RPC 会话 `session-dbe87e43-2cfb-4051-bbe0-e3800858eb56`，模型
+  `deepseek-account/deepseek-flash`、effort auto。两个技能均可见：
+  `dsh-auto-upgrade.modelInvocable=true`、`dsh-auto-upgrade-apply.modelInvocable=false`。
+- 只读扫描报告 `20261030-155239-305-scan.json`：`ok=true`、`status=completed`、
+  `phase=SCANNED`、`gatesOk=true`、6 pending、`durationMs=2253`、`collectionDurationMs=1480`；
+  journal seq 249–254 全 ok，state `IDLE`、无 active transaction，报告隐私检查通过。
+- 部署执行器 stamp：`0.1.2-rc.8 cf423f39…b11592`。RPC prompt 到报告完成仅数秒，远低于
+  30 分钟开发闸门；Web 宿主保持运行供验收查看。
+- 最终文档包重装时发现 pnpm 对同版本同路径本地 tarball 复用了候选实体；将
+  `node_modules/dsh-auto-upgrade` 移到同 profile 的 `.prev-<ts>` 备份后，用 lockfile 重建。
+  装后 26/26 文件一致（25 字节 + package.json 语义），最终宿主 HTTP 200 + `__DSH_BOOT__`。
+- RPC 的 `session/selectModel` 曾把 Web profile patch 中 `reasoningEffort` 从 auto 写成 high；
+  安装完成后已按备份恢复 patch，SHA-256 回到 `494FD313…8FD1`。这属于模型选择的环境副作用，
+  不是安装器改 patch。
+
+**Desktop 安装**：
+
+- 通过 `plugin_manager` 安装同一 rc.8 候选包（`application=applied`）；26/26 预期文件齐全，
+  25 个字节一致 + `package.json` 语义一致；patch 哈希保持 `CC173D70…8BF1`，
+  `auto-upgrade-skill disabled: true` 保留；共享执行器 stamp 同为 rc.8。
+- 因 `plugin_manager` 未自动生成 profile 备份，补建
+  `install-backups/20261030-235318-desktop-pre-rc8/`，其 `package.json` 从安装前读取内容
+  还原为 rc.7 依赖（SHA-256 `62296B05…8C87`），patch 为当前未变的 `CC173D70…8BF1`。
+- 未重启 Desktop，不宣称 Desktop 原生行为已验收。最终文档包通过同 profile `.prev-<ts>`
+  备份 + 内置 pnpm 11.28.5 重建，26/26 文件再次一致；patch 保持
+  `CC173D70…8BF1`，`auto-upgrade-skill disabled: true`，执行器 stamp 仍为 rc.8。
+- 外部交付证据：`$DSH_HOME/auto-upgrade/reports/rc8-delivery-evidence.json`。
+- 未执行真实 Web/Desktop 升级事务，未 push/tag；Web 宿主保持运行，Desktop 等待出品人重启验收。
+
+---
+
 ## 10. 事实清单（本计划依据，可复核）
 
 | 事实 | 值 / 出处 |

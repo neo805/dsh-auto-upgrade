@@ -4,6 +4,68 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.8] - 2026-10-30
+
+R13 safety-boundary release. It closes the boundaries found in the post-rc.7 code review:
+composite credentials and embedded JSON keys share one redaction rule, dump documents cannot hide
+a central `---`, promotion re-proves every resource before each rename, terminal repair checks the
+newest owner before any probe, readiness reuses executor preflight, and evidence/retention bind the
+actual executable and embedded transaction id. No product surface is added.
+
+### Fixed
+
+- Authorization/Proxy-Authorization/Cookie/Set-Cookie values are redacted as one logical header
+  line, and embedded JSON keys using whitespace or JSON escapes use the same sensitive-key rule
+  as complete JSON documents.
+- A YAML document marker after sequence content is rejected as a second document instead of
+  passing as one valid dump.
+- `Invoke-Promote` revalidates live/base and candidate identity before the first rename, then
+  candidate manifest/ownership/content, quarantine/base and live vacancy before the second.
+  Compensation restores only a proven base; drifted quarantine stays for manual recovery and is
+  never mislabeled `rolled-back`.
+- Restore, Switch Rollback and readiness resolve the newest terminal owner before health work.
+  An older terminal retry now returns `transaction-authority` / `OWNER_CONFLICT` with zero probe
+  and zero evidence writes, and failed actions report `changed=true` when the transaction record
+  really changed.
+- `REVERT_CREATE` readiness receives Home/DataDir and distinguishes preview from execute
+  authorization; readiness reuses transaction context/lifecycle for critical actions; CloseFailed
+  requires the recovery planner's `manual` decision.
+- Host descriptor and Gates share `.ps1 → .cmd/.exe/.bat` normalization. The attestation writer
+  refuses a Gate/descriptor executable mismatch before writing files, and the validator checks the
+  raw gate executable.
+- Evidence retention decides attestation ownership from the parsed record `txnId`, so a
+  filename/txnId mismatch cannot delete still-owned evidence; genuine orphans are still removed.
+
+### Tests
+
+- **1,995 PowerShell assertions across 27 files + 21 Node tests.**
+- Added `InputBoundary`, `PromoteBoundary`, `TerminalRepairBoundary`, `ReadinessExecutor` and
+  `EvidenceBoundary` suites covering the complete pre-implementation red set.
+
+### Verified
+
+- **Web**: backed up the profile at `20261030-234940-web`; installed the rc.8 candidate tarball
+  and matched all 26 expected files (25 byte-identical; `package.json` semantically equal), with
+  the patch hash unchanged. Restarted the proven Web host and ran an RPC session
+  `session-dbe87e43-2cfb-4051-bbe0-e3800858eb56`: both skills were visible,
+  `apply.modelInvocable=false`; the read-only scan
+  `20261030-155239-305-scan.json` returned `ok=true`, `gatesOk=true`, 6 pending, 2,253 ms.
+  Journal seq 249–254, state `IDLE`, no active transaction, executor stamp
+  `0.1.2-rc.8 cf423f39…`, and the report passed the privacy check.
+- **Desktop**: installed the same candidate through `plugin_manager`
+  (`application=applied`), 26/26 expected files matched, the profile patch hash remained
+  `CC173D70…`, `auto-upgrade-skill` stayed disabled, and the shared executor stamp is rc.8.
+  Desktop restart and producer acceptance remain outstanding.
+- `plugin_check`: only the existing unrelated `dsh-excel-chat` peer-range findings; this bundle
+  reports no problem.
+
+### Compatibility
+
+- Transaction schema remains v5 and report schema v3. Postcheck attestation schema remains v1 /
+  suite `boot-web-v1` v3; evidence whose raw Gate executable does not match its descriptor must be
+  regenerated. A drifted terminal transaction is now refused before evidence mutation rather than
+  repaired under a newer owner.
+
 ## [0.1.2-rc.7] - 2026-10-30
 
 R12 acceptance-repair release. It closes the boundaries found after the first R12 review:

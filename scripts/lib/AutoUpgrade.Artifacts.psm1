@@ -387,6 +387,74 @@ function Get-AutoUpgradeEntryOwner {
     return [pscustomobject]@{ owner = $owner; stateOwner = $null; corruptPaths = $corruptPaths }
 }
 
+function Get-AutoUpgradeRepairOwnerDecision {
+    <#
+    .SYNOPSIS  Decide whether one terminal transaction still owns a health/metadata repair.
+    .DESCRIPTION  state.json is only a cache. A terminal repair is allowed only when no
+                  corrupt record, no foreign active transaction and no newer terminal owner
+                  exists. Equal newest terminal timestamps are ambiguous, not a tie-break.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$TxnId
+    )
+    $dataDir = Join-Path $DshHome 'auto-upgrade'
+    $state = Get-AutoUpgradeState -DshHome $DshHome
+    $stateOwner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+    if ([string]::IsNullOrWhiteSpace($stateOwner)) { $stateOwner = $null }
+    $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
+    $corrupt = @($inventory.corruptPaths)
+    if ($corrupt.Count -gt 0) {
+        return [pscustomobject]@{
+            ok = $false; owner = $null; stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "corrupt transaction record(s) prevent ownership proof: $(($corrupt | ForEach-Object { Split-Path -Leaf $_ }) -join ', ')"
+        }
+    }
+    if ($null -ne $stateOwner -and $stateOwner -cne $TxnId) {
+        return [pscustomobject]@{
+            ok = $false; owner = $stateOwner; stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "transaction '$TxnId' does not own activeTransaction '$stateOwner'"
+        }
+    }
+    $terminal = @('committed', 'rolled-back', 'aborted')
+    $active = @($inventory.records | Where-Object { [string]$_.phase -notin $terminal })
+    if ($active.Count -gt 0) {
+        $activeIds = @($active | ForEach-Object { [string]$_.txnId })
+        return [pscustomobject]@{
+            ok = $false; owner = if ($active.Count -eq 1) { $activeIds[0] } else { $null }
+            stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "non-terminal transaction ownership is still present: $($activeIds -join ', ')"
+        }
+    }
+    $terminals = @($inventory.records |
+            Where-Object { [string]$_.phase -in $terminal } |
+            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending)
+    if ($terminals.Count -eq 0) {
+        return [pscustomobject]@{
+            ok = $false; owner = $null; stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "transaction '$TxnId' is not present in the terminal inventory"
+        }
+    }
+    $latestTicks = Get-AutoUpgradeUtcSortTicks -Value $terminals[0].createdAt
+    $latest = @($terminals | Where-Object { (Get-AutoUpgradeUtcSortTicks -Value $_.createdAt) -eq $latestTicks })
+    if ($latest.Count -ne 1) {
+        return [pscustomobject]@{
+            ok = $false; owner = $null; stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "newest terminal ownership is ambiguous at the same timestamp: $(($latest | ForEach-Object { [string]$_.txnId }) -join ', ')"
+        }
+    }
+    $latestOwner = [string]$latest[0].txnId
+    if ($latestOwner -cne $TxnId) {
+        return [pscustomobject]@{
+            ok = $false; owner = $latestOwner; stateOwner = $stateOwner; reasonCode = 'OWNER_CONFLICT'
+            reason = "transaction '$TxnId' is not the newest terminal owner '$latestOwner'"
+        }
+    }
+    return [pscustomobject]@{
+        ok = $true; owner = $latestOwner; stateOwner = $stateOwner; reasonCode = 'OK'; reason = $null
+    }
+}
+
 function Set-AutoUpgradeEntryFile {
     <#
     .SYNOPSIS  Rewrite $DSH_HOME/AUTO-UPGRADE-START-HERE.md — the four answers, no DSH needed.
@@ -629,14 +697,16 @@ function Invoke-AutoUpgradeRetention {
 # exists is orphaned evidence and is removed only in this no-active/no-corrupt window.
     $attestationRoot = Join-Path $dataDir 'attestations'
     if (Test-Path -LiteralPath $attestationRoot -PathType Container) {
-        $txRoot = Join-Path $dataDir 'tx'
-        $known = @()
-        if (Test-Path -LiteralPath $txRoot -PathType Container) {
-            $known = @(Get-ChildItem -LiteralPath $txRoot -File -Filter '*.json' |
-                    ForEach-Object { [System.IO.Path]::GetFileNameWithoutExtension($_.Name) })
+        # The embedded txnId is the ownership authority; a tx filename is only a storage
+        # location. Using basenames here could delete evidence for tx/alias.json whose record
+        # says txnId=victim. A genuine directory with neither name is still an orphan.
+        $known = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        foreach ($record in @($inventory.records)) {
+            $knownId = [string]$record.txnId
+            if (-not [string]::IsNullOrWhiteSpace($knownId)) { $null = $known.Add($knownId) }
         }
         foreach ($dir in @(Get-ChildItem -LiteralPath $attestationRoot -Directory)) {
-            if ($known -contains $dir.Name) { continue }
+            if ($known.Contains($dir.Name)) { continue }
             & $remove $dir.FullName $attestationRoot 'attestation'
         }
     }
@@ -668,6 +738,7 @@ Export-ModuleMember -Function @(
     'Write-ScanReport'
     'Format-AutoUpgradeCommand'
     'Format-AutoUpgradeEntryText'
+    'Get-AutoUpgradeRepairOwnerDecision'
     'Set-AutoUpgradeEntryFile'
     'Complete-AutoUpgradeTerminalState'
     'Invoke-AutoUpgradeRetention'

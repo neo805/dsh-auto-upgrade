@@ -49,6 +49,17 @@ if ($Rest -contains '--dump-default-config') {
         Write-Output '- id: fake-row'
         exit 0
     }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'document-start') {
+        Write-Output '---'
+        Write-Output '- id: fake-row'
+        exit 0
+    }
+    if ($env:FAKE_DUMP_OUTPUT -eq 'two-documents-after-content') {
+        Write-Output '- id: first-document'
+        Write-Output '---'
+        Write-Output '- id: second-document'
+        exit 0
+    }
     if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX -or $env:FAKE_DUMP_LARGE_WARNING) {
         if ($env:FAKE_DUMP_LARGE_INVALID_PREFIX) { [Console]::Out.WriteLine('not a yaml sequence before the retained tail') }
         if ($env:FAKE_DUMP_LARGE_WARNING) { [Console]::Out.WriteLine('# patch: entry ghost-row not found') }
@@ -65,6 +76,7 @@ if ($Rest -contains '--dump-default-config') {
 }
 
 if ($Rest -contains '--port') {
+    if ($env:FAKE_BOOT_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_BOOT_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_BOOT_WRITE_SETTINGS) {
         $settings = Join-Path $env:DSH_HOME 'profiles\demo\settings.yaml'
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null

@@ -937,6 +937,103 @@ function Get-AutoUpgradePromotePlan {
     }
 }
 
+function Get-AutoUpgradePromoteIdentityProblems {
+    <#
+    .SYNOPSIS  Re-prove the identity expected immediately before one promotion rename.
+    .DESCRIPTION  PromotePlan is intentionally phase-bound to `verified` and cannot be rerun
+                  after the durable `promoting` intent. These guards check the physical
+                  resources that the next rename will consume without mutating the record.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][ValidateSet('before-first', 'before-second')][string]$Stage
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container
+    $candidateExists = Test-Path -LiteralPath $Record.candidatePath -PathType Container
+    $quarantineExists = Test-Path -LiteralPath $Record.quarantinePath -PathType Container
+
+    if ($Stage -eq 'before-first') {
+        if (-not $liveExists) { $problems.Add("live profile is missing at $($Record.livePath)") }
+        if (-not $candidateExists) { $problems.Add("candidate is missing at $($Record.candidatePath)") }
+        if ($quarantineExists) { $problems.Add("quarantine already exists at $($Record.quarantinePath)") }
+    } else {
+        if ($liveExists) { $problems.Add("live path was recreated during promotion at $($Record.livePath)") }
+        if (-not $candidateExists) { $problems.Add("candidate is missing at $($Record.candidatePath)") }
+        if (-not $quarantineExists) { $problems.Add("quarantine is missing at $($Record.quarantinePath)") }
+    }
+
+    if ($problems.Count -gt 0) { return $problems.ToArray() }
+
+    try {
+        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record -IncludeCandidateContent
+    } catch {
+        return @("promotion fingerprint check failed: $($_.Exception.Message)")
+    }
+    if (-not $ownership.fullFingerprintsPresent) {
+        $problems.Add('transaction manifest fingerprints are missing')
+    }
+    if (-not $ownership.ownershipFingerprintsPresent) {
+        $problems.Add('transaction ownership fingerprints are missing')
+    }
+    if (-not $ownership.contentFingerprintPresent) {
+        $problems.Add('candidate content fingerprint is missing')
+    }
+    if (-not $ownership.candidateMatchesVerified) {
+        $problems.Add('candidate manifest no longer matches the verified candidate')
+    }
+    if (-not $ownership.candidateMatchesOwnership) {
+        $problems.Add('candidate ownership no longer matches the verified candidate')
+    }
+    if (-not $ownership.candidateContentMatchesVerified) {
+        $problems.Add('candidate content no longer matches the verified candidate')
+    }
+
+    if ($Stage -eq 'before-first') {
+        if (-not $ownership.liveMatchesBase) {
+            $problems.Add('live manifest no longer matches the verified base')
+        }
+        if (-not $ownership.liveMatchesBaseOwnership) {
+            $problems.Add('live ownership no longer matches the verified base')
+        }
+    } else {
+        if (-not $ownership.quarantineMatchesBase) {
+            $problems.Add('quarantine manifest no longer matches the verified base')
+        }
+        if (-not $ownership.quarantineMatchesBaseOwnership) {
+            $problems.Add('quarantine ownership no longer matches the verified base')
+        }
+    }
+    return $problems.ToArray()
+}
+
+function Assert-AutoUpgradePromoteIdentity {
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][ValidateSet('before-first', 'before-second')][string]$Stage
+    )
+    $problems = @(Get-AutoUpgradePromoteIdentityProblems -Record $Record -Stage $Stage)
+    if ($problems.Count -gt 0) {
+        throw "promote $Stage identity guard failed: $($problems -join '; ')"
+    }
+}
+
+function Test-AutoUpgradeQuarantineMatchesBase {
+    <# .SYNOPSIS  True only when compensation would restore the verified original. #>
+    param([Parameter(Mandatory = $true)]$Record)
+    if (-not (Test-Path -LiteralPath $Record.quarantinePath -PathType Container)) { return $false }
+    try {
+        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+        return [bool](
+            $ownership.ownershipFingerprintsPresent -and
+            $ownership.quarantineMatchesBase -and
+            $ownership.quarantineMatchesBaseOwnership
+        )
+    } catch {
+        return $false
+    }
+}
+
 function Invoke-Promote {
     <#
     .SYNOPSIS  Swap candidate into the live profile location; compensate on failure.
@@ -986,6 +1083,9 @@ function Invoke-Promote {
     $originalQuarantined = $false
     $candidateActivated = $false
     try {
+        # Side-effect boundary #1: live must still be the verified base and the candidate
+        # must still carry its verified manifest, ownership and full content.
+        Assert-AutoUpgradePromoteIdentity -Record $Record -Stage 'before-first'
         Move-Directory -From $Record.livePath -To $Record.quarantinePath
         $originalQuarantined = $true
 
@@ -995,6 +1095,9 @@ function Invoke-Promote {
         Save-Record -Record $Record
         Add-JournalEntry -Path $JournalPath -Phase 'promoting' -Target $Record.txnId -Op 'promote.quarantine' -Ok $true
 
+        # Side-effect boundary #2: the candidate may have changed since boundary #1, and the
+        # quarantine must still be the verified base before it becomes the only recovery copy.
+        Assert-AutoUpgradePromoteIdentity -Record $Record -Stage 'before-second'
         Move-Directory -From $Record.candidatePath -To $Record.livePath
         $candidateActivated = $true
 
@@ -1020,23 +1123,29 @@ function Invoke-Promote {
 
         $compensated = $false
         $compensationError = $null
+        $quarantineProven = $false
         if ($originalQuarantined -and
             -not (Test-Path -LiteralPath $Record.livePath -PathType Container) -and
             (Test-Path -LiteralPath $Record.quarantinePath -PathType Container)) {
-            try {
-                Move-Directory -From $Record.quarantinePath -To $Record.livePath
-                $compensated = $true
-            } catch {
-                $compensationError = $_.Exception.Message
+            # Never restore bytes whose identity is not proven to be the original base. A
+            # shape-only compensation would turn a drifted quarantine into a false rollback.
+            $quarantineProven = Test-AutoUpgradeQuarantineMatchesBase -Record $Record
+            if ($quarantineProven) {
+                try {
+                    Move-Directory -From $Record.quarantinePath -To $Record.livePath
+                    $compensated = $true
+                } catch {
+                    $compensationError = $_.Exception.Message
+                }
             }
         }
 
         # rolled-back is a claim about the production path, not about which catch branch
-        # ran. Only write it when the original is actually back at live and the quarantine
-        # slot is gone. Every other shape needs a human or Restore.
+        # ran. Only write it when compensation actually restored the proven base and the
+        # quarantine slot is gone. Every other shape needs a human or Restore.
         $liveExists = Test-Path -LiteralPath $Record.livePath -PathType Container
         $quarantineExists = Test-Path -LiteralPath $Record.quarantinePath -PathType Container
-        if ($liveExists -and -not $quarantineExists) {
+        if ($compensated -and $liveExists -and -not $quarantineExists) {
             $Record.phase = 'rolled-back'
             $Record.error = $promoteError
             Add-Step -Record $Record -Name 'promote-compensated' -Fields @{ compensated = $compensated }

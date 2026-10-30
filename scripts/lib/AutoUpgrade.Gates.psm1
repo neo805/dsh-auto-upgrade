@@ -71,7 +71,10 @@ function Add-YamlSequenceLine {
         return
     }
     if ($line -eq '---') {
-        if ($State.documentSeen) {
+        # Only a single document-start marker before any sequence content is valid. A marker
+        # after content starts a second document even when documentSeen was never set; the
+        # old documentSeen-only check let `- id: a / --- / - id: b` pass as one sequence.
+        if ($State.documentSeen -or $State.seenContent) {
             $State.ok = $false
             $State.reason = 'dump output has a second document'
             return
@@ -136,17 +139,9 @@ function Resolve-DshCommand {
         if ($null -eq $cmd -or -not $cmd.Source) { throw 'dsh command not found; pass -DshCommand explicitly' }
         $source = $cmd.Source
     }
-    # Start-Process cannot launch a .ps1 shim ("not a valid Win32 application"); the npm
-    # install ships dsh.cmd / dsh.exe next to it, so prefer those for explicit and
-    # resolved commands alike.
-    if ($source -match '\.ps1$') {
-        foreach ($ext in @('.cmd', '.exe', '.bat')) {
-            $candidate = [System.IO.Path]::ChangeExtension($source, $ext)
-            if (Test-Path -LiteralPath $candidate -PathType Leaf) { return $candidate }
-        }
-        throw "dsh resolved to a PowerShell script with no executable shim: $source"
-    }
-    return $source
+    # Core and Gates share one executable identity. Start-Process cannot launch a .ps1 shim;
+    # the npm install ships dsh.cmd / dsh.exe next to it, so both resolve to that sibling.
+    return (Resolve-AutoUpgradeExecutableShim -Path $source)
 }
 
 if (-not ('AutoUpgrade.JobObject' -as [type])) {

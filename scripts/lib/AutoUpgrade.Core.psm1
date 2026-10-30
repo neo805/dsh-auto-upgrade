@@ -169,6 +169,22 @@ function Test-AutoUpgradeJsonBoolean {
     return ($Value -is [bool])
 }
 
+function ConvertFrom-AutoUpgradeJsonQuotedKey {
+    <#
+    .SYNOPSIS  Decode one JSON string token so escaped key spellings share the sensitive-key rule.
+    .DESCRIPTION  The token already came from a quoted-key regex; wrapping it in JSON quotes is a
+                  safe decode of escapes. Malformed tokens fall back to their raw spelling.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$RawKey)
+    try {
+        $decoded = ConvertFrom-Json -InputObject ('"' + $RawKey + '"') -ErrorAction Stop
+        if ($decoded -is [string]) { return $decoded }
+    } catch {
+        # The container/scalar callers still apply the raw key to the shared decision.
+    }
+    return $RawKey
+}
+
 function Hide-AutoUpgradeJsonContainerSecrets {
     <#
     .SYNOPSIS  Conservatively mask a container value that follows a sensitive JSON key.
@@ -184,7 +200,8 @@ function Hide-AutoUpgradeJsonContainerSecrets {
     $cursor = 0
     foreach ($match in [regex]::Matches($Text, '"(?<key>(?:[^"\\]|\\.)*)"\s*:\s*')) {
         if ($match.Index -lt $cursor) { continue }
-        $key = $match.Groups['key'].Value
+        $rawKey = $match.Groups['key'].Value
+        $key = ConvertFrom-AutoUpgradeJsonQuotedKey -RawKey $rawKey
         if (-not (Test-AutoUpgradeSensitiveKey -Name $key)) { continue }
         $start = $match.Index + $match.Length
         if ($start -ge $Text.Length) { continue }
@@ -213,7 +230,7 @@ function Hide-AutoUpgradeJsonContainerSecrets {
         }
         $stop = if ($end -ge 0) { $end + 1 } else { $Text.Length }
         $null = $builder.Append($Text.Substring($cursor, $match.Index - $cursor))
-        $null = $builder.Append('"' + $key + '":"[REDACTED]"')
+        $null = $builder.Append('"' + $rawKey + '":"[REDACTED]"')
         $cursor = $stop
     }
     if ($cursor -eq 0) { return $Text }
@@ -286,17 +303,20 @@ function ConvertTo-AutoUpgradeSafeText {
     # handled first so the assignment rule below cannot leave quoted fragments behind.
     $redactJsonValue = {
         param($match)
-        $key = [regex]::Match($match.Value, '^"(?<key>[^"]+)"').Groups['key'].Value
+        $rawKey = $match.Groups['key'].Value
+        $key = ConvertFrom-AutoUpgradeJsonQuotedKey -RawKey $rawKey
         if (Test-AutoUpgradeSensitiveKey -Name $key) {
-            return '"' + $key + '":"[REDACTED]"'
+            return '"' + $rawKey + '":"[REDACTED]"'
         }
         return $match.Value
     }
     # A raw error string often contains JSON that was never deserialized. Cover every
-    # scalar JSON value (string/number/boolean/null), not only quoted strings.
+    # scalar JSON value (string/number/boolean/null), not only quoted strings. The quoted-key
+    # grammar deliberately matches the container scanner so space/escape spellings cannot
+    # depend on whether a complete JSON document happened to parse.
     $safe = [regex]::Replace(
         $safe,
-        '(?i)"(?<key>[A-Za-z0-9_.-]+)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)',
+        '(?i)"(?<key>(?:[^"\\]|\\.)*)"\s*:\s*(?:"(?:[^"\\]|\\.)*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null)',
         $redactJsonValue
     )
     $redactQueryValue = {
@@ -308,6 +328,18 @@ function ConvertTo-AutoUpgradeSafeText {
         return $match.Value
     }
     $safe = [regex]::Replace($safe, '(?<=[?&])(?<key>[A-Za-z0-9_.-]+)=(?<value>[^&#\s]*)', $redactQueryValue)
+    # Composite HTTP header values are one credential, not one whitespace-delimited word.
+    # Mask the complete logical line before the generic assignment rule can stop at the
+    # first token and leave the remainder (the second Cookie pair, a Bearer tail) readable.
+    $redactHeaderValue = {
+        param($match)
+        return $match.Groups['key'].Value + $match.Groups['sep'].Value + '[REDACTED]'
+    }
+    $safe = [regex]::Replace(
+        $safe,
+        '(?im)(?<![\w-])(?<key>Authorization|Proxy-Authorization|Cookie|Set-Cookie)(?<sep>\s*:\s*)(?<value>[^\r\n]*)',
+        $redactHeaderValue
+    )
     $redactAssignmentValue = {
         param($match)
         $key = $match.Groups['key'].Value
@@ -1241,6 +1273,24 @@ function Resolve-AutoUpgradeCliHome {
     }
 }
 
+function Resolve-AutoUpgradeExecutableShim {
+    <#
+    .SYNOPSIS  Normalize a public .ps1 command to the sibling executable the host launches.
+    .DESCRIPTION  Process.Start cannot launch a PowerShell script. The shared resolver and the
+                  host descriptor must record the same .cmd/.exe/.bat identity; otherwise a
+                  postcheck can describe a different executable from the one it probed.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path -PathType Leaf)) { throw "executable path is missing: $Path" }
+    $source = (Resolve-Path -LiteralPath $Path).Path
+    if ($source -notmatch '\.ps1$') { return $source }
+    foreach ($extension in @('.cmd', '.exe', '.bat')) {
+        $candidate = [System.IO.Path]::ChangeExtension($source, $extension)
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
+    }
+    throw "dsh resolved to a PowerShell script with no executable shim: $source"
+}
+
 function Get-JsonFile {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return $null }
@@ -1341,7 +1391,7 @@ function Resolve-AutoUpgradeHostDescriptor {
         if (-not (Test-Path -LiteralPath $DshCommand -PathType Leaf)) {
             throw "host descriptor: explicit dsh command is missing: $DshCommand"
         }
-        $executable = (Resolve-Path -LiteralPath $DshCommand).Path
+        $executable = Resolve-AutoUpgradeExecutableShim -Path $DshCommand
         $cursor = Split-Path -Parent $executable
         for ($i = 0; $i -lt 8 -and -not [string]::IsNullOrWhiteSpace($cursor); $i++) {
             $direct = Join-Path $cursor '@deepseek-ai\dsh\package.json'
@@ -1388,6 +1438,9 @@ function Resolve-AutoUpgradeHostDescriptor {
             $command = Get-Command dsh -ErrorAction SilentlyContinue
             if ($null -ne $command -and $command.Source) { $executable = [string]$command.Source }
         }
+    }
+    if (-not [string]::IsNullOrWhiteSpace($executable)) {
+        $executable = Resolve-AutoUpgradeExecutableShim -Path $executable
     }
 
     $nodeHome = Split-Path -Parent $nodeModulesRoot
@@ -1655,6 +1708,7 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeUtcSortTicks'
     'Resolve-DshHome'
     'Resolve-AutoUpgradeCliHome'
+    'Resolve-AutoUpgradeExecutableShim'
     'Get-JsonFile'
     'Get-DshInstallation'
     'Resolve-AutoUpgradeHostDescriptor'

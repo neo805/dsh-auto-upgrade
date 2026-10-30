@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.7`（DSH 基线 `0.2.1-rc.2`；R12 验收返修：Scan/Verify 显式宿主 fail-closed、readiness 与 live-base 证据绑定当前宿主、v3 候选证据强制 attempt、执行器部署失败恢复旧树与 stamp；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.8`（DSH 基线 `0.2.1-rc.2`；R13 安全边界：复合凭据统一脱敏、严格单文档 dump 形状、每次 rename 前重证身份、终态修复先核 owner、readiness 与 executor 同判、证据 executable 与 retention 归属收口；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -19,7 +19,7 @@
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
 | 候选构建（隔离 home，自带 `node_modules`）、门禁前后结构复验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
-| 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
+| 切换（两次 rename）、回滚（反向 rename）、提交；每次 rename 前重新证明 base/候选/quarantine 身份，补偿只恢复已证明的原版 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
 | 切换后复验：`-Postcheck` 启动 live 宿主并写出绑定持久 attempt、单一宿主 descriptor 与 suite v3 的机器 attestation；失败或写后漂移停在 ATTENTION，Commit 必须有匹配的 passed 证据 | ✅ |
 | 逐动作 readiness：`Get-AutoUpgradeReadiness` 对 9 个标准动作返回封闭的 `ready / deny / model-required` envelope；表外动作、不支持 schema、缺失事实或求值异常均不 ready | ✅ |
@@ -27,7 +27,7 @@
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
+| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
@@ -35,11 +35,11 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.7` 由 **1,877 条 PowerShell 断言（22 个文件）+ 21 个 Node 测试**覆盖，包含
-R12 逐动作 readiness 与封闭 envelope、显式宿主在报告/事务前 fail-closed、readiness/Commit/
-live-base 恢复共用当前宿主判据、suite v3 证据新鲜度与必需 attempt、结构化凭据/容器脱敏、
-依赖名路径边界、future schema 门、候选/live-base 漂移停止、live-base 自然健康重试、异常计时，
-以及执行器 stamp 发布失败时恢复旧树与旧 stamp；Desktop 尚未执行真实事务。
+`0.1.2-rc.8` 由 **1,995 条 PowerShell 断言（27 个文件）+ 21 个 Node 测试**覆盖，包含
+R13 复合 header 与转义 key 脱敏、中央 document 拒绝、rename 间 live/候选内容/quarantine 漂移
+守卫、终态修复先进 owner、readiness 与 executor 的 context/lifecycle 同判、Gate/descriptor
+executable 一致性与按内嵌 txnId 保留证据；并保留 R12 的 readiness/宿主/证据覆盖以及既有的
+候选/live-base 漂移、恢复、超时与部署测试。Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -53,7 +53,7 @@ live-base 恢复共用当前宿主判据、suite v3 证据新鲜度与必需 att
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.7.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.8.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

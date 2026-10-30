@@ -40,6 +40,20 @@ function Get-AutoUpgradeRecordDataRoot {
     return (Split-Path -Parent (Split-Path -Parent ([string]$Record.recordPath)))
 }
 
+function Test-EvidenceExecutableEquals {
+    <# .SYNOPSIS Compare two executable paths with the same platform path semantics. #>
+    param([AllowNull()][string]$Left, [AllowNull()][string]$Right)
+    if ([string]::IsNullOrWhiteSpace($Left) -or [string]::IsNullOrWhiteSpace($Right)) { return $false }
+    try {
+        $leftFull = [System.IO.Path]::GetFullPath($Left).TrimEnd('\', '/')
+        $rightFull = [System.IO.Path]::GetFullPath($Right).TrimEnd('\', '/')
+        $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+        return [string]::Equals($leftFull, $rightFull, $comparison)
+    } catch {
+        return [string]::Equals($Left, $Right, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+}
+
 function ConvertTo-PostcheckGateEvidence {
     param([Parameter(Mandatory = $true)]$Gate)
     return [ordered]@{
@@ -115,19 +129,11 @@ function Write-AutoUpgradePostcheckAttestation {
     if ($Scene -eq 'live-candidate' -and [string]::IsNullOrWhiteSpace($AttemptId)) {
         throw 'postcheck live-candidate evidence requires an attemptId'
     }
-    $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
-    $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
-    New-Item -ItemType Directory -Force -Path $txDir | Out-Null
-
-    # One snapshot derives both vectors. Two independent reads could hash 14 files and, worse,
-    # describe two different disk states in one attestation.
-    $identity = Get-ProfileIdentitySnapshot -ProfilePath $Record.livePath
-    $liveOwnership = $identity.ownership
-    $liveManifest = $identity.manifest
-    $hostExecutable = if ($Gate.PSObject.Properties['hostExecutable']) { [string]$Gate.hostExecutable } else { $null }
+    # Resolve and cross-check the host identity before creating the attestation directory or
+    # writing any file. The descriptor is not allowed to relabel the executable Gate actually
+    # launched, even when both values come from a caller.
+    $gateExecutable = [string](Get-EvidenceField -Value $Gate -Name 'hostExecutable')
     if ($null -ne $HostDescriptor) {
-        # The caller resolved one owning installation. Persist the complete descriptor so a
-        # later validator can prove the same installation, not just the same executable.
         $descriptorDocument = [ordered]@{
             executable      = [string]$HostDescriptor.executable
             version         = [string]$HostDescriptor.version
@@ -142,8 +148,12 @@ function Write-AutoUpgradePostcheckAttestation {
             [string]::IsNullOrWhiteSpace($descriptorDocument.version)) {
             throw 'postcheck host descriptor must carry an executable and a version'
         }
+        if (-not (Test-EvidenceExecutableEquals -Left $gateExecutable -Right $descriptorDocument.executable)) {
+            throw "postcheck host executable mismatch: gate launched '$gateExecutable' but descriptor records '$($descriptorDocument.executable)'"
+        }
         $hostExecutable = $descriptorDocument.executable
     } else {
+        $hostExecutable = $gateExecutable
         $descriptorDocument = [ordered]@{
             executable      = $hostExecutable
             version         = if ([string]::IsNullOrWhiteSpace($HostVersion)) { $null } else { $HostVersion }
@@ -155,6 +165,15 @@ function Write-AutoUpgradePostcheckAttestation {
             pnpm            = $null
         }
     }
+    $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
+    $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
+    New-Item -ItemType Directory -Force -Path $txDir | Out-Null
+
+    # One snapshot derives both vectors. Two independent reads could hash 14 files and, worse,
+    # describe two different disk states in one attestation.
+    $identity = Get-ProfileIdentitySnapshot -ProfilePath $Record.livePath
+    $liveOwnership = $identity.ownership
+    $liveManifest = $identity.manifest
     $artifactIdentity = [ordered]@{
         liveManifest  = $liveManifest
         liveOwnership = $liveOwnership
@@ -461,6 +480,10 @@ function Test-AutoUpgradePostcheckEvidence {
                     if ($rawValue -cne $mainValue) {
                         $problems.Add("postcheck raw evidence hostDescriptor.$field does not match the attestation")
                     }
+                }
+                $rawGateExecutable = [string](Get-EvidenceField -Value $rawGate -Name 'hostExecutable')
+                if (-not (Test-EvidenceExecutableEquals -Left $rawGateExecutable -Right $hostExecutable)) {
+                    $problems.Add("postcheck raw evidence gate.hostExecutable '$rawGateExecutable' does not match the attested executable '$hostExecutable'")
                 }
             } catch {
                 $problems.Add("postcheck raw evidence is unreadable or invalid: $($_.Exception.Message)")

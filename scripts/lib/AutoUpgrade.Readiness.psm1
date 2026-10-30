@@ -17,6 +17,7 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Evidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Transaction.psm1')
 
@@ -203,6 +204,55 @@ function New-ReadinessFacts {
     }
 }
 
+function Get-ReadinessExecutorPreflight {
+    <#
+    .SYNOPSIS  Reuse the executor's transaction context and single-owner preflight.
+    .DESCRIPTION  Readiness is read-only, so this helper only inspects paths and records. It
+                  does not acquire the lock; the executor still rechecks inside its own lock.
+                  Record=null is valid only for VERIFY's new-transaction lifecycle check.
+    #>
+    param(
+        [AllowNull()]$Record,
+        [string]$DshHome,
+        [switch]$CheckLifecycle
+    )
+    if ([string]::IsNullOrWhiteSpace($DshHome)) {
+        return [pscustomobject]@{ ok = $false; reasonCode = 'INVALID_CONTEXT'; problems = @('DshHome is missing') }
+    }
+    $dataDir = Join-Path $DshHome 'auto-upgrade'
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ($null -ne $Record) {
+        try {
+            foreach ($problem in @(Get-AutoUpgradeTransactionContextProblems -Record $Record -DshHome $DshHome -DataDir $dataDir)) {
+                $problems.Add($problem)
+            }
+        } catch {
+            $problems.Add("transaction context could not be evaluated: $($_.Exception.Message)")
+        }
+        if ($problems.Count -gt 0) {
+            return [pscustomobject]@{ ok = $false; reasonCode = 'INVALID_CONTEXT'; problems = $problems.ToArray() }
+        }
+    }
+    if ($CheckLifecycle) {
+        try {
+            $state = Get-AutoUpgradeState -DshHome $DshHome
+            $stateOwner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+            if ([string]::IsNullOrWhiteSpace($stateOwner)) { $stateOwner = $null }
+            $txnId = if ($null -ne $Record) { [string](Get-ReadinessField -Record $Record -Name 'txnId') } else { $null }
+            $parameters = @{ DataDir = $dataDir; StateOwner = $stateOwner }
+            if (-not [string]::IsNullOrWhiteSpace($txnId)) { $parameters['TxnId'] = $txnId }
+            $lifecycle = Get-AutoUpgradeLifecycleProblems @parameters
+            foreach ($problem in @($lifecycle.problems)) { $problems.Add([string]$problem) }
+        } catch {
+            $problems.Add("transaction lifecycle could not be evaluated: $($_.Exception.Message)")
+        }
+        if ($problems.Count -gt 0) {
+            return [pscustomobject]@{ ok = $false; reasonCode = 'OWNER_CONFLICT'; problems = $problems.ToArray() }
+        }
+    }
+    return [pscustomobject]@{ ok = $true; reasonCode = 'OK'; problems = @() }
+}
+
 function Get-ReadinessLastDurableStep {
     param([AllowNull()]$Record)
     if ($null -eq $Record) { return $null }
@@ -338,25 +388,37 @@ function Get-AutoUpgradeReadiness {
             if ($phase -eq 'verified') {
                 return (& $emit 'deny' 'PHASE_CONFLICT' @() @((New-ReadinessNextAction -Action 'PROMOTE' -Preview $true)))
             }
-            if ($phase -notin @('created', 'staged', 'rehearsed', 'failed')) {
-                return (& $emit 'deny' 'PHASE_CONFLICT')
-            }
-            return (& $emit 'ready' 'OK')
+            # Verify has no resume CLI: every non-null existing transaction means the caller
+            # is asking to reuse an active record that the executor would refuse.
+            return (& $emit 'deny' 'OWNER_CONFLICT' @() @((New-ReadinessNextAction -Action 'RECOVER' -Preview $true)))
         }
         'REVERT_CREATE' {
             if ($phase -ne 'committed') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
-            if (-not $ApplyAuthorized) {
+            if (-not $Preview -and -not $ApplyAuthorized) {
                 return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
             }
-            # The revert-source planner already proves live=candidate and quarantine=base.
+            if ([string]::IsNullOrWhiteSpace($DshHome)) {
+                return (& $emit 'deny' 'INVALID_CONTEXT')
+            }
+            $dataDir = Join-Path $DshHome 'auto-upgrade'
+            $state = Get-AutoUpgradeState -DshHome $DshHome
+            $stateOwner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
+            if ([string]::IsNullOrWhiteSpace($stateOwner)) { $stateOwner = $null }
             try {
-                $sourceProblems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $current)
+                $sourceProblems = @(Get-AutoUpgradeRevertSourceProblems -SourceRecord $current `
+                        -DshHome $DshHome -DataDir $dataDir -StateOwner $stateOwner)
             } catch {
                 return (& $emit 'deny' 'EVALUATION_UNKNOWN')
             }
             if ($sourceProblems.Count -gt 0) {
+                if (@($sourceProblems | Where-Object { $_ -like 'source context:*' }).Count -gt 0) {
+                    return (& $emit 'deny' 'INVALID_CONTEXT')
+                }
+                if (@($sourceProblems | Where-Object { $_ -like 'source lifecycle:*' }).Count -gt 0) {
+                    return (& $emit 'deny' 'OWNER_CONFLICT' @() @())
+                }
                 return (& $emit 'deny' 'EVIDENCE_INVALID' @() @((New-ReadinessNextAction -Action 'RECOVER' -Preview $true)))
             }
             return (& $emit 'ready' 'OK')
@@ -364,6 +426,10 @@ function Get-AutoUpgradeReadiness {
         'PROMOTE' {
             if ($phase -ne 'verified') {
                 return (& $emit 'deny' 'PHASE_CONFLICT' @() @((New-ReadinessNextAction -Action 'VERIFY' -Preview $false)))
+            }
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
             }
             try { $plan = Get-AutoUpgradePromotePlan -Record $current } catch { return (& $emit 'deny' 'EVALUATION_UNKNOWN') }
             if ($plan.canExecute) {
@@ -386,6 +452,10 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'promoted') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
+            }
             if ($facts.liveIdentity -ne 'candidate') {
                 return (& $emit 'deny' 'IDENTITY_MISMATCH' @('LIVE_CANDIDATE_ATTESTATION') @())
             }
@@ -395,6 +465,10 @@ function Get-AutoUpgradeReadiness {
             return (& $emit 'ready' 'OK')
         }
         'COMMIT' {
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle:($phase -ne 'committed')
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
+            }
             if ($phase -eq 'committed') {
                 if (-not $ApplyAuthorized) {
                     return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
@@ -425,18 +499,30 @@ function Get-AutoUpgradeReadiness {
             return (& $emit 'ready' 'OK')
         }
         'RECOVER' {
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
+            }
             try { $plan = Get-AutoUpgradeRecoveryPlan -Record $current } catch { return (& $emit 'deny' 'EVALUATION_UNKNOWN') }
             switch ([string]$plan.action) {
                 'manual' {
+                    $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
+                    if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
                     return (& $emit 'model-required' 'RECOVERY_AMBIGUOUS' @('RECOVERY_INTENT') @((New-ReadinessNextAction -Action 'CLOSE_FAILED' -Preview $false)))
                 }
                 'committed' {
                     return (& $emit 'deny' 'PHASE_CONFLICT' @() @((New-ReadinessNextAction -Action 'REVERT_CREATE' -Preview $true)))
                 }
                 'noop' {
+                    $repairOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $DshHome -TxnId ([string]$current.txnId)
+                    if (-not $repairOwner.ok) {
+                        return (& $emit 'deny' 'OWNER_CONFLICT' @() @())
+                    }
                     return (& $emit 'ready' 'ALREADY_TERMINAL')
                 }
                 default {
+                    $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
+                    if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
                     # Every remaining planner action mutates entry/state or directories.
                     if (-not $ApplyAuthorized) {
                         return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
@@ -449,6 +535,10 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'failed') {
                 return (& $emit 'deny' 'CLOSE_FAILED_NOT_APPLICABLE')
             }
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
+            }
             $candidatePath = [string](Get-ReadinessField -Record $current -Name 'candidatePath')
             $livePath = [string](Get-ReadinessField -Record $current -Name 'livePath')
             if ([string]::IsNullOrWhiteSpace($candidatePath) -or
@@ -459,6 +549,12 @@ function Get-AutoUpgradeReadiness {
                 -not (Test-Path -LiteralPath $livePath -PathType Container)) {
                 return (& $emit 'deny' 'CLOSE_FAILED_NOT_APPLICABLE')
             }
+            try { $plan = Get-AutoUpgradeRecoveryPlan -Record $current } catch { return (& $emit 'deny' 'EVALUATION_UNKNOWN') }
+            if ([string]$plan.action -ne 'manual') {
+                return (& $emit 'deny' 'CLOSE_FAILED_NOT_APPLICABLE')
+            }
+            $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
+            if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
             if (-not $ApplyAuthorized) {
                 return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
             }
@@ -469,6 +565,14 @@ function Get-AutoUpgradeReadiness {
         'POSTCHECK_LIVE_BASE' {
             if ($phase -ne 'rolled-back') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
+            }
+            $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome
+            if (-not $preflight.ok) {
+                return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
+            }
+            $repairOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $DshHome -TxnId ([string]$current.txnId)
+            if (-not $repairOwner.ok) {
+                return (& $emit 'deny' 'OWNER_CONFLICT' @() @())
             }
             if ($null -ne $facts.activeOwner -and $facts.activeOwner -ne [string](Get-ReadinessField -Record $current -Name 'txnId')) {
                 return (& $emit 'deny' 'OWNER_CONFLICT' @() @())

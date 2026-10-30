@@ -52,6 +52,7 @@ $record = $null
 $lock = $null
 $stateChanged = $false
 $actionStartPhase = $null
+$recordHashAtStart = $null
 $terminalPhases = @('committed', 'rolled-back', 'aborted')
 $expectedFailureCode = 1
 
@@ -211,6 +212,7 @@ try {
     }
     $record = Read-TransactionRecord -Path $recordPath
     $actionStartPhase = [string]$record.phase
+    try { $recordHashAtStart = Get-FileHashHex -Path $recordPath } catch { }
     $null = Assert-AutoUpgradeProfileName -Profile ([string]$record.profile)
     $expectedFailureCode = 2
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
@@ -291,6 +293,19 @@ try {
             $existingHealth = Test-AutoUpgradeLiveBaseHealth -Record $record -HostDescriptor $hostDescriptor
             $healthNeedsRepair = -not [bool]$existingHealth.ok
         }
+        if ($healthNeedsRepair) {
+            # This is the only terminal noop branch that starts a probe or appends evidence.
+            # Decide the newest owner before either side effect. A plain old-terminal no-op
+            # with no health work remains a successful read-only no-op.
+            $repairOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $resolvedHome -TxnId $TxnId
+            if (-not $repairOwner.ok) {
+                Write-Result ([ordered]@{
+                        ok = $false; changed = $false; phase = [string]$record.phase; txnId = $TxnId
+                        status = 'transaction-authority'; reasonCode = [string]$repairOwner.reasonCode
+                        error = [string]$repairOwner.reason
+                    }) 3
+            }
+        }
         # A rolled-back site without current live-base evidence is not a successful noop:
         # re-probe it even after the active pointer was naturally cleared. Never do this
         # when a different transaction owns the current entry.
@@ -340,8 +355,12 @@ try {
         } catch { $entryError = $_.Exception.Message }
     }
     $phaseChanged = $null -ne $actionStartPhase -and $actualPhase -ne $actionStartPhase
+    $recordChanged = $false
+    if (-not [string]::IsNullOrWhiteSpace([string]$recordHashAtStart)) {
+        try { $recordChanged = (Get-FileHashHex -Path $recordPath) -cne [string]$recordHashAtStart } catch { }
+    }
     $failure = [ordered]@{
-        ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged)
+        ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged -or $recordChanged)
         phase = $actualPhase; txnId = $TxnId; error = $message
     }
     if ($entryError) { $failure.entryError = $entryError }
