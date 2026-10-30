@@ -43,6 +43,16 @@ executor stamp publication restores the previous tree and stamp. No new product 
   terminal current-host evidence refresh, missing attempt binding, old suite-v2 rejection, and
   a read-only-stamp deployment failure that proves old-tree/stamp restoration.
 
+### Verified
+
+- **Web**: backed up the profile, installed the rc.7 tarball, and matched all 26 expected files
+  (25 byte-identical; `package.json` semantically equal) with the patch unchanged. RPC sessions
+  confirmed both skills (`apply.modelInvocable=false`) and completed a read-only scan:
+  `ok=true`, `gatesOk=true`, 6 pending, 2.81 s, state `IDLE`, no active transaction.
+- **Desktop**: installed through `plugin_manager` with all 26 files matched, patch unchanged,
+  and `auto-upgrade-skill` still disabled. The shared executor tree matches the rc.7 scripts
+  12/12 and its stamp is rc.7. Desktop restart and producer acceptance remain outstanding.
+
 ## [0.1.2-rc.6] - 2026-10-30
 
 R12 readiness and evidence-hardening release. Adds a closed per-action readiness projection,

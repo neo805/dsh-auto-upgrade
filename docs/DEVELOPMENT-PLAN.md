@@ -1203,12 +1203,44 @@ Kimi-K3.1-Pro 复核 rc.6 后确认：六处测试/夹具修正本身合理，�
 - 36 个 PowerShell 源码/测试文件 `[Parser]::ParseFile` 通过；`node --check` 与
   `git diff --check` 通过。
 - 候选包 `dsh-auto-upgrade-0.1.2-rc.7.tgz`：26 文件，SHA-256
-  `B8E9F8B41330218C1B5ED7071940055D9AC2A4019B45015314BF6DECDA61B0FF`（`npm pack
-  --ignore-scripts`，未安装）。
+  `B8E9F8B41330218C1B5ED7071940055D9AC2A4019B45015314BF6DECDA61B0FF`。
+
+#### 9.7.1 Web 安装与实机验证
+
+- **备份**：`$DSH_HOME/auto-upgrade/install-backups/20261030-194223-web/`（package.json +
+  cordis.patch.yml，2 文件）。
+- **安装**：先停止已由完整命令行确认的 `dsh web --no-open` 宿主（PID 29736），执行
+  `dsh plugin --profile web add file:<candidate> --ignore-scripts --prefer-offline`，再用
+  `wscript $DSH_HOME/DSH-Hidden-Launcher.vbs` 启动。安装后依赖为 rc.7 tgz，
+  `profiles/web/node_modules/dsh-auto-upgrade` 版本为 `0.1.2-rc.7`。
+- **哈希比对**：26/26 预期文件齐全；25 个文件字节一致，`package.json` 经 JSON 语义比较一致；
+  `cordis.patch.yml` 哈希不变（`494FD313…38FD1`）。
+- **RPC 凭据**：从启动日志取得 token URL 后换取 session cookie；token 未写入报告、本计划或对话。
+- **技能目录**：探针会话 `session-6c64a279-834f-4a2c-8dbd-9475822f5fbe` 中两个技能均可见：
+  `dsh-auto-upgrade.modelInvocable=true`、`dsh-auto-upgrade-apply.modelInvocable=false`。
+- **只读扫描**：成功会话 `session-b43c1e90-bb74-4ec2-88d7-0b3367d7a686`；报告
+  `$DSH_HOME/auto-upgrade/reports/20261030-114432-755-scan.json`（Markdown 同名）：
+  `ok=true`、`gatesOk=true`、6 个 pending、`generatedAt=2026-10-30T19:44:32+08:00`、
+  `durationMs=2810`、`collectionDurationMs=1568`，插件项为 rc.7。最新 scan journal 边为
+  seq 243→248，均 `ok=true`；前序两次重复只读扫描也均正常结束，未发生 mutation。
+- **终态**：state `IDLE`，无 active transaction；报告与 Markdown 均不含用户名、`C:\Users\`
+  路径或 token。Web 宿主保持运行，供验收查看。
+- Web 实机验证从建会话到报告落盘约 25 秒，远低于 30 分钟闸门。
+
+#### 9.7.2 Desktop 安装
+
+- **备份**：`$DSH_HOME/auto-upgrade/install-backups/20261030-194508-desktop/`（2 文件）。
+- CLI 正确拒绝直接管理 Electron 独占的 desktop profile；改用 `plugin_manager`
+  安装同一 rc.7 tgz，返回 `application=applied`、`version=0.1.2-rc.7`。
+- **哈希比对**：26/26 文件齐全；25 个字节一致，`package.json` 语义一致。
+  `cordis.patch.yml` 哈希不变（`CC173D70…D0BF1`），`auto-upgrade-skill disabled: true` 保留。
+- **共享执行器**：`$DSH_HOME/auto-upgrade/scripts` 与 rc.7 包内 scripts 12/12 哈希一致；
+  stamp 为 `0.1.2-rc.7 696ee9f0…b518f5`。
+- `plugin_check` 仅报告既有的无关 `dsh-excel-chat` peer 范围问题。
 
 未完成/待出品人：
 
-- 未安装到 Web/Desktop，未做 Web RPC 实机验证；按交接要求停在验收前。
+- 请出品人重启 Desktop 后完成产品出口验收；本轮未重启、未宣称 Desktop 原生行为已验收。
 - 未 push、未打 tag。
 - 固定路径 rename 窗口、跨进程部署锁、ABA 持续监测、工具级 A/B 与 N/N+1 仍是已公示
   残留，不由本次返修关闭。
