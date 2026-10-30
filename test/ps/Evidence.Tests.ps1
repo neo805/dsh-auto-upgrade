@@ -11,7 +11,7 @@ $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
 $evidenceModule = Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
@@ -134,7 +134,7 @@ try {
     Assert-True (Test-Path -LiteralPath $att.path) 'evidence: attestation file exists'
     Assert-Equal (Get-FileHashHex -Path $att.path) $att.sha256 'evidence: attestation hash matches the file'
     $attDoc = Get-JsonFile -Path $att.path
-    Assert-Equal 2 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current boot probe suite version'
+    Assert-Equal 3 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current boot probe suite version'
     Assert-Equal $pj.txnId ([string]$attDoc.txnId) 'evidence: attestation is bound to the transaction'
     Assert-Equal 'demo' ([string]$attDoc.profile) 'evidence: attestation is bound to the profile'
     Assert-Equal 'live-candidate' ([string]$attDoc.scene) 'evidence: attestation document scene matches'
@@ -143,7 +143,7 @@ try {
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$attDoc.rawEvidencePath)) 'evidence: raw evidence path is recorded'
     Assert-Equal (Get-FileHashHex -Path $attDoc.rawEvidencePath) ([string]$attDoc.rawEvidenceHash) 'evidence: raw evidence hash matches'
 
-    $passCommit = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Commit')
+    $passCommit = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $passCommit.code 'evidence: Commit succeeds with a passed attestation'
     $passRecord = Get-ScenarioRecord -Scenario $pass -TxnId $pj.txnId
     Assert-Equal 'committed' $passRecord.phase 'evidence: transaction is committed after health evidence'
@@ -164,19 +164,19 @@ try {
             suiteId = 'boot-web-v1'; status = 'passed'; scene = 'live-candidate'; createdAt = $semanticRef.createdAt
         })
     Save-ScenarioRecord -Record $semanticRecord
-    $badSceneCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit')
+    $badSceneCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 2 $badSceneCommit.code 'evidence: wrong scene blocks Commit even with a matching new hash'
     Assert-Match $badSceneCommit.text 'scene|live-candidate' 'evidence: scene mismatch is named'
     Assert-Equal 'promoted' (Get-ScenarioRecord -Scenario $semantic -TxnId $sj.txnId).phase 'evidence: wrong scene leaves the transaction promoted'
 
     Add-Content -LiteralPath $semanticRef.path -Value ' ' -Encoding utf8
-    $tamperCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit')
+    $tamperCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 2 $tamperCommit.code 'evidence: tampered attestation blocks Commit'
     Assert-Match $tamperCommit.text 'hash|attestation' 'evidence: attestation tampering is named'
 
     $freshPost = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $freshPost.code 'evidence: a fresh standalone Postcheck recovers from stale evidence'
-    $semanticCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit')
+    $semanticCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $semanticCommit.code 'evidence: newest valid attestation permits Commit'
 
     # ------------------------------------------------------------ attestation booleans and raw evidence are not decorative
@@ -267,7 +267,7 @@ try {
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
     $contractDoc = Get-JsonFile -Path $contractRef.path
-    $contractDoc['probeSuite']['version'] = 3
+    $contractDoc['probeSuite']['version'] = 4
     $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
     $suiteHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
     Assert-True (-not $suiteHealth.ok) 'evidence-suite: an unknown suite version is refused'
@@ -332,7 +332,7 @@ try {
     Save-ScenarioRecord -Record $legacyRecord
     $legacyPost = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $legacyPost.code 'evidence: v4 promoted transaction can run standalone Postcheck'
-    $legacyCommit = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Commit')
+    $legacyCommit = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $legacyCommit.code 'evidence: v4 promoted transaction can commit after health evidence'
     Assert-Equal 'committed' (Get-ScenarioRecord -Scenario $legacy -TxnId $lj.txnId).phase 'evidence: v4 transaction reaches committed without schema rewrite'
 } finally {

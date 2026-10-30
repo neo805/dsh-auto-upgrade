@@ -18,7 +18,7 @@ function Resolve-WorkflowReportPath {
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
 $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 $hangPnpm = Join-Path $PSScriptRoot '..\fixtures\fake-pnpm-hang.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
@@ -139,7 +139,7 @@ try {
     Assert-Match $entryAfterSwitchScan '已切换' 'scan-active: promoted production state survives scan'
     $postcheck1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $postcheck1.code 'workflow: standalone Postcheck succeeds before Commit'
-    $blockedCommit2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit')
+    $blockedCommit2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $blockedCommit2.code 'workflow: commit exit 0'
     $record = Get-Content (Join-Path $fixtureHome "auto-upgrade\tx\$($vj1.txnId).json") -Raw | ConvertFrom-Json
     Assert-Equal 'committed' $record.phase 'workflow: record committed'
@@ -417,7 +417,7 @@ try {
         Assert-True ($null -ne $sj8.postcheck -and [bool]$sj8.postcheck.ok) 'postcheck: result reports success'
         Assert-Equal 200 $sj8.postcheck.status 'postcheck: live HTTP probe ran'
         Assert-True (Test-Path -LiteralPath (Join-Path $profileDir 'settings.yaml')) 'postcheck: live gate really executed'
-        $c8 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj8.txnId, '-Commit')
+        $c8 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj8.txnId, '-Commit', '-DshCommand', $stub)
         $cj8 = $c8.json | ConvertFrom-Json
         Assert-Equal 0 $c8.code 'postcheck: commit still succeeds after runtime settings write'
         Assert-Equal 'committed' $cj8.phase 'postcheck: committed phase after runtime settings write'
@@ -456,7 +456,7 @@ try {
 
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
-            $c10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit')
+            $c10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit', '-DshCommand', $stub)
         } finally {
             $entryLock.Dispose()
         }
@@ -466,7 +466,7 @@ try {
         Assert-True $cj10.changed 'commit-repair: persisted phase change is reported'
         Assert-Match $cj10.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Commit' 'commit-repair: guidance points to idempotent Commit, not Restore'
 
-        $c10Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit')
+        $c10Retry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Commit', '-DshCommand', $stub)
         $cj10Retry = $c10Retry.json | ConvertFrom-Json
         Assert-Equal 0 $c10Retry.code 'commit-repair: idempotent Commit retry exits 0'
         Assert-True ($null -ne $cj10Retry.PSObject.Properties['alreadyCommitted'] -and [bool]$cj10Retry.alreadyCommitted) ('commit-repair: retry reports already committed :: ' + $c10Retry.text)

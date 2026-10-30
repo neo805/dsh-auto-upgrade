@@ -1,6 +1,6 @@
 {
   "name": "dsh-auto-upgrade",
-  "version": "0.1.2-rc.5",
+  "version": "0.1.2-rc.6",
   "description": "Scan, judge and transactionally upgrade DeepSeek Harness and its plugins. A bundle loads it, a skill judges, scripts execute.",
   "type": "module",
   "main": "lib/index.js",

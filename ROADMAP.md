@@ -34,11 +34,12 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Executor deployment has a fixed-path rename window.** Deployment moves the old
   `$DSH_HOME/auto-upgrade/scripts/` directory aside and then moves the staged tree into the
   fixed path. Between those two renames the executor path does not exist, and concurrent host
-  processes have no cross-process deployment lock. A failed deployment is retried on the next
-  mount and never blocks skill registration, but a complete fix needs either immutable versioned
-  directories plus a thin stable launcher or a crash-safe cross-process protocol. This is
-  deliberately deferred to a separate design round; removing the target hash check is not an
-  acceptable shortcut.
+  processes have no cross-process deployment lock. A failed or invalid deployment is reported as
+  `EXECUTOR_NOT_READY` (with `model-required` guidance), is retried on the next mount, preserves
+  the last known-good tree and never blocks skill registration. A complete fix still needs either
+  immutable versioned directories plus a thin stable launcher or a crash-safe cross-process
+  protocol. This is deliberately deferred to a separate design round; removing the target hash
+  check is not an acceptable shortcut.
 - **Executor deployment hashes synchronously on the mount path.** `apply()` verifies both the
   source and deployed tree byte-for-byte on every mount; the stamp cannot replace the target
   comparison because a correct stamp must not hide missing or modified files. Cold/warm mount
@@ -55,11 +56,16 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
   host starts and answers; it does not prove the normal host restarted, tool-level function,
   A/B equivalence or Desktop/Electron health. The `live-base` rollback probe has the same limit.
-- **Postcheck evidence is sampled, not continuous.** The attestation binds live ownership before
-  Commit or after rollback, but it cannot detect a full `candidate → foreign → candidate` ABA
-  change that starts and finishes between finite identity reads. A complete fix needs continuous
-  filesystem write monitoring or host-internal evidence; adding more start/end hashes alone does
-  not solve ABA.
+- **Readiness is a finite projection, not continuous monitoring.** `Get-AutoUpgradeReadiness`
+  evaluates one action against the on-disk site at one moment; the executors re-read at the
+  declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
+  writers or a host installation replaced between evaluation and execution. It also does not
+  make CloseFailed/live-base repair automatic: those remain explicit decisions.
+- **Postcheck evidence is sampled, not continuous.** The suite-v3 attestation binds the owning
+  host installation and live ownership before Commit or after rollback, but it cannot detect a
+  full `candidate → foreign → candidate` ABA change that starts and finishes between finite
+  identity reads. A complete fix needs continuous filesystem write monitoring or host-internal
+  evidence; adding more start/end hashes alone does not solve ABA.
 - **The live-base probe preserves only the two runtime-only manifests.** `settings.yaml` and
   `compatibility.json` are saved and restored around the rollback health boot so the temporary
   host does not leave those writes in production. Restoration itself is best-effort: if those

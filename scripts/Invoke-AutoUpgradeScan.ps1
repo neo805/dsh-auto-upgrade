@@ -141,7 +141,21 @@ try {
     }
     Add-JournalEntry -Path $journalPath -Phase 'SCANNING' -Target ($profileList -join ',') -Op 'scan.start' -Ok $true
 
-    $dshInstallation = Get-DshInstallation -DshHome $resolvedHome
+    # Resolve the installation that owns the actual executable first. Explicit DshCommand is
+    # authoritative; Get-DshInstallation remains the ambient fallback when no owner exists.
+    $hostDescriptor = $null
+    try { $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand } catch { $hostDescriptor = $null }
+    $dshInstallation = if ($null -ne $hostDescriptor) {
+        [pscustomobject]@{
+            version         = $hostDescriptor.version
+            source          = $hostDescriptor.source
+            path            = $hostDescriptor.packageJson
+            packageRoot     = $hostDescriptor.packageRoot
+            nodeModulesRoot = $hostDescriptor.nodeModulesRoot
+        }
+    } else {
+        Get-DshInstallation -DshHome $resolvedHome
+    }
     $dsh = [pscustomobject]@{
         version = $dshInstallation.version
         source = $dshInstallation.source
@@ -349,6 +363,7 @@ try {
         evidenceRoot       = '$DSH_HOME/auto-upgrade'
         retentionDeleted   = 0
         retentionSkipped   = $null
+        retentionMalformedSkipped = 0
         collectionDurationMs = $collectionDurationMs
         durationMs         = $durationMs
     }
@@ -377,6 +392,7 @@ try {
     $result['pending'] = @($pending)
     $result['retentionDeleted'] = [int]$retention.deleted
     $result['retentionSkipped'] = $retention.skipped
+    $result['retentionMalformedSkipped'] = [int]$retention.malformedSkipped
     if (@($retention.errors).Count -gt 0) {
         $result['retentionErrors'] = @($retention.errors)
     } else {
@@ -479,6 +495,7 @@ try {
         report               = $reportMd
         retentionDeleted     = [int]$retention.deleted
         retentionSkipped     = $retention.skipped
+        retentionMalformedSkipped = [int]$retention.malformedSkipped
         durationMs           = $durationMs
     }
     Write-ScanResult $summary $(if ($result.ok) { 0 } else { 3 })
@@ -496,6 +513,7 @@ try {
         $failure.gatesOk = [bool]$result.gatesOk
         $failure.retentionDeleted = [int]$result.retentionDeleted
         $failure.retentionSkipped = $result.retentionSkipped
+        $failure.retentionMalformedSkipped = [int]$result.retentionMalformedSkipped
     }
     if ($reportPublished) {
         $failure.report = $reportMd

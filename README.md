@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.5` (DSH baseline `0.2.1-rc.2`; R11 quality-only release: broader credential-key redaction, one-pass transaction identity, DryRun/CLI ownership and output contracts, rollback live-base health evidence, snapshot staging publication, npm partial comparators and fail-closed install capture; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.6` (DSH baseline `0.2.1-rc.2`; R12 readiness and evidence hardening: per-action `AutoUpgradeReady` envelope, one owning-host descriptor bound through Postcheck/Commit, structural credential redaction, postcheck attempt/finalizer and structured executor deployment readiness; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -22,11 +22,12 @@ with a rollback that needs no network and no reinstall.
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; recovery intent before each destructive rename, crash-window replay | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
-| Post-switch check: `-Postcheck` boots the live host and writes a machine attestation; failed checks roll back and Commit requires matching passed evidence | ✅ |
+| Post-switch check: `-Postcheck` boots the live host and writes a machine attestation bound to a durable attempt, one owning-host descriptor and suite v3; failed or post-probe-drifted evidence stops at ATTENTION, and Commit requires matching passed evidence | ✅ |
+| Per-action readiness: `Get-AutoUpgradeReadiness` returns a closed `ready / deny / model-required` envelope for the nine standard actions, and refuses unknown actions, unsupported schemas, missing facts or evaluation errors | ✅ |
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
-| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; an invalid source tree preserves the last known-good executor | ✅ |
+| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails, while an invalid source tree preserves the last known-good executor | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, orphan attestations follow transaction lifetime; active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 outstanding (implementation paused) |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
@@ -35,11 +36,12 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.5` is covered by **1,373 PowerShell assertions across 18 files plus 17 Node tests**,
-including R11 expanded credential redaction, known fingerprint vectors and one-read identity,
-Promote/Revert ownership continuity, DryRun authority, CLI boot/exit contracts, install capture
-fail-closed checks, live-base rollback health, snapshot staging failure injection and npm partial
-comparator boundaries. The Desktop side is not covered by a real transaction yet.
+`0.1.2-rc.6` is covered by **1,849 PowerShell assertions across 22 files plus 20 Node tests**,
+including R12 per-action readiness and closed envelopes, explicit owning-host resolution and
+suite-v3 evidence freshness, structural credential/container redaction, dependency-name path
+boundaries, postcheck attempt/intent finalisation, future-schema gates, candidate/live-base drift
+stops, natural live-base health retry, exception timing, and structured executor deployment
+readiness. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -53,7 +55,7 @@ comparator boundaries. The Desktop side is not covered by a real transaction yet
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.5.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.6.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

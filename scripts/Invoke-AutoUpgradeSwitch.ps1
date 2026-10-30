@@ -83,17 +83,71 @@ function Set-FailureEntry {
     return [bool]$entry.written
 }
 
+function Resolve-SwitchHostDescriptor {
+    <#
+    .SYNOPSIS  One host identity for Postcheck and Commit.
+    .DESCRIPTION  An explicit -DshCommand must resolve or fail; it is never rescued by the
+                  ambient installation. Without an explicit command a resolution failure is
+                  tolerated only for the legacy version/source evidence path.
+    #>
+    if (-not [string]::IsNullOrWhiteSpace($DshCommand)) {
+        return (Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand)
+    }
+    try { return (Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome) } catch { return $null }
+}
+
+function Add-SwitchStep {
+    <# .SYNOPSIS Append one durable record step before a side effect starts. #>
+    param($Record, [Parameter(Mandatory = $true)][string]$Name, [hashtable]$Fields = @{})
+    $step = [ordered]@{ step = $Name; at = (Get-Date).ToString('o') }
+    foreach ($key in $Fields.Keys) { $step[$key] = $Fields[$key] }
+    $Record.steps = @(@($Record.steps) + @($step))
+    Write-TextAtomic -Path $Record.recordPath -Text ((ConvertTo-CanonicalJson -Value $Record) + "`n")
+    return $Record
+}
+
+function Set-AttentionEntry {
+    <# .SYNOPSIS Record a stopped site without claiming success or silently rolling back. #>
+    param($Record, [string]$Message)
+    $entry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId `
+        -Phase "ATTENTION（$TxnId）" `
+        -Summary "$Message；脚本已停止新的标准副作用。" `
+        -ProductionState '现役目录未再改动；请按 model-required 人工/模型核验，不要凭旧计划自动回退 foreign live。' `
+        -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun')) `
+        -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+        -Now (Get-Date).ToString('o')
+    return [bool]$entry.written
+}
+
 function Invoke-PostcheckEvidence {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$JournalPath
     )
+    $descriptor = Resolve-SwitchHostDescriptor
+    $attemptId = 'pc-' + (Get-ShortHash -Text ("$($Record.txnId)|$([guid]::NewGuid())|$((Get-Date).ToString('o'))") -Length 16)
+    # Intent is durable before the probe side effect: a crash cannot leave an unexplained attempt.
+    $Record = Add-SwitchStep -Record $Record -Name 'postcheck-intent' -Fields @{
+        attemptId = $attemptId; scene = 'live-candidate'
+    }
     $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
-    $dshInfo = Get-DshVersion -DshHome $resolvedHome
-    $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
-        -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -Scene 'live-candidate'
+    if ($null -ne $descriptor -and -not [string]::IsNullOrWhiteSpace([string]$descriptor.executable)) {
+        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
+            -Gate $gate -HostDescriptor $descriptor -AttemptId $attemptId -Scene 'live-candidate'
+    } else {
+        $dshInfo = Get-DshVersion -DshHome $resolvedHome
+        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
+            -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -AttemptId $attemptId -Scene 'live-candidate'
+    }
     $updated = Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $JournalPath
-    return [pscustomobject]@{ Record = $updated; Gate = $gate; Reference = $reference }
+    # Raw + main + tx reference + fresh validator all describe one attempt. The probe result
+    # alone is not the success criterion: identity/ownership drift after the probe must fail.
+    $fresh = Test-AutoUpgradePostcheckEvidence -Record $updated -Scene 'live-candidate' -HostDescriptor $descriptor
+    $ok = [bool]$gate.ok -and [bool]$fresh.ok
+    return [pscustomobject]@{
+        Record = $updated; Gate = $gate; Reference = $reference
+        Ok = $ok; Problems = @($fresh.problems); AttemptId = $attemptId
+    }
 }
 
 function Complete-RollbackOutcome {
@@ -109,24 +163,33 @@ function Complete-RollbackOutcome {
     $healthMs = 0
     $healthError = $null
     $healthRef = $null
-    if ([string]$Record.phase -eq 'rolled-back') {
-        $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
-        if ($existing.ok) {
-            $healthStatus = 'passed'
-            $healthRef = $existing.reference
-        } else {
-            try {
-                $health = Invoke-AutoUpgradeLiveBaseHealth -Record $Record -DshHome $resolvedHome `
-                    -JournalPath $journalPath -DshCommand $DshCommand
-                $Record = $health.Record
-                $healthStatus = [string]$health.Status
-                $healthMs = [int]$health.HealthMs
-                $healthRef = $health.Reference
-            } catch {
-                $healthStatus = 'unknown'
-                $healthError = $_.Exception.Message
+    $probed = $false
+    $healthWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        if ([string]$Record.phase -eq 'rolled-back') {
+            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
+            if ($existing.ok) {
+                $healthStatus = 'passed'
+                $healthRef = $existing.reference
+            } else {
+                try {
+                    $probed = $true
+                    $health = Invoke-AutoUpgradeLiveBaseHealth -Record $Record -DshHome $resolvedHome `
+                        -JournalPath $journalPath -DshCommand $DshCommand
+                    $Record = $health.Record
+                    $healthStatus = [string]$health.Status
+                    $healthRef = $health.Reference
+                } catch {
+                    $healthStatus = 'unknown'
+                    $healthError = $_.Exception.Message
+                }
             }
         }
+    } finally {
+        $healthWatch.Stop()
+        # An exception still consumed real health work; measuring only the success path
+        # reported healthMs=0 and made totalMs lie about where the time went.
+        if ($probed) { $healthMs = [int]$healthWatch.ElapsedMilliseconds }
     }
     $isAbort = [string]$Record.phase -eq 'aborted'
     if ($healthStatus -eq 'failed' -or $healthStatus -eq 'unknown') {
@@ -246,6 +309,20 @@ try {
         }
     }
 
+    # Every non-read-only entry point gets its own schema gate. Old but valid evidence must
+    # never authorize writes for an unknown record schema, and a precheck refusal must not
+    # fall into the generic catch that rewrites the entry.
+    if ($mode -in @('Commit', 'Postcheck', 'Confirm')) {
+        $schemaProblems = @(Get-AutoUpgradeRecoverySchemaProblems -Record $record)
+        if ($schemaProblems.Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = $record.phase; txnId = $TxnId
+                    status = 'schema-unsupported'; reasonCode = 'SCHEMA_UNSUPPORTED'
+                    error = ($schemaProblems -join '; ')
+                }) 2
+        }
+    }
+
     if ($mode -eq 'DryRun') {
         $plan = Get-AutoUpgradePromotePlan -Record $record
         $result = [ordered]@{
@@ -296,7 +373,8 @@ try {
 
     if ($mode -eq 'Commit') {
         $expectedFailureCode = 2
-        $completion = Complete-Transaction -Record $record -JournalPath $journalPath
+        $commitDescriptor = Resolve-SwitchHostDescriptor
+        $completion = Complete-Transaction -Record $record -JournalPath $journalPath -HostDescriptor $commitDescriptor
         $expectedFailureCode = 1
         $stateChanged = -not [bool]$completion.alreadyCommitted
         $entryResult = Complete-AutoUpgradeTerminalState -DshHome $resolvedHome -TxnId $TxnId `
@@ -330,18 +408,32 @@ try {
         $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath
         $stateChanged = $true
         $record = $post.Record
-        if (-not $post.Gate.ok) {
-            $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
-            Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
-            $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
-            $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context '独立 Postcheck 失败'
-            $record = $outcome.Record
+        if (-not $post.Ok) {
+            if (-not [bool]$post.Gate.ok) {
+                $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
+                Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+                $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
+                $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context '独立 Postcheck 失败'
+                $record = $outcome.Record
+                Write-Result ([ordered]@{
+                        ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
+                        postcheck = ConvertTo-GateEvidence -Gate $post.Gate
+                        attestation = [ordered]@{ status = $post.Reference.status; sha256 = $post.Reference.sha256 }
+                        rollback = $outcome.Rollback
+                        error = 'postcheck failed; rolled back'
+                    }) 2
+            }
+            # Probe said ok but the write-after validator disagrees (identity/ownership drift).
+            # Do not roll back a now-foreign live; stop and hand the site to the model.
+            $null = Set-AttentionEntry -Record $record -Message "Postcheck 写后证据校验失败：$(@($post.Problems) -join '; ')"
             Write-Result ([ordered]@{
-                    ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
+                    ok = $false; changed = $true; phase = [string]$record.phase; txnId = $TxnId
+                    status = 'postcheck-evidence-invalid'; reasonCode = 'EVIDENCE_INVALID'
                     postcheck = ConvertTo-GateEvidence -Gate $post.Gate
                     attestation = [ordered]@{ status = $post.Reference.status; sha256 = $post.Reference.sha256 }
-                    rollback = $outcome.Rollback
-                    error = 'postcheck failed; rolled back'
+                    evidenceProblems = @($post.Problems)
+                    error = 'postcheck evidence invalid; live left untouched'
+                    next = (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun'))
                 }) 2
         }
         $postEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "IDLE（已复验 $TxnId，待提交）" `
@@ -382,18 +474,30 @@ try {
         $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath
         $stateChanged = $true
         $record = $postcheckEvidence.Record
-        if (-not $postcheckEvidence.Gate.ok) {
-            $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
-            Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
-            $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
-            $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context '切换后 Postcheck 失败'
-            $record = $outcome.Record
+        if (-not $postcheckEvidence.Ok) {
+            if (-not [bool]$postcheckEvidence.Gate.ok) {
+                $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
+                Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+                $physicalMs = [int]$physicalWatch.ElapsedMilliseconds
+                $outcome = Complete-RollbackOutcome -Record $record -PhysicalMs $physicalMs -Context '切换后 Postcheck 失败'
+                $record = $outcome.Record
+                Write-Result ([ordered]@{
+                        ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
+                        postcheck = ConvertTo-GateEvidence -Gate $postcheckEvidence.Gate
+                        attestation = [ordered]@{ status = $postcheckEvidence.Reference.status; sha256 = $postcheckEvidence.Reference.sha256 }
+                        rollback = $outcome.Rollback
+                        error = 'postcheck failed; rolled back'
+                    }) 2
+            }
+            $null = Set-AttentionEntry -Record $record -Message "切换后 Postcheck 写后证据校验失败：$(@($postcheckEvidence.Problems) -join '; ')"
             Write-Result ([ordered]@{
-                    ok = $false; changed = $true; phase = $record.phase; txnId = $TxnId
+                    ok = $false; changed = $true; phase = [string]$record.phase; txnId = $TxnId
+                    status = 'postcheck-evidence-invalid'; reasonCode = 'EVIDENCE_INVALID'
                     postcheck = ConvertTo-GateEvidence -Gate $postcheckEvidence.Gate
                     attestation = [ordered]@{ status = $postcheckEvidence.Reference.status; sha256 = $postcheckEvidence.Reference.sha256 }
-                    rollback = $outcome.Rollback
-                    error = 'postcheck failed; rolled back'
+                    evidenceProblems = @($postcheckEvidence.Problems)
+                    error = 'postcheck evidence invalid; live left untouched'
+                    next = (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun'))
                 }) 2
         }
     }

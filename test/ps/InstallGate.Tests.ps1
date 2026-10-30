@@ -7,7 +7,7 @@ $ErrorActionPreference = 'Stop'
 $root = Join-Path $PSScriptRoot '..\..'
 $sourceScripts = Join-Path $root 'scripts'
 $verifyScript = Join-Path $sourceScripts 'Invoke-AutoUpgradeVerify.ps1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 $fakePnpm = Join-Path $PSScriptRoot '..\fixtures\fake-pnpm-success.cmd'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-installgate-' + [guid]::NewGuid().ToString('n'))
 

@@ -12,7 +12,7 @@ $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
 $revertScript = Join-Path $root 'scripts\Invoke-AutoUpgradeRevert.ps1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
@@ -39,7 +39,7 @@ function Complete-CommittedUpgrade {
     if ($v.code -ne 0) { throw "verify failed: $($v.text)" }
     $c = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
     if ($c.code -ne 0) { throw "confirm/postcheck failed: $($c.text)" }
-    $m = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Commit')
+    $m = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Commit', '-DshCommand', $stub)
     if ($m.code -ne 0) { throw "commit failed: $($m.text)" }
     $record = Read-TransactionRecord -Path (Join-Path $Scenario.home "auto-upgrade\tx\$($vj.txnId).json")
     return [pscustomobject]@{ TxnId = $vj.txnId; Record = $record }
@@ -130,7 +130,7 @@ try {
     Assert-Match (Get-Content -LiteralPath (Join-Path $t2AfterPromote.quarantinePath 'package.json') -Raw) '1\.1\.0' 'revert: T2 quarantine holds the redo source'
     $t2Post = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $t2Post.code 'revert: reverted live passes Postcheck'
-    $t2Commit = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Commit')
+    $t2Commit = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $t2Commit.code 'revert: T2 commits after health evidence'
     Assert-Equal 'committed' (Get-RecordFor -Scenario $main -TxnId $created.txnId).phase 'revert: T2 is committed'
     Assert-Equal 'committed' (Get-RecordFor -Scenario $main -TxnId $upgrade.TxnId).phase 'revert: T1 remains committed history'

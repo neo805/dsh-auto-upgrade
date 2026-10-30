@@ -764,6 +764,7 @@ function Add-AutoUpgradeAttestationReference {
     $Record.attestations = @(@($Record.attestations) + @($Reference))
     Add-Step -Record $Record -Name 'attestation' -Fields @{
         type = [string]$Reference.type; status = [string]$Reference.status; sha256 = [string]$Reference.sha256
+        attemptId = [string](Get-RecordField -Record $Reference -Name 'attemptId')
     }
     Save-Record -Record $Record
     Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op 'evidence.attestation' -Ok $true -Detail @{
@@ -1381,7 +1382,8 @@ function Invoke-RollbackTransaction {
 function Complete-Transaction {
     param(
         [Parameter(Mandatory = $true)]$Record,
-        [Parameter(Mandatory = $true)][string]$JournalPath
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [AllowNull()]$HostDescriptor
     )
     if ($Record.phase -eq 'committed') {
         # Idempotent retry is a journal/entry repair only. The live profile may already
@@ -1413,7 +1415,7 @@ function Complete-Transaction {
         throw 'commit: stale transaction: live/quarantine no longer match this transaction ownership fingerprint'
     }
     if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
-    $health = Test-AutoUpgradePostcheckEvidence -Record $Record
+    $health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
     if (-not $health.ok) {
         $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')")
         $exception.Data['dshAutoUpgradeStatus'] = 'postcheck-required'
@@ -1466,6 +1468,7 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradePromotePlan'
     'Invoke-Promote'
     'Get-AutoUpgradeRecoveryPlan'
+    'Get-AutoUpgradeRecoverySchemaProblems'
     'Invoke-RollbackTransaction'
     'Complete-Transaction'
     'Read-TransactionRecord'

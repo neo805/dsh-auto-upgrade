@@ -19,7 +19,7 @@ function Resolve-ScanReportPath {
 $root = Join-Path $PSScriptRoot '..\..'
 $scan = Join-Path $root 'scripts\Invoke-AutoUpgradeScan.ps1'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-scan-' + [guid]::NewGuid().ToString('n'))
 $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'

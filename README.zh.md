@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.5`（DSH 基线 `0.2.1-rc.2`；R11 纯质量收束：扩大凭据键脱敏、单次事务身份读取、DryRun/CLI 所有权与输出契约、回滚后 live-base 健康证据、快照 staging 发布、npm partial comparator 与安装 capture fail-closed；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.6`（DSH 基线 `0.2.1-rc.2`；R12 readiness 与证据硬化：逐动作 `AutoUpgradeReady` 封闭 envelope、Postcheck/Commit 统一宿主 descriptor、结构化凭据脱敏、Postcheck attempt/finalizer 与执行器部署 readiness；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -21,11 +21,12 @@
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次破坏性 rename 前落恢复意图，可重放崩溃窗口 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
-| 切换后复验：`-Postcheck` 启动 live 宿主并写出机器 attestation；失败自动回滚，Commit 必须有匹配的 passed 证据 | ✅ |
+| 切换后复验：`-Postcheck` 启动 live 宿主并写出绑定持久 attempt、单一宿主 descriptor 与 suite v3 的机器 attestation；失败或写后漂移停在 ATTENTION，Commit 必须有匹配的 passed 证据 | ✅ |
+| 逐动作 readiness：`Get-AutoUpgradeReadiness` 对 9 个标准动作返回封闭的 `ready / deny / model-required` envelope；表外动作、不支持 schema、缺失事实或求值异常均不 ready | ✅ |
 | 回滚后复验：Restore、Switch Rollback 与自动回滚把恢复后的原版作为 `scene=live-base` 探活，返回物理/健康/总耗时；健康失败时写 ATTENTION，不宣称生产可用 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
-| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；源树缺失/空/不完整时保留最后一份可用执行器 | ✅ |
+| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`，源树缺失/空/不完整时保留最后一份可用执行器 | ✅ |
 | 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；孤儿 attestation 随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
@@ -34,10 +35,10 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.5` 由 **1,373 条 PowerShell 断言（18 个文件）+ 17 个 Node 测试**覆盖，包含
-R11 扩大凭据脱敏、已知指纹向量与单次身份读取、Promote/Revert 身份连续性、DryRun 所有权、
-CLI 初始化/退出码契约、安装 capture fail-closed、live-base 回滚健康、快照 staging 故障注入
-与 npm partial comparator 边界；Desktop 尚未执行真实事务。
+`0.1.2-rc.6` 由 **1,849 条 PowerShell 断言（22 个文件）+ 20 个 Node 测试**覆盖，包含
+R12 逐动作 readiness 与封闭 envelope、显式宿主解析与 suite v3 证据新鲜度、结构化凭据/容器
+脱敏、依赖名路径边界、Postcheck attempt/intent 最终化、future schema 门、候选/live-base
+漂移停止、live-base 自然健康重试、异常计时与执行器部署 readiness；Desktop 尚未执行真实事务。
 
 ## 前置条件
 
@@ -51,7 +52,7 @@ CLI 初始化/退出码契约、安装 capture fail-closed、live-base 回滚健
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.5.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.6.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

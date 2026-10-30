@@ -148,6 +148,10 @@ function Test-AutoUpgradeSensitiveKey {
     if ($compact -match '^(?:client|api|app|access|session|webhook|totp|otp|aws)?secret$') { return $true }
     if ($compact -match '^(?:db|user|admin|client)?password$') { return $true }
     if ($compact -match '^(?:set)?cookie$' -or $compact -eq 'proxyauthorization') { return $true }
+    # Credential-bearing proxy/client headers: the compacted name does not end in a bare
+    # "token"/"key" word, so the rules below would otherwise leave them readable.
+    if ($compact -match '^(?:x)?apikey$') { return $true }
+    if ($compact -match '^(?:x)?authtoken$') { return $true }
     # Key material is not a credential identifier: accessKeyId remains readable,
     # while privateKey/rsaPrivateKey/secretAccessKey are treated as secrets.
     if ($compact -match '^(?:[a-z0-9]+)?(?:private|secret|access|signing|encryption)key$') { return $true }
@@ -165,6 +169,58 @@ function Test-AutoUpgradeJsonBoolean {
     return ($Value -is [bool])
 }
 
+function Hide-AutoUpgradeJsonContainerSecrets {
+    <#
+    .SYNOPSIS  Conservatively mask a container value that follows a sensitive JSON key.
+    .DESCRIPTION  A raw error string may embed JSON that was never deserialized. A balanced
+                  regex cannot safely express an object/array value, so this scanner tracks
+                  quoted strings and nesting and replaces the whole container. An unbalanced
+                  container is masked to the end of the text: under-redaction is the only
+                  failure mode that can leak a credential.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return $Text }
+    $builder = [System.Text.StringBuilder]::new($Text.Length)
+    $cursor = 0
+    foreach ($match in [regex]::Matches($Text, '"(?<key>(?:[^"\\]|\\.)*)"\s*:\s*')) {
+        if ($match.Index -lt $cursor) { continue }
+        $key = $match.Groups['key'].Value
+        if (-not (Test-AutoUpgradeSensitiveKey -Name $key)) { continue }
+        $start = $match.Index + $match.Length
+        if ($start -ge $Text.Length) { continue }
+        $open = $Text[$start]
+        if ($open -ne '{' -and $open -ne '[') { continue }
+        $close = if ($open -eq '{') { '}' } else { ']' }
+        $depth = 0
+        $inString = $false
+        $escaped = $false
+        $end = -1
+        for ($i = $start; $i -lt $Text.Length; $i++) {
+            $ch = $Text[$i]
+            if ($inString) {
+                if ($escaped) { $escaped = $false }
+                elseif ($ch -eq '\') { $escaped = $true }
+                elseif ($ch -eq '"') { $inString = $false }
+                continue
+            }
+            if ($ch -eq '"') { $inString = $true; continue }
+            if ($ch -eq $open) {
+                $depth++
+            } elseif ($ch -eq $close) {
+                $depth--
+                if ($depth -eq 0) { $end = $i; break }
+            }
+        }
+        $stop = if ($end -ge 0) { $end + 1 } else { $Text.Length }
+        $null = $builder.Append($Text.Substring($cursor, $match.Index - $cursor))
+        $null = $builder.Append('"' + $key + '":"[REDACTED]"')
+        $cursor = $stop
+    }
+    if ($cursor -eq 0) { return $Text }
+    $null = $builder.Append($Text.Substring($cursor))
+    return $builder.ToString()
+}
+
 function ConvertTo-AutoUpgradeSafeText {
     <#
     .SYNOPSIS  Redact machine paths and credential values before reports/logs are persisted.
@@ -179,6 +235,28 @@ function ConvertTo-AutoUpgradeSafeText {
         return $Text
     }
     $safe = $Text
+
+    # A complete JSON document is redacted structurally. Regexes cannot see a container
+    # value: {"apiKey":{"value":"secret"}} keeps the sentinel because the scalar rule only
+    # matches strings/numbers/booleans/null. Parse first, then fall back to the text rules.
+    $trimmed = $Text.Trim()
+    if ($trimmed.Length -gt 1 -and
+        (($trimmed[0] -eq '{' -and $trimmed[$trimmed.Length - 1] -eq '}') -or
+            ($trimmed[0] -eq '[' -and $trimmed[$trimmed.Length - 1] -eq ']'))) {
+        try {
+            $document = ConvertFrom-Json -InputObject $trimmed -AsHashtable -Depth 64 -ErrorAction Stop
+            # Scalar JSON text already arrives here as a string; coercing null keeps the
+            # projection total instead of returning a bare $null from a text helper.
+            $projected = ConvertTo-AutoUpgradeSafeValue -Value $document -DshHome $DshHome
+            if ($null -ne $projected) {
+                return (ConvertTo-Json -InputObject $projected -Compress -Depth 64)
+            }
+        } catch {
+            # Not a complete JSON document; the text pipeline below still applies.
+        }
+    }
+    # Embedded JSON (an error string that wraps a payload) is masked conservatively.
+    $safe = Hide-AutoUpgradeJsonContainerSecrets -Text $safe
 
     if (-not [string]::IsNullOrWhiteSpace($DshHome)) {
         $home = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
@@ -1238,6 +1316,121 @@ function Get-DshInstallation {
     return [pscustomobject]@{ version = $null; source = 'unknown'; path = $null; packageRoot = $null; nodeModulesRoot = $null }
 }
 
+function Resolve-AutoUpgradeHostDescriptor {
+    <#
+    .SYNOPSIS  Resolve the installation that actually owns one dsh executable.
+    .DESCRIPTION  An explicit DshCommand is authoritative: its package.json must exist and
+                  carry a version, otherwise resolution fails closed. Ambient/home
+                  installations are never consulted to rescue an explicit command. When no
+                  command is given, the portable runtime under DshHome wins, then the ambient
+                  installation used historically.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [string]$DshCommand,
+        [string]$PnpmCommand
+    )
+
+    $homeFull = [System.IO.Path]::GetFullPath($DshHome)
+    $explicit = -not [string]::IsNullOrWhiteSpace($DshCommand)
+    $packageJson = $null
+    $source = $null
+    $executable = $null
+
+    if ($explicit) {
+        if (-not (Test-Path -LiteralPath $DshCommand -PathType Leaf)) {
+            throw "host descriptor: explicit dsh command is missing: $DshCommand"
+        }
+        $executable = (Resolve-Path -LiteralPath $DshCommand).Path
+        $cursor = Split-Path -Parent $executable
+        for ($i = 0; $i -lt 8 -and -not [string]::IsNullOrWhiteSpace($cursor); $i++) {
+            $direct = Join-Path $cursor '@deepseek-ai\dsh\package.json'
+            if (Test-Path -LiteralPath $direct -PathType Leaf) { $packageJson = $direct; break }
+            $nested = Join-Path $cursor 'node_modules\@deepseek-ai\dsh\package.json'
+            if (Test-Path -LiteralPath $nested -PathType Leaf) { $packageJson = $nested; break }
+            $cursor = Split-Path -Parent $cursor
+        }
+        if ([string]::IsNullOrWhiteSpace($packageJson)) {
+            throw 'host descriptor: explicit dsh command does not belong to a DSH installation'
+        }
+        $source = if ($executable -match '[\\/]dsh-runtimes[\\/]') { 'portable-runtime' } else { 'explicit-command' }
+    } else {
+        $portable = Join-Path $homeFull 'dsh-runtimes\dsh-primary-runtime\dependencies\node\node_modules\@deepseek-ai\dsh\package.json'
+        if (Test-Path -LiteralPath $portable -PathType Leaf) {
+            $packageJson = $portable
+            $source = 'portable-runtime'
+        } else {
+            $installation = Get-DshInstallation -DshHome $homeFull
+            if ([string]::IsNullOrWhiteSpace([string]$installation.packageRoot)) {
+                throw 'host descriptor: no DSH installation can be resolved'
+            }
+            $packageJson = Join-Path $installation.packageRoot 'package.json'
+            $source = [string]$installation.source
+        }
+    }
+
+    $package = Get-JsonFile -Path $packageJson
+    if ($null -eq $package -or -not $package.Contains('version') -or
+        $null -eq (ConvertTo-SemVer -Version ([string]$package['version']))) {
+        throw 'host descriptor: owning installation has no valid version'
+    }
+    $packageRoot = Split-Path -Parent $packageJson
+    $scopeRoot = Split-Path -Parent $packageRoot
+    $nodeModulesRoot = Split-Path -Parent $scopeRoot
+
+    if ([string]::IsNullOrWhiteSpace($executable)) {
+        $bin = Join-Path $nodeModulesRoot '.bin'
+        foreach ($name in @('dsh.cmd', 'dsh')) {
+            $candidate = Join-Path $bin $name
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $executable = $candidate; break }
+        }
+        if ([string]::IsNullOrWhiteSpace($executable)) {
+            $command = Get-Command dsh -ErrorAction SilentlyContinue
+            if ($null -ne $command -and $command.Source) { $executable = [string]$command.Source }
+        }
+    }
+
+    $nodeHome = Split-Path -Parent $nodeModulesRoot
+    $node = $null
+    $nodeCandidates = [System.Collections.Generic.List[string]]::new()
+    $nodeCandidates.Add((Join-Path $nodeHome $(if ($IsWindows) { 'node.exe' } else { 'node' })))
+    if (-not [string]::IsNullOrWhiteSpace($executable)) {
+        $nodeCandidates.Add((Join-Path (Split-Path -Parent $executable) $(if ($IsWindows) { 'node.exe' } else { 'node' })))
+    }
+    foreach ($candidate in $nodeCandidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { $node = $candidate; break }
+    }
+
+    $pnpm = $null
+    if (-not [string]::IsNullOrWhiteSpace($PnpmCommand)) {
+        if (-not (Test-Path -LiteralPath $PnpmCommand -PathType Leaf)) {
+            throw "host descriptor: explicit pnpm command is missing: $PnpmCommand"
+        }
+        $pnpm = (Resolve-Path -LiteralPath $PnpmCommand).Path
+    } else {
+        $dependenciesRoot = Split-Path -Parent $nodeHome
+        $pnpmCandidates = [System.Collections.Generic.List[string]]::new()
+        $pnpmCandidates.Add((Join-Path $dependenciesRoot 'pnpm\bin\pnpm.mjs'))
+        if (-not [string]::IsNullOrWhiteSpace($executable)) {
+            $pnpmCandidates.Add((Join-Path (Split-Path -Parent $executable) 'pnpm.mjs'))
+        }
+        foreach ($candidate in $pnpmCandidates) {
+            if (Test-Path -LiteralPath $candidate -PathType Leaf) { $pnpm = $candidate; break }
+        }
+    }
+
+    return [pscustomobject][ordered]@{
+        executable      = $executable
+        version         = [string]$package['version']
+        source          = $source
+        packageJson     = $packageJson
+        packageRoot     = $packageRoot
+        nodeModulesRoot = $nodeModulesRoot
+        node            = $node
+        pnpm            = $pnpm
+    }
+}
+
 function Get-DshVersion {
     <#
     .SYNOPSIS  Version of the running host, read from disk. Offline-safe; never runs dsh.
@@ -1280,6 +1473,23 @@ function Get-ProfileDependencies {
     foreach ($name in ($declared.Keys | Sort-Object)) {
         $spec = [string]$declared[$name]
         $kind = Get-PluginSpecKind -Spec $spec
+        # The declared name becomes a path segment. Validate before any Join-Path/Test-Path:
+        # '../outside' or a rooted path must never be read, even to classify it as broken.
+        $validName = $true
+        try { $null = Assert-AutoUpgradePackageName -Package ([string]$name) } catch { $validName = $false }
+        if (-not $validName) {
+            $deps.Add([pscustomobject]@{
+                    name      = [string]$name
+                    spec      = $spec
+                    kind      = 'invalid'
+                    installed = $null
+                    present   = $false
+                    engines   = $null
+                    peers     = @()
+                    invalidName = $true
+                })
+            continue
+        }
         $installed = $null
         $engines = $null
         $peers = @()
@@ -1339,6 +1549,10 @@ function Test-PluginCompatibility {
     )
 
     $reasons = [System.Collections.Generic.List[string]]::new()
+    if ($Dependency.PSObject.Properties['invalidName'] -and [bool]$Dependency.invalidName) {
+        $reasons.Add('package name is not a valid npm package identifier')
+        return [pscustomobject]@{ gate = 'broken'; unknownKind = 'invalid-name'; reasons = $reasons.ToArray() }
+    }
     if (-not $Dependency.present) {
         $reasons.Add('package not installed in node_modules')
         return [pscustomobject]@{ gate = 'broken'; unknownKind = $null; reasons = $reasons.ToArray() }
@@ -1443,6 +1657,7 @@ Export-ModuleMember -Function @(
     'Resolve-AutoUpgradeCliHome'
     'Get-JsonFile'
     'Get-DshInstallation'
+    'Resolve-AutoUpgradeHostDescriptor'
     'Get-DshVersion'
     'Get-ProfileDependencies'
     'Test-PluginCompatibility'

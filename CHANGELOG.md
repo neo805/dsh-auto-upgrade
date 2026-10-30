@@ -4,6 +4,64 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.6] - 2026-10-30
+
+R12 readiness and evidence-hardening release. Adds a closed per-action readiness projection,
+makes one owning host installation part of Postcheck/Commit evidence, completes the transaction
+manifest around Postcheck attempts, and exposes executor deployment readiness to the model. It
+does not add N/N+1 handoff, CandidateArtifactSnapshot, tool-level A/B or M2.
+
+### Added
+
+- **`Get-AutoUpgradeReadiness`.** A zero-write projection over the nine standard actions
+  (`SCAN`, `VERIFY`, `REVERT_CREATE`, `PROMOTE`, `POSTCHECK_LIVE_CANDIDATE`, `COMMIT`,
+  `RECOVER`, `CLOSE_FAILED`, `POSTCHECK_LIVE_BASE`) with six families, three decisions,
+  closed reason codes/facts/next actions, and structured schema/identity/evidence gates.
+  Unknown actions, unsupported schemas, missing facts and evaluation exceptions never return
+  `ready`.
+- **Owning-host descriptor.** `Resolve-AutoUpgradeHostDescriptor` derives version/source/
+  packageJson/packageRoot/nodeModulesRoot/node/pnpm from the executable's own installation.
+  An explicit `-DshCommand` fails closed instead of falling back to an ambient installation.
+  Postcheck attestations persist the complete descriptor, and a fresh validator/Commit compares
+  it with the current host.
+- **Postcheck attempt/intent.** A durable `postcheck-intent` step records the attempt id before
+  the probe; the raw document, main attestation and transaction reference carry the same
+  attemptId. Raw/main/tx reference and the write-after validator now share one success criterion.
+- **Structured executor deployment readiness.** `deployScripts()` returns
+  `ready/published/path/sourceHash/targetHash/error`. A failed or invalid deployment keeps the
+  last known-good tree and stamp, still registers the skills provider, and appends an
+  `EXECUTOR_NOT_READY` / `model-required` warning to the runbook.
+
+### Changed
+
+- **Probe suite v3.** The postcheck plan hash now binds executable, version, source and
+  packageRoot. Older suite-v2 attestations are intentionally invalid and must be re-run.
+- **Postcheck/drift semantics.** A probe that returns success but whose fresh validator rejects
+  the evidence stops at `ATTENTION` without rolling back a now-foreign live; it never offers
+  Commit.
+- **Live-base health retry.** A rolled-back transaction whose latest live-base evidence did not
+  pass is re-probed on a natural retry instead of being reported as a successful noop. Health
+  timing now covers the exception path, and `totalMs = physicalMs + healthMs`.
+- **Future-schema gates.** Postcheck and Commit reject unsupported record schemas independently,
+  before any record, entry, evidence or rename write.
+- **Redaction/dependency boundaries.** Redaction parses complete JSON and conservatively masks
+  embedded container values, and covers `X-API-Key`/`X-Auth-Token`. Declared dependency names are
+  validated before path construction; an invalid name is reported as `broken/invalid-name`
+  without reading outside `node_modules`.
+- **Evidence reads.** One identity snapshot derives both manifest and ownership vectors, so the
+  seven allowlist files are hashed once per attestation. Scan report/CLI expose
+  `retentionMalformedSkipped`.
+
+### Fixed
+
+- Gate success alone could report a passed candidate/live-base while the fresh validator
+  disagreed; both candidate entry points and restored-base health now require the validator.
+- Future-schema promoted records could run Postcheck and Commit.
+- An evidence-write exception reported `healthMs=0`, hiding where recovery time was spent.
+- Container-valued secrets and credential headers could persist through journal/report
+  projections.
+- Executor deployment failures were returned as `null` and were invisible to the model.
+
 ## [0.1.2-rc.5] - 2026-10-27
 
 Quality-only R11 release: credential redaction covers more real key names, transaction identity is

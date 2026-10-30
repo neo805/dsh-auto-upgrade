@@ -275,7 +275,10 @@ try {
     )
 
     # Snapshot before anything else, so a bad candidate always has a rollback point.
-    $snapshot = New-ProfileSnapshot -DshHome $resolvedHome -Profile $Profile -SnapshotRoot (Join-Path $dataDir 'snapshots') -Now $now -DshVersion (Get-DshVersion -DshHome $resolvedHome).version
+    $hostDescriptor = $null
+    try { $hostDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $resolvedHome -DshCommand $DshCommand } catch { $hostDescriptor = $null }
+    $hostVersion = if ($null -ne $hostDescriptor) { $hostDescriptor.version } else { (Get-DshVersion -DshHome $resolvedHome).version }
+    $snapshot = New-ProfileSnapshot -DshHome $resolvedHome -Profile $Profile -SnapshotRoot (Join-Path $dataDir 'snapshots') -Now $now -DshVersion $hostVersion
 
     $txnId = "$Profile-" + $started.ToString('yyyyMMddHHmmss') + '-' + (Get-ShortHash -Text "$Profile|$Plugin|$Spec|$now" -Length 6)
     $candidateHome = Join-Path $dataDir "shadow\$txnId\home"

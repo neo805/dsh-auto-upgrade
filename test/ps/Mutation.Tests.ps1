@@ -50,7 +50,7 @@ try {
         @{
             File = 'scripts\lib\AutoUpgrade.Transaction.psm1'
             Old  = @'
-$health = Test-AutoUpgradePostcheckEvidence -Record $Record
+$health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
     if (-not $health.ok) {
         $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')")
         $exception.Data['dshAutoUpgradeStatus'] = 'postcheck-required'

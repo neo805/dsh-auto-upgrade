@@ -66,16 +66,37 @@ function Invoke-AutoUpgradeLiveBaseHealth {
             }
         }
     }
-    $dshInfo = Get-DshVersion -DshHome $DshHome
-    $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
-        -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -Scene 'live-base'
+    $descriptor = $null
+    try {
+        if (-not [string]::IsNullOrWhiteSpace($DshCommand)) {
+            $descriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $DshHome -DshCommand $DshCommand
+        } else {
+            $descriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $DshHome
+        }
+    } catch {
+        if (-not [string]::IsNullOrWhiteSpace($DshCommand)) { throw }
+        $descriptor = $null
+    }
+    if ($null -ne $descriptor -and -not [string]::IsNullOrWhiteSpace([string]$descriptor.executable)) {
+        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
+            -Gate $gate -HostDescriptor $descriptor -Scene 'live-base'
+    } else {
+        $dshInfo = Get-DshVersion -DshHome $DshHome
+        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
+            -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -Scene 'live-base'
+    }
     $updated = Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $JournalPath
+    # Gate.ok is only a probe result. The fresh validator is the success criterion: it proves
+    # the attestation still describes this transaction, this live directory and this host.
+    $fresh = Test-AutoUpgradePostcheckEvidence -Record $updated -Scene 'live-base' -HostDescriptor $descriptor
+    $status = if ([bool]$gate.ok -and [bool]$fresh.ok) { 'passed' } else { 'failed' }
     $watch.Stop()
     return [pscustomobject]@{
         Record    = $updated
         Gate      = $gate
         Reference = $reference
-        Status    = if ($gate.ok) { 'passed' } else { 'failed' }
+        Status    = $status
+        Problems  = @($fresh.problems)
         HealthMs  = [int]$watch.ElapsedMilliseconds
     }
 }
@@ -84,7 +105,10 @@ function Test-AutoUpgradeLiveBaseHealth {
     <#
     .SYNOPSIS  Validate the latest live-base evidence against the current live profile.
     #>
-    param([Parameter(Mandatory = $true)]$Record)
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$HostDescriptor
+    )
 
     $refs = @($Record.attestations | Where-Object {
             [string]$_.type -eq 'postcheck' -and [string]$_.scene -eq 'live-base'
@@ -95,7 +119,7 @@ function Test-AutoUpgradeLiveBaseHealth {
             reference = $null; document = $null
         }
     }
-    $result = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene 'live-base'
+    $result = Test-AutoUpgradePostcheckEvidence -Record $Record -Scene 'live-base' -HostDescriptor $HostDescriptor
     return [pscustomobject]@{
         present   = $true
         ok        = [bool]$result.ok

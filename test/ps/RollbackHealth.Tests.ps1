@@ -11,7 +11,7 @@ $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force

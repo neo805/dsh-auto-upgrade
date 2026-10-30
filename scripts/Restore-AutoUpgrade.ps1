@@ -75,26 +75,33 @@ function Complete-RestoreOutcome {
     $healthMs = 0
     $healthError = $null
     $healthRef = $null
-    if ([string]$Record.phase -eq 'rolled-back') {
-        $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
-        if ($existing.ok) {
-            $healthStatus = 'passed'
-            $healthRef = $existing.reference
-        } else {
-            try {
-                $health = Invoke-AutoUpgradeLiveBaseHealth -Record $Record -DshHome $resolvedHome `
-                    -JournalPath $journalPath -DshCommand $DshCommand -TimeoutMs $HealthTimeoutMs `
-                    -ProbeTimeoutSeconds $HealthProbeTimeoutSeconds -SettleSeconds $HealthSettleSeconds `
-                    -CleanupBudgetMs $HealthCleanupBudgetMs
-                $Record = $health.Record
-                $healthStatus = [string]$health.Status
-                $healthMs = [int]$health.HealthMs
-                $healthRef = $health.Reference
-            } catch {
-                $healthStatus = 'unknown'
-                $healthError = $_.Exception.Message
+    $probed = $false
+    $healthWatch = [System.Diagnostics.Stopwatch]::StartNew()
+    try {
+        if ([string]$Record.phase -eq 'rolled-back') {
+            $existing = Test-AutoUpgradeLiveBaseHealth -Record $Record
+            if ($existing.ok) {
+                $healthStatus = 'passed'
+                $healthRef = $existing.reference
+            } else {
+                try {
+                    $probed = $true
+                    $health = Invoke-AutoUpgradeLiveBaseHealth -Record $Record -DshHome $resolvedHome `
+                        -JournalPath $journalPath -DshCommand $DshCommand -TimeoutMs $HealthTimeoutMs `
+                        -ProbeTimeoutSeconds $HealthProbeTimeoutSeconds -SettleSeconds $HealthSettleSeconds `
+                        -CleanupBudgetMs $HealthCleanupBudgetMs
+                    $Record = $health.Record
+                    $healthStatus = [string]$health.Status
+                    $healthRef = $health.Reference
+                } catch {
+                    $healthStatus = 'unknown'
+                    $healthError = $_.Exception.Message
+                }
             }
         }
+    } finally {
+        $healthWatch.Stop()
+        if ($probed) { $healthMs = [int]$healthWatch.ElapsedMilliseconds }
     }
     $isAbort = [string]$Record.phase -eq 'aborted'
     if ($healthStatus -eq 'failed' -or $healthStatus -eq 'unknown') {
@@ -255,8 +262,19 @@ try {
         # an older terminal transaction must never overwrite a newer owner.
         $state = Get-AutoUpgradeState -DshHome $resolvedHome
         $owner = if ($state.Contains('activeTransaction')) { [string]$state['activeTransaction'] } else { $null }
-        if ($owner -eq $TxnId) {
-            $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context "事务 $TxnId 已处于终态"
+        if ([string]::IsNullOrWhiteSpace($owner)) { $owner = $null }
+        $baseRefs = @($record.attestations | Where-Object {
+                [string]$_.type -eq 'postcheck' -and [string]$_.scene -eq 'live-base'
+            })
+        $lastBase = if ($baseRefs.Count -gt 0) { $baseRefs[$baseRefs.Count - 1] } else { $null }
+        $healthNeedsRepair = ([string]$record.phase -eq 'rolled-back') -and
+            ($null -eq $lastBase -or [string]$lastBase.status -ne 'passed')
+        # A rolled-back site without passing live-base evidence is not a successful noop:
+        # re-probe it even after the active pointer was naturally cleared. Never do this
+        # when a different transaction owns the current entry.
+        if ($owner -eq $TxnId -or (($null -eq $owner -or $owner -eq $TxnId) -and $healthNeedsRepair)) {
+            $context = if ($healthNeedsRepair -and $owner -ne $TxnId) { "事务 $TxnId 已回滚，补做 live-base 健康复验" } else { "事务 $TxnId 已处于终态" }
+            $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context $context
             $stateChanged = [bool]$outcome.Entry.changed
             Write-Result ([ordered]@{
                     ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId

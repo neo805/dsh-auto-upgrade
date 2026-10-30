@@ -219,3 +219,75 @@ test("an invalid source tree never replaces the known-good executor", async () =
     });
   }
 });
+
+test("deployment returns structured readiness for a complete executor", async () => {
+  await withTempDshHome(async (tmp) => {
+    const result = mod.deployScripts();
+    assert.equal(result.ready, true, "a verified executor is ready");
+    assert.equal(result.error, null, "ready deployment has no error");
+    assert.equal(result.path, join(tmp, "auto-upgrade", "scripts"));
+    assert.match(result.sourceHash, /^[0-9a-f]{64}$/);
+    assert.equal(result.targetHash, result.sourceHash, "target identity matches the verified source");
+    const skill = await mod.provider.get(mod.SKILLS[0].candidate);
+    assert.doesNotMatch(skill.content, /EXECUTOR_NOT_READY/, "ready runbook has no stale-executor warning");
+  });
+});
+
+test("deployment failure is visible to the model without blocking provider registration", async () => {
+  await withTempDshHome(async (tmp) => {
+    await writeFile(join(tmp, "auto-upgrade"), "not a directory", "utf8");
+    let registered = 0;
+    mod.apply({ skills: { registerProvider() { registered += 1; } } });
+    assert.equal(registered, 1, "best-effort provider registration is preserved");
+    const result = mod.deployScripts();
+    assert.equal(result.ready, false, "failed deployment is not ready");
+    assert.equal(result.published, false, "failed deployment is not a publication");
+    assert.ok(result.error, "failure carries a diagnostic");
+    const skill = await mod.provider.get(mod.SKILLS[0].candidate);
+    assert.match(skill.content, /EXECUTOR_NOT_READY/, "model is told the executor is not ready");
+    assert.match(skill.content, /model-required/, "model is routed to non-standard recovery");
+    assert.equal(existsSync(join(tmp, "auto-upgrade", ".scripts-version")), false, "failure never writes a success stamp");
+  });
+});
+
+test("an invalid source makes readiness fail closed while preserving the known-good tree", async () => {
+  for (const sourceMode of ["missing", "empty", "partial"]) {
+    await withTempDshHome(async (tmp) => {
+      mod.apply({ skills: { registerProvider() {} } });
+      const target = join(tmp, "auto-upgrade", "scripts");
+      const scan = join(target, "Invoke-AutoUpgradeScan.ps1");
+      const originalScan = await readFile(scan, "utf8");
+      const stampPath = join(tmp, "auto-upgrade", ".scripts-version");
+      const originalStamp = await readFile(stampPath, "utf8");
+
+      const pkg = await mkdtemp(join(tmpdir(), "au-bad-package-ready-"));
+      try {
+        await cp(join(pkgRoot, "lib"), join(pkg, "lib"), { recursive: true });
+        await cp(join(pkgRoot, "package.json"), join(pkg, "package.json"));
+        await cp(join(pkgRoot, "skills"), join(pkg, "skills"), { recursive: true });
+        if (sourceMode !== "missing") {
+          await cp(join(pkgRoot, "scripts"), join(pkg, "scripts"), { recursive: true });
+        }
+        if (sourceMode === "empty") {
+          await rm(join(pkg, "scripts"), { recursive: true, force: true });
+          await mkdir(join(pkg, "scripts"));
+        }
+        if (sourceMode === "partial") {
+          await rm(join(pkg, "scripts", "Invoke-AutoUpgradeScan.ps1"));
+        }
+
+        const broken = await import(`${pathToFileURL(join(pkg, "lib", "index.js")).href}?ready=${sourceMode}`);
+        broken.apply({ skills: { registerProvider() {} } });
+        const result = broken.deployScripts();
+        assert.equal(result.ready, false, `${sourceMode}: invalid source is not ready`);
+        assert.equal(result.published, false, `${sourceMode}: invalid source is not published`);
+        assert.equal(await readFile(scan, "utf8"), originalScan, `${sourceMode}: old executor is preserved`);
+        assert.equal(await readFile(stampPath, "utf8"), originalStamp, `${sourceMode}: old stamp is preserved`);
+        const skill = await broken.provider.get(broken.SKILLS[0].candidate);
+        assert.match(skill.content, /EXECUTOR_NOT_READY/, `${sourceMode}: model sees not-ready guidance`);
+      } finally {
+        await rm(pkg, { recursive: true, force: true });
+      }
+    });
+  }
+});

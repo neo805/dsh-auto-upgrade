@@ -1,11 +1,12 @@
 # dsh-auto-upgrade 开发计划
 
-> **文档版本** v0.3（R9 质量收束）
+> **文档版本** v0.4（AutoUpgradeReady 技术路线）
 > **对应需求** [REQUIREMENTS.html](REQUIREMENTS.html) v0.2（定稿）
 > **第一作者** deepseek-v4.1-flash-1017 · **出品人** KEI · **日期** 2026-10-18
 > **本轮增补** moonshotai-Kimi-K3.1-Pro · 2026-10-26（单 Web / 单插件技术路线讨论；
 > R9 审查与任务设计）· DeepSeek-V4.1-Flash-1017 · 2026-10-26（R9 施工）
 > · DeepSeek-V4.1-Flash-1017 · 2026-10-27（R10 施工与交付；R11 施工）
+> · moonshotai-Kimi-K3.1-Pro · 2026-10-27（AutoUpgradeReady(action) 与模型接管循环讨论）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -430,6 +431,117 @@ Postcheck 是候选已经 promote 为 live 后、Commit 前执行的提升后复
 - rc.7 的 BootGate 只能作为 `boot-web-v1` 级健康证据，不能改名为工具级 A/B、正常生产宿主完整
   健康或 Desktop/Electron 健康。后续扩大 Q 的探针范围必须显式记录 suiteVersion。
 - Rollback/Revert 同样不得只凭反向 rename 就宣称生产健康；恢复原目录后仍要执行相应复验。
+
+### 3.5.4 AutoUpgradeReady(action)：标准脚本与模型接管循环（2026-10-27 讨论定稿，未实施）
+
+`AutoUpgradeReady(action)` 表示**当前现场是否适合执行某一个标准动作**，不表示整个 DSH
+健康，也不是一个全局 `DSH ready` 布尔值。宿主健康不等于旧事务可以 Commit；宿主停止时也可能
+正适合目录提升。状态哈希是 readiness 的必要证据之一，但不是 readiness 本身。
+
+分线依据是**机械可判定还是需要语义解释**，不是复杂程度：复杂但确定的工作仍由脚本承担；
+简单但涉及含义、意图与风险接受的工作由 Skill/模型负责。用户拥有现场的最高控制权；插件可以
+拒绝继续或紧急停车，但不得为了回到旧计划而自动回滚 foreign live、覆盖用户的新状态。现有
+apply 人工闸门与协作权限约束不变。
+
+#### A. 输出契约与有限性（独立审查后冻结）
+
+每次评估针对一个明确 action 返回 `ready / deny / model-required` 之一，并携带
+`schemaVersion=1 / action / readyClass / preview / decision / reasonCode / facts / lastDurableStep /
+missingEvidence / allowedNextActions`：
+
+- `ready`：唯一授权态，只允许执行一个有界标准步骤，随后必须做写后验证；只能配 `OK` 或
+  `ALREADY_TERMINAL`，且 `missingEvidence=[]`。
+- `deny`：明确违反硬约束，模型可解释但不能建议绕过；不得调用 executor。
+- `model-required`：现场超出标准路径或无法可靠分类，脚本停止新的副作用并交模型接管；
+  **model-required 不等于模型可以直接放行，也不保证存在非空标准后继。**
+
+对固定 readiness schemaVersion，标准 action 集合 A、六个 family、三种 decision、每动作
+reasonCode、事实字段、规则表和 `allowedNextActions` 都是显式有限集合；每个 next action 都属于 A，
+空数组合法且只表示“允许重新求值的候选”，不是已获得的执行能力。任何表外 action、未知分支、
+必需事实缺失/不可读或规则求值异常均不得返回 ready。闭合只表示标准执行器不会走出已声明动作及
+重评估边，不表示外部状态有限、所有现场均可自动恢复，也不追求通用动作 DSL。
+
+标准 action 固定为以下 9 个；DryRun 是同一 action 的 `preview=true`，不新增 family：
+
+| action | readyClass | 独立规则摘要 |
+|---|---|---|
+| `SCAN` | `SCAN_READY` | 只授权有界证据写入和现场观察，不授权恢复 mutation；一般观察不能代替 RECOVER preview 的执行资格判定 |
+| `VERIFY` | `VERIFY_READY` | 创建/安装/shadow/dump/boot/freeze/finalize；NoBoot 只产 rehearsed，不得 Promote |
+| `REVERT_CREATE` | `VERIFY_READY` | committed T1、live=T1 candidate、T1 quarantine=T1 base；创建独立 T2，Confirm 另走用户 apply |
+| `PROMOTE` | `PROMOTE_READY` | preview/execute 共用 planner 和 lifecycle owner；execute 额外要求锁与用户 apply，且每个 rename 前重评 |
+| `POSTCHECK_LIVE_CANDIDATE` | `POSTCHECK_READY` | promoted、activated identity、probe plan、attempt/intent；passed 只给重评 COMMIT 的资格 |
+| `COMMIT` | `COMMIT_READY` | 首次要求 activated shape/ownership、当前 passed live-candidate attestation 和 host binding；already-committed retry 只修 journal/entry/active，不重验旧 live |
+| `RECOVER` | `RECOVERABLE_READY` | 直接映射有限 recovery planner action；manual→model-required，committed→deny 并给 REVERT_CREATE preview |
+| `CLOSE_FAILED` | `RECOVERABLE_READY` | 独立人工出口：supported schema + failed + manual + candidate 不存在 + live 存在 + 用户授权；**不要求 live=base，绝不修改 live** |
+| `POSTCHECK_LIVE_BASE` | `RECOVERABLE_READY` | 与物理恢复分开：rolled-back、无更新 owner、live 精确匹配 base、probe/evidence 可执行；运行后再过独立 validator |
+
+终态 Restore/Rollback retry 同属 RECOVERABLE，但必须区分 noop、entry repair 和 health-repair；
+有更新 owner 时不得重探旧 live 或覆盖新 entry。ready 列表只是 family 能力目录，不是一张批量
+通行证；Confirm 内部仍须在每个副作用边界重新求值。
+
+输出 envelope 另遵守：
+
+- `reasonCode` 只允许 `OK / ALREADY_TERMINAL / INVALID_ACTION / INVALID_CONTEXT / LOCKED /
+  SCHEMA_UNSUPPORTED / PHASE_CONFLICT / OWNER_CONFLICT / APPLY_AUTHORIZATION_MISSING /
+  EVIDENCE_MISSING / EVIDENCE_INVALID / POSTCHECK_REQUIRED / IDENTITY_MISMATCH / FOREIGN_DRIFT /
+  RECOVERY_AMBIGUOUS / HOST_BINDING_INVALID / PROBE_PLAN_INVALID / CLOSE_FAILED_NOT_APPLICABLE /
+  LIVE_BASE_HEALTH_FAILED / EVALUATION_UNKNOWN`。
+- `facts` 只允许 `txnId / phase / activeOwner / liveIdentity / candidateIdentity / hostBinding /
+  evidenceStatus`；`lastDurableStep` 和各事实值按 action 子规则收紧，不能把任意异常文本当控制字段。
+- `missingEvidence` 只允许 `VERIFICATION_REPORT / CANDIDATE_IDENTITY / BASE_IDENTITY /
+  LIVE_CANDIDATE_ATTESTATION / LIVE_BASE_ATTESTATION / HOST_DESCRIPTOR / PROBE_PLAN /
+  APPLY_AUTHORIZATION / RECOVERY_INTENT`；`allowedNextActions` 每项只含 `{action, preview}`。
+- 每动作规则表固定求值顺序和 primary reasonCode 优先级；不得靠正则解析 planner 的自由文本
+  errors/reason 来拼 code，应让内部 planner 返回结构化代码并复用现有 planner/validator。
+- apply 仍是外层用户专用入口的授权信号，PowerShell 不声称能证明人的意图。本阶段不新增另一套
+  授权协议；readiness 只机械检查该信号是否存在，并与 action、txn、preview 和当前 plan 重新绑定。
+- host 条件固定为 `currentHostDescriptor == approvedHostDescriptor`，无法唯一解析即
+  `HOST_BINDING_INVALID`；probe plan 的可实例化不等于语义充分，充分性仍由 Skill/模型判断。
+
+#### B. 插件 ↔ 模型接管循环
+
+```text
+模型提出目标与计划
+  → 脚本从当前磁盘重新评估 AutoUpgradeReady(action)
+    → ready：执行一个有界标准步骤 → 写后验证并返回事实/下一状态 → 重新评估
+    → deny：拒绝并报告硬约束
+    → model-required：紧急停车并保留现场
+      → 模型以已有权限进行非标准排查、修复与指挥
+      → 脚本重新读取现场并评估，不能凭模型“已修好”的声明恢复标准操作
+```
+
+live-base 健康失败意味着标准流程已经终止，不应由脚本自行创建新事务继续升级或假定旧事务可以
+自然重试。模型接管后，可以调查、改变计划或放弃，但重新进入标准流程前必须重新满足某个
+`AutoUpgradeReady(action)`。因此 `newer terminal owner` 不应成为预期闭环内的常规状态；它主要是
+用户中断、另一 Agent/进程或旧命令在新事务完成后重试时需要识别的漂移边界。
+
+脚本在下列有副作用边界重新检查，而不是承诺持续监控整个文件系统：获取锁后任何写入前、写
+intent 前、每次 rename 前、外部进程或 probe 返回后、Commit/终态发布/旧事务重试前。检查失败
+立即停止新的副作用，报告最后完成步骤与漂移事实；不得自动覆盖 foreign live。该机制是有限采样，
+不宣称解决 ABA。
+
+#### C. 证据可追加性与 transaction manifest 的后续覆盖范围
+
+证据是否可追加不能在执行前被二元保证。已知静态阻断可提前 deny；其余情况由 transaction
+manifest 的 intent、steps、证据引用和写后逐资源事实处理。raw/main/tx/journal 的部分持久化必须分别
+呈现，不能用一个 `appendable=true/false` 推断整个动作成功或失败。首个 intent 无法持久化时不得
+发生后续生产副作用；terminal 缺失只表示尚无完成证明，不直接等同于事务结构损坏。
+
+既有 transaction manifest 已覆盖 Promote/Rollback、pending→final 和磁盘恢复，但下列“应覆盖而未
+覆盖”的部分列入下一小阶段施工范围，具体实现顺序在施工任务中拆分：
+
+1. 为 Postcheck 登记本轮 intent/attempt，并把 raw、主 attestation、tx reference、写后 validator
+   纳入同一 finalizer；候选两条入口和 fresh/existing live-base 必须使用同一成功判据。
+2. 为所有非只读动作补齐独立 schema 前置门，Postcheck 与 Commit 不得相互代偿；前置拒绝必须结构化
+   返回，不能落入会写 failure entry 的通用 catch 而制造新副作用。
+3. 将 readiness 输出、模型接管原因和允许返回的标准动作接入 Skill runbook；模型可建议非标准操作，
+   但不得自行填写 ready、readyToPromote、gatePassed 或 attestation 授权字段。
+4. 保留执行器第二次 recovery planning、Revert 连续性重读、候选 fresh hash 与 intent→rename→Save
+   顺序；合并的是判据与 finalizer，不是删除磁盘复查或另建事务框架。
+
+`AutoUpgradeReady(action)` 给宿主安装身份与 executor 部署提供了统一的检查和交还位置，但不自动
+解决 HostDescriptor 分裂、证据新鲜度、部署固定路径空窗或 N/N+1 共存；这些仍按各自议题单独
+评估，不能借 readiness 宣告顺带完成。
 
 ### 3.6 快照与回滚
 
@@ -960,6 +1072,108 @@ R11 是 Kimi-K3.1-Pro 审查后的纯质量收束，不重开 A/B、本体升级
 - 未执行真实 Verify/Switch/Commit/Revert，未 push/tag。
 
 ---
+
+### 9.5 下一阶段施工前任务：AutoUpgradeReady 与安全收束（已施工，见 §9.6）
+
+独立有限性审查的结论为**有条件可行**：六个 family 足以覆盖当前标准动作，但必须固定 §3.5.4
+的 9 个 action，并把 CloseFailed、live-base health-repair、already-committed retry 分开处理。
+本阶段不实现完整 N/N+1 handoff、CandidateArtifactSnapshot、工具级 A/B 或 M2，也不把 readiness
+做成复制所有 planner 的集中式 god function。
+
+| # | 技术路线 | 验收目标 | 施工前测试 |
+|---|---|---|---|
+| **R12.1 输入、隐私与证据读取硬化** | 完整 JSON 尽量 parse 后复用结构化脱敏；嵌入文本遇容器型敏感值采用保守遮蔽，禁止平衡括号正则。补 `X-API-Key/X-Auth-Token`，保留 publicKey/accessKeyId/tokenCount。依赖名在拼路径前校验并标 broken/invalid-name。Evidence 用一次 identity snapshot 同时派生 manifest/ownership；Scan 透传 retention malformed 计数。 | object/array/nested 与 header sentinel 在 SafeText/SafeValue 和至少 journal/report/CLI 各一类落点均不可见；非法依赖名不读取越界路径且不判 present；7 个 allowlist 文件在 attestation 中只哈希 7 次且指纹向量不变；report/CLI 均返回准确 `retentionMalformedSkipped`。 | `SafetyHygiene.Tests.ps1` |
+| **R12.2 AutoUpgradeReady 封闭 envelope 与动作规则** | 新增轻量 readiness 模块和 `Get-AutoUpgradeReadiness`，实现 §3.5.4 的 9 action、6 family、三 decision、固定字段/reasonCode/next 闭包；复用现有 planner/validator，readiness 自身零业务写入。CloseFailed、health-repair、committed retry 使用独立分支，preview 与 execute 不共享 apply 结论。 | 9 个 action 均返回合法 envelope；表外 action/未知事实/求值异常不 ready；next 全在集合内且可为空。CloseFailed 允许 foreign live 但不改 live；rolled-back + 无更新 owner + live=base 可健康重入；committed retry 不要求 fresh evidence；ready 仅配 OK/ALREADY_TERMINAL 且 missingEvidence 为空。 | `Readiness.Tests.ps1` |
+| **R12.3 统一 HostDescriptor 与证据新鲜度** | 以 `Resolve-AutoUpgradeHostDescriptor` 从实际 executable 所属安装解析 version/source/packageRoot/node/pnpm，贯穿 Scan/Verify/Gates/Postcheck/Commit；显式 DshCommand 不得回退 ambient。attestation writer 收同一 descriptor，planHash 绑定 version/source/packageRoot 并升 suite v3；validator/Commit 重查当前 host。 | 双 fake host A/B 全链路只选 B；显式 host 无所属版本时 fail closed。同 executable 路径版本改变、host-A exe+host-B version、raw/main source 不一致均使证据无效并阻止 Commit；正常同安装证据仍通过，旧 suite v2 必须重跑。 | `HostIdentity.Tests.ps1` |
+| **R12.4 transaction manifest 补齐与标准动作集成** | 为 Postcheck 登记 attempt/intent，raw/main/tx reference 与写后 validator 共用 finalizer；候选两入口和 fresh/existing live-base 同判据。所有非只读动作独立 schema 门，前置拒绝结构化返回。恢复保留第二次 planner；health-repair 不要求手工重设 active，异常计时应在外层 finally。 | future schema 的 Postcheck/Commit 在零新 host/evidence/record/rename 下拒绝；Gate=true+fresh validator=false 时两候选入口均不 passed/next Commit，fresh live-base 不 passed 而转 ATTENTION；自然健康重试不再 ok noop；写证据异常 healthMs>0 且 total=physical+health。 | `ManifestReadiness.Tests.ps1` |
+| **R12.5 executor deployment readiness（不含 N/N+1）** | `deployScripts()` 返回结构化 ready/published/path/hash/error，不再只给 string/null；apply 仍保持 skill provider 可注册，但 provider.get 必须向模型明确 `EXECUTOR_NOT_READY/model-required`，禁止把 stale executor 当当前版本。保留 source/target/staging 校验和旧树保护，不引入版本化部署。 | 正常部署 ready=true 且 runbook 无告警；只读 Home/无效源/目标写入失败时 ready=false，旧树与 stamp 不被伪造，provider 注册仍成功但 get 返回明确非 ready 指引；现有部署回归全绿。本项不宣称固定 rename、并发 mount 或 N/N+1 已解决。 | `registrar.test.mjs` 新增用例 |
+
+施工顺序为 **R12.1 → R12.2 → R12.3 → R12.4 → R12.5**；R12.4 依赖前两项的
+readiness 与 HostDescriptor，R12.5 可独立收尾。所有测试先因功能不存在或现有缺陷失败，再允许
+修改生产代码；不得通过删除断言、降低身份/证据要求或把 model-required 改成自由文本来求绿。
+现有 **1,373 条 PowerShell 断言 + 17 个 Node 测试**为回归基线。版本号在实现与交付内容确定后
+按协作规范核定，本阶段不预改版本。
+
+#### 9.5.1 施工前红灯记录（已完成）
+
+| 测试 | 当前结果 | 红灯所证明的缺失/缺陷 |
+|---|---|---|
+| `SafetyHygiene.Tests.ps1` | **39 断言：21 失败 / 18 通过** | 容器型凭据与两种 header 漏脱敏、非法依赖名越界读取并误判 present、attestation 将 7 文件哈希 14 次、Scan 未透出 2 个 malformed artifacts |
+| `Readiness.Tests.ps1` | **1 失败（功能缺失提前结束）** | `AutoUpgrade.Readiness.psm1` 尚不存在；功能实现后执行完整 9-action envelope 与特殊分支矩阵 |
+| `HostIdentity.Tests.ps1` | **7 失败（功能缺失提前结束）** | 公共 HostDescriptor resolver、writer/validator 的 `-HostDescriptor` 和 suite v3 尚不存在；功能齐备后执行 36 条断言 |
+| `ManifestReadiness.Tests.ps1` | **47 断言：32 失败 / 15 通过** | future schema 可 Postcheck/Commit、Gate=true+fresh validator=false 可误报 passed、fresh live-base 误判健康、自然重试 noop、异常 healthMs=0、无 Postcheck attempt/intent |
+| `registrar.test.mjs` | **20 测试：3 失败 / 17 通过** | 部署仍返回 string/null，失败对模型不可见，无效源没有结构化 readiness；17 个既有测试保持通过 |
+
+测试自身已复核：`22/22` 个 PowerShell 测试文件解析通过，`node --check test/registrar.test.mjs`
+通过，`git diff --check` 通过。漂移场景使用可执行 `.cmd` fake host；异常计时在 probe 后注入
+attestation 写失败，不把前置拒绝误计为 health work。`test/fixtures/fake-host/` 只提供测试专用的
+所属安装、版本、node/pnpm 入口，不给生产代码增加测试特判。既有 `Gates.Tests.ps1` **73/73** 与
+`Rehearsal.Tests.ps1` **24/24** 已在该 fake host 下通过。
+
+本阶段只修改开发计划、测试与测试夹具，**没有修改生产代码，没有 commit/push，也没有运行完整
+Run-All 来制造预期的整组红灯**。施工者应先逐项让上述新测试转绿，再执行完整回归和交付阶梯。
+
+### 9.6 R12 施工记录（`0.1.2-rc.6`，本地待验收）
+
+R12 已按 **R12.1 → R12.2 → R12.3 → R12.4 → R12.5** 完成施工，没有新增需求面，也没有把
+readiness 做成复制全部 planner 的集中式决策器。新增模块 `AutoUpgrade.Readiness.psm1` 只做
+逐动作投影，复用 Promote/Recovery planner、schema 门、Postcheck validator、生命周期清点与
+现有 finalizer。
+
+| # | 结果 | 验证 |
+|---|---|---|
+| R12.1 | 完整 JSON 先结构化脱敏，嵌入文本的容器值由确定性扫描遮蔽；覆盖 `X-API-Key`/`X-Auth-Token`；依赖名先校验再拼路径；attestation 单次 identity snapshot；Scan 报告/CLI 透出 malformed 计数 | `SafetyHygiene.Tests.ps1` **39/39** |
+| R12.2 | 新增 `Get-AutoUpgradeReadiness`：9 action、6 family、三 decision、固定 reasonCode/facts/next 闭包；CloseFailed、live-base health-repair、committed retry 独立分支；readiness 零业务写入 | `Readiness.Tests.ps1` **352/352** |
+| R12.3 | `Resolve-AutoUpgradeHostDescriptor` 从 executable 所属安装解析完整 descriptor；显式命令 fail closed；writer/validator/Commit 绑定同一宿主；suite 升 v3，planHash 绑定 version/source/packageRoot | `HostIdentity.Tests.ps1` **36/36** |
+| R12.4 | Postcheck 先落 `postcheck-intent`（attemptId）再探针，raw/main/tx reference 同 id；写后 validator 与 probe 共同判定成功；future schema 独立门；漂移停 ATTENTION 不回滚 foreign live；live-base 自然重试与异常计时修复 | `ManifestReadiness.Tests.ps1` **49/49** |
+| R12.5 | `deployScripts()` 返回 `ready/published/path/sourceHash/targetHash/error`；失败保留旧树与 stamp、仍注册 provider，并在 runbook 追加 `EXECUTOR_NOT_READY / model-required` | `registrar.test.mjs` 新增 3 例，全组 **20/20** |
+
+实现要点：
+
+- 脱敏不再依赖平衡括号正则：纯 JSON 走 `ConvertFrom-Json` 后复用结构化投影；混合文本由
+  `Hide-AutoUpgradeJsonContainerSecrets` 逐字符扫描字符串/转义与嵌套深度，未闭合容器遮蔽到
+  文本末尾（只会多遮，不会漏遮）。
+- `Get-ProfileDependencies` 对每个声明名先执行 npm 包名校验；非法名生成
+  `present=false / kind=invalid` 的结构化条目，`Test-PluginCompatibility` 返回
+  `broken + invalid-name`，全程不触达越界路径。
+- readiness 的 schema 前置门优先于 phase/evidence 分支；`ready` 只允许 `OK`/
+  `ALREADY_TERMINAL` 且 `missingEvidence` 为空，否则在 envelope 构造函数内降级为 deny。
+- Postcheck 成功判据统一为 `gate.ok && freshValidator.ok`。候选两入口、Restore/Switch
+  终态重试与 live-base 探针都走同一判据；probe 成功但写后身份漂移时只写 ATTENTION，
+  不把已变为 foreign 的 live 强行回滚。
+- host descriptor 的 `node`/`pnpm` 缺失不伪造：只记录实际存在且属于该安装的入口；显式
+  `-DshCommand` 无所属 `package.json` 时直接失败，不回退 ambient。
+
+施工中对既有测试/契约的必要修正（均为夹具或版本契约维护，未删除断言、未降低身份/证据要求）：
+
+1. `Evidence.Tests.ps1`：suite 当前版本断言由 2 改为 3；未知 suite 篡改值改为 4。原因是
+   R12.3 明确把探针套件升级为 v3，旧 v2 证据必须重跑。
+2. `HostIdentity.Tests.ps1`：修正 candidate 路径为 `shadow/<txnId>/home/...`，并让每个场景
+   使用独立 data home。原夹具会让所有提交先撞路径上下文或多 owner 闸门，测不到宿主绑定。
+3. `ManifestReadiness.Tests.ps1`：漂移 launcher 改为位于带所属安装的 fake-host 副本中，
+   符合 R12.3「显式命令 fail closed」；异常注入点更新为新的 live-base writer 调用。
+4. `Evidence.Tests.ps1`、`Revert.Tests.ps1`、`Workflow.Tests.ps1`：Postcheck 使用显式
+   `-DshCommand` stub 的场景，Commit 传入同一 stub；这正是 R12.3 的宿主一致性要求，而非放宽。
+5. `Mutation.Tests.ps1`：guard 删除锚点更新为新的 Commit health 校验文本。
+6. `contract.test.mjs`：打包文件数基线 25→26，并把 `AutoUpgrade.Readiness.psm1` 加入必需
+   运行面清单。
+
+本地验证（2026-10-30）：
+
+- `pwsh -File test/ps/Run-All.ps1`：22/22 文件、**1,849/1,849 断言**、exit 0。
+- `node --test "test/*.test.mjs"`：**20/20**，exit 0。
+- 36 个 PowerShell 源码/测试文件 `[Parser]::ParseFile` 全部通过；`node --check` 与
+  `git diff --check` 通过。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.6.tgz`：26 文件，SHA-256
+  `071664C87C1C15A3575B8B5B32394C907742C14D35B7BAC02B612F6DDA58405F`（`npm pack
+  --ignore-scripts`，未安装）。
+
+未完成/待出品人：
+
+- 未安装到 Web/Desktop，未做 Web RPC 实机验证；按交接要求停在验收前。
+- 未 push、未打 tag；commit 由本地完成后在简报中给出。
+- 不宣称 M1/M2/M3/M4 或 N/N+1 已完成；ROADMAP 残留项（固定路径 rename 窗口、ABA、
+  工具级 A/B 等）保持不变。
 
 ## 10. 事实清单（本计划依据，可复核）
 

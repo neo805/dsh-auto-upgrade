@@ -6,7 +6,7 @@ $ErrorActionPreference = 'Stop'
 
 $root = Join-Path $PSScriptRoot '..\..'
 $sourceScripts = Join-Path $root 'scripts'
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 Import-Module (Join-Path $sourceScripts 'lib\AutoUpgrade.Core.psm1') -Force
 Import-Module (Join-Path $sourceScripts 'lib\AutoUpgrade.Artifacts.psm1') -Force
 Import-Module (Join-Path $sourceScripts 'lib\AutoUpgrade.Evidence.psm1') -Force

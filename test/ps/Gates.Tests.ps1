@@ -9,7 +9,7 @@ if (-not (Test-Path $modulePath)) { Write-Host "FAIL: gates module not found" -F
 Import-Module $modulePath -Force
 $gatesModule = Get-Module AutoUpgrade.Gates
 
-$stub = Join-Path $PSScriptRoot '..\fixtures\fake-dsh.cmd'
+$stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-gate-' + [guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 
