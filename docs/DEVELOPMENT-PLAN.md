@@ -7,6 +7,7 @@
 > R9 审查与任务设计）· DeepSeek-V4.1-Flash-1017 · 2026-10-26（R9 施工）
 > · DeepSeek-V4.1-Flash-1017 · 2026-10-27（R10 施工与交付；R11 施工）
 > · moonshotai-Kimi-K3.1-Pro · 2026-10-27（AutoUpgradeReady(action) 与模型接管循环讨论）
+> · moonshotai-Kimi-K3.1-Pro · 2026-10-31（R14 代码审查、任务设计与施工前红灯测试）
 >
 > 本计划只回答「怎么做」。需求边界、决策门与验收标准以需求文档为准；两者冲突时，
 > 需求文档胜，并回改本文。
@@ -1340,6 +1341,135 @@ R13 按 **R13.1 → R13.2 → R13.4 → R13.5 → R13.3 → R13.6 → R13.7** �
   `CC173D70…8BF1`，`auto-upgrade-skill disabled: true`，执行器 stamp 仍为 rc.8。
 - 外部交付证据：`$DSH_HOME/auto-upgrade/reports/rc8-delivery-evidence.json`。
 - 未执行真实 Web/Desktop 升级事务，未 push/tag；Web 宿主保持运行，Desktop 等待出品人重启验收。
+
+### 9.10 R14 施工前任务：恢复与证据边界收束（已施工，见 §9.11）
+
+R14 来自 Kimi-K3.1-Pro 对 rc.8 的全量代码审查与三路并行复核。审查覆盖 12 个生产脚本/模块、
+注册器及主要测试。结论是**先修高置信的授权、恢复与证据失真，再做局部效率优化**；不把安全边界上的
+新鲜身份/内容重读当成冗余，也不安排独立的大规模性能或恢复框架重写。A/B、本体升级、双端编排、
+自更新、N/N+1 与固定路径部署改造均不在本轮范围内。
+
+现有回归基线已在修改生产代码前重新执行：Node **21/21**；PowerShell **27/27 文件、1,995/1,995
+断言**，exit 0。以下新测试均已单独运行并取得预期红灯；施工者不得通过删除断言、放宽身份/owner/
+证据要求或改变测试期望来求绿。
+
+| # | 技术路线 | 验收目标 | 施工前测试 |
+|---|---|---|---|
+| **R14.1 Restore 的关闭与预览结果必须如实** | CloseFailed 使用独立 outcome：`aborted` 只表示人工关闭事务，`status=closed-unverified`、`liveHealth=unknown`，清 active 后 state/entry 均为 ATTENTION，不再把 foreign live 写成“IDLE/生产未动/生产面可用”；普通 candidate abort 保持原文案。DryRun 按 planner action 返回 `canExecute`，manual/committed 为 false + exit 2，noop/可执行恢复为 true；`-DryRun -CloseFailed` 作为参数冲突 exit 3。 | foreign live 字节不变、record=aborted、active 清空，但 JSON/state/entry 不暗示健康且明确需人工核验；普通 abort 仍回 IDLE。manual/committed DryRun 与真实执行同拒，所有 DryRun 的 tx/state/journal/entry 零写入，参数冲突有结构化结果。 | `CloseFailedOutcome.Tests.ps1`；`RestoreDryRun.Tests.ps1` |
+| **R14.2 Promote 补偿只依赖 quarantine 证明** | `Test-AutoUpgradeQuarantineMatchesBase` 改为只读取 quarantine 的一次 identity snapshot，继续同时证明 base manifest 与 base ownership；不再通过会枚举 live/candidate 的全资源 fingerprint helper。保留两次 rename 前的现有身份重证和失败记录语义。 | 第二次 rename 失败且 candidate-only identity read 抛错时，仍能恢复 proven base：phase=rolled-back、live 为原字节、quarantine 被消费、candidate 留在隔离区。quarantine 本身漂移仍不得恢复。 | `PromoteCompensation.Tests.ps1` |
+| **R14.3 首次 COMMIT 与 executor 共用身份前置门** | 抽取首次 Commit 的共享 preflight，供 readiness 与 `Complete-Transaction` 同用： activated shape（live 存在、candidate 不存在、quarantine 存在）、live=candidate、quarantine=base 与当前健康证据缺一不可；committed retry 继续走独立分支，不重验旧 live。ownership-v1 同时匹配 base/candidate 时按 phase/scene 归类：rolled-back→base、promoted→candidate，不扩大接受 foreign ownership。 | valid attestation 下缺 quarantine、candidate 重现、quarantine drift 均使 readiness deny/IDENTITY_MISMATCH 且 executor 同拒、tx 零写入。runtime-only candidate 可保持 manifest 不同而 ownership 相同，rolled-back 能健康重入，promoted 仍识别 candidate。 | `CommitReadiness.Tests.ps1` |
+| **R14.4 readiness 封闭输出与 preview/apply 去重** | recordPath 重读失败直接 deny/EVALUATION_UNKNOWN，禁止回退旧对象授权；以统一求值边界把 state/inventory I/O 异常收敛为封闭 envelope。所有 mutating action 复用同一 apply-required 判定：`preview=true` 不要求 apply，execute 必须要求；noop/terminal 特殊路由不变。 | 损坏的 persisted record 即使持有合法旧 committed 对象也不能 ready；REVERT_CREATE、RECOVER、POSTCHECK_LIVE_BASE 遇 malformed state 均返回合法 deny envelope 且零写入。COMMIT、mutating RECOVER、CLOSE_FAILED 的 preview 无 apply 可 ready，execute 无 apply 必拒，授权 execute 正路径不变。 | `ReadinessContract.Tests.ps1`；`CommitReadiness.Tests.ps1` 的 COMMIT preview 用例 |
+| **R14.5 SemVer 分裂比较器 fail-closed** | 删除会把 `> =` / `< =` 归一成 `>=` / `<=` 的宽松预处理，使用一条明确的 token 解析路径：合法 `>= 1.2.3` 仍接受，独立 operator 后的 operand 不得是另一个 operator 或 `=...`。不是只删二次合并循环；根本问题是空格归一化改变了 token 边界。 | `> = 1.2.3`、`< = 2.0.0` 及其无空格 operand 变体均抛错，compatibility 返回 unknown/invalid-range；现有合法比较器、caret/tilde、partial 与 prerelease 矩阵不回归。 | `SemVerBoundary.Tests.ps1` |
+| **R14.6 快照 manifest 形状严格校验** | `Test-SnapshotIntegrity` 在遍历前验证 manifest 与 `files` 集合形状；逐项验证 path/hash，`stored` 若存在必须为真实 JSON boolean。 malformed JSON/结构错误统一返回 `ok=false` 与 mismatches，不抛异常、不做零检查通过。空 files、合法 hash-only 与 stored 正常项保持兼容。 | `{}`、files=null/标量/对象、缺 path/hash、非法 hash、stored:'false'、损坏 JSON 全部 fail-closed；空 files 与合法 hash-only 仍 ok，正常文件通过、篡改仍失败。 | `SnapshotManifest.Tests.ps1` |
+| **R14.7 executor 发布与旧备份清理拆分错误域** | tree + stamp 已成功发布后固定 `ready=true / published=true / targetHash=sourceHash`；旧 backup 删除失败仅写入独立 `cleanupError`，不得覆盖发布 readiness 或触发 EXECUTOR_NOT_READY。staging/target/stamp 校验及 stamp 失败恢复旧树的规则保持不变。 | 只注入 backup `rmSync` 失败时，新 tree/stamp 保留且 provider 无 NOT_READY，cleanupError 可见；现有 stamp 写失败回滚、无效源保护旧树测试继续通过。 | `registrar.test.mjs` 新增 backup-cleanup 用例 |
+
+施工顺序建议为 **R14.1 → R14.2 → R14.3 → R14.4 → R14.5 → R14.6 → R14.7**。R14.3 先建立
+共享 Commit preflight，R14.4 再收统一求值/授权边界，避免继续复制分支；R14.5～R14.7 相互独立。
+本阶段只修上述边界，不顺带合并 Switch/Restore 全部恢复编排，不引入跨调用身份/证据缓存，也不改变
+Postcheck suite、transaction schema 或 verification report schema。
+
+#### 9.10.1 施工前红灯记录（已确认）
+
+| 测试 | 当前结果 | 红灯所证明的缺失/缺陷 |
+|---|---|---|
+| `CloseFailedOutcome.Tests.ps1` | **21 断言：9 失败 / 12 通过** | foreign live 被写成健康 IDLE，state/JSON 无 unverified 语义；普通 abort 对照通过 |
+| `RestoreDryRun.Tests.ps1` | **45 断言：10 失败 / 35 通过** | manual/committed DryRun 假成功、CloseFailed preview 未拒绝、正路径缺 canExecute；零写入断言通过 |
+| `PromoteCompensation.Tests.ps1` | **7 断言：4 失败 / 3 通过** | candidate-only 读取故障阻断 proven quarantine 补偿，live 缺失；故障注入与隔离 candidate 控制通过 |
+| `CommitReadiness.Tests.ps1` | **24 断言：10 失败 / 14 通过** | 首次 COMMIT 缺 activated shape/base 证明、same-ownership 误分类、COMMIT preview 错要 apply；valid executor/identity 对照通过 |
+| `ReadinessContract.Tests.ps1` | **72 断言：23 失败 / 49 通过** | 损坏记录回退旧对象、preview/apply 漂移、三类 state I/O 异常逃逸；封闭 envelope 与 execute 控制通过 |
+| `SemVerBoundary.Tests.ps1` | **14 断言：7 失败 / 7 通过** | `> =` / `< =` 被误接受到 compatibility=ok；合法空白与正常 compatibility 对照通过 |
+| `SnapshotManifest.Tests.ps1` | **33 断言：19 失败 / 14 通过** | 多类畸形 manifest 零检查通过或抛错，字符串 stored 被宽松转型；空/hash-only/正常/篡改对照通过 |
+| `registrar.test.mjs` | **22 测试：1 失败 / 21 通过** | 只删旧 backup 失败就把已发布新 tree/stamp 错标 NOT_READY；21 个既有 Node 用例保持通过 |
+
+合计 **216 条新 PowerShell 断言：82 失败 / 134 通过**，另有 **1 个 Node 用例**按预期失败。
+初次夹具运行只修正了测试自身问题（普通 abort 的 tx 后缀匹配、tilde 合法对照版本、快照 RawJson 可选参数
+与 Core 导入），未改生产代码或降低断言。新增测试后不再运行完整 Run-All 制造整组红灯；施工者应先逐项
+转绿，再执行完整回归与协作规范的交付阶梯。
+
+#### 9.10.2 本轮审查但不进入 R14 的项
+
+- **保留的安全复查**：Promote/Verify 在不同副作用边界重复 candidate-content、manifest 与 ownership
+  哈希有独立威胁模型；没有测量与安全等价证明前不合并。Postcheck 的有限采样也不宣称解决 ABA。
+- **后续小优化候选**：attestation 同毫秒命名冲突、readiness 同次双验证与 entry inventory 双读、
+  CLI OutputPath 成功路径双序列化、SemVer 同次重复解析、Gate 长逻辑行 carry 的近 O(n²) 拼接。
+  这些均有明确局部路线，但优先级低于本轮授权/恢复正确性；处理时须用调用计数或分配基准证明收益。
+- **后续维护性候选**：Switch/Restore outcome、CLI home/host/Postcheck failure 窄 helper、retention
+  时间戳解析骨架、Node 三模式 fixture 与可选 PS 并行/计时。默认串行测试与 CLI 子进程隔离仍是回归
+  基线，不为吞吐牺牲隔离。
+
+### 9.11 R14 施工记录（`0.1.2-rc.9`，本地待验收）
+
+R14 按 §9.10 的红灯与顺序完成，没有新增产品面，也没有放开任何身份、owner、证据或授权要求。
+版本按协作规范只递增 rc 序号；transaction v5、report v3、attestation v1 / suite v3 均不变。
+
+| # | 落地结果 |
+|---|---|
+| R14.1 | CloseFailed 使用独立 outcome：`status=closed-unverified`、`liveHealth=unknown`、state/entry 为 ATTENTION，live 未验证且未修改；普通 abort 保持 IDLE。Restore DryRun 返回 `canExecute`，manual/committed exit 2，正常恢复预览 exit 0，`-DryRun -CloseFailed` 在取锁/写入前 exit 3。 |
+| R14.2 | `Test-AutoUpgradeQuarantineMatchesBase` 只读取 quarantine 的一次 identity snapshot，同时核对记录的 base manifest 与 ownership；candidate-only 读取故障不再阻断 proven base 补偿。 |
+| R14.3 | 新增 `Get-AutoUpgradeCommitPreflight`，readiness 与 `Complete-Transaction` 共用 activated shape、双 ownership 与 live-candidate 证据门；committed retry 独立。ownership 同时匹配时按 phase/scene 归类。 |
+| R14.4 | recordPath 缺失/不可读直接返回封闭 deny；统一 try 边界把 state/owner I/O 异常收敛为 EVALUATION_UNKNOWN；所有 mutating action 共用 `Test-ReadinessAuthorized`，preview 不需要 apply。 |
+| R14.5 | 删除会把 `> =` 归一成 `>=` 的空格预处理；token 合并拒绝把 operator/`=...` 当作 operand，合法 operator 空白保持。 |
+| R14.6 | 快照完整性先校验 manifest/files 形状，再逐项验证扁平 path、64 位 hash 与真实 Boolean stored；畸形 JSON/结构返回 ok=false + mismatch，不抛错、不零检查通过。 |
+| R14.7 | executor tree+stamp 发布成功后固定 ready/published/targetHash；旧 backup 删除失败只写 `cleanupError`，不再把已发布执行器标成 NOT_READY。 |
+
+**兼容与测试维护**：唯一既有测试修正是 `Mutation.Tests.ps1` 的删守卫锚点随共享 Commit
+preflight 移动；变异仍删除同一健康门并应使 Evidence 套件变红，没有删除断言。CloseFailed 的
+JSON/state 语义、Restore DryRun 的 exit/canExecute 契约与 Commit 共享前置门属于对外可见行为，
+已同步 README、CHANGELOG、ROADMAP、决策表与 apply runbook；同时把 runbook 中过时的 suite v2
+表述校正为 v3。
+
+本地验证：
+
+- `pwsh -File test/ps/Run-All.ps1`：**34/34 文件、2,213/2,213 断言**，exit 0。
+- `node --test "test/*.test.mjs"`：**22/22**，exit 0。
+- 53 个 PowerShell 源码/测试文件 `[Parser]::ParseFile` 通过；`node --check` 与
+  `git diff --check` 通过。
+- 新增七组 PS 套件共 216 条断言由施工前 82 红全部转绿；既有断言的 +2 条来自
+  Readiness 套件随新语义实际执行到更多合法分支，没有删减断言。
+- 候选包 `dsh-auto-upgrade-0.1.2-rc.9.tgz`：26 文件，SHA-256
+  `C93384FA4CF6CCB0A9F347D067C8D9127EE5A26D984F64BE9ED9CAA5FC190FD3`。
+- 最终文档包同 26 文件，SHA-256
+  `697C983DA6B5966F6BD3DF35DEA28463BA0ED65ED3C46F625EC895CED9165E6D`；因包无法包含自身哈希，
+  该值与最终重装比对不写入包内，只记录在外部
+  `$DSH_HOME/auto-upgrade/reports/rc9-delivery-evidence.json` 和本计划。
+
+**Web 安装与实机**：
+
+- 备份 `$DSH_HOME/auto-upgrade/install-backups/20261031-120538-web/`（package + patch；
+  package SHA-256 `1A2628B5…67CDF`，patch `494FD313…38FD1`）。
+- 先按完整命令行确认 Web 宿主（`dsh.cmd web --no-open` 及其 node 子进程）后停止，安装候选包并
+  重启 launcher；26/26 预期文件齐全，25 个字节一致、`package.json` 语义一致，patch 哈希不变。
+- RPC 会话 `session-f9614caa-8efe-49cf-9ab9-143705beda36`：两个技能均可见，
+  `dsh-auto-upgrade.modelInvocable=true`、`dsh-auto-upgrade-apply.modelInvocable=false`。
+  只读扫描 `20261031-040915-722-scan.{json,md}`：`ok=true`、`status=completed`、
+  `gatesOk=true`、6 pending、2,824 ms；journal seq 260 `scan.end ok=true`，state `IDLE`，
+  无 active transaction，报告隐私检查通过，执行器 stamp 为 rc.9。
+- 最终文档包通过字节相同的 `dsh-auto-upgrade-0.1.2-rc.9-final3.tgz` 重装，避免 pnpm 对
+  同版本同路径 tarball 的缓存复用；最终 ROADMAP 增补两条已公示残留后再次打包重装，
+  26/26 一致，patch 仍为 `494FD313…38FD1`；最终宿主 HTTP 200 + `__DSH_BOOT__`。
+  最终 RPC 会话 `session-6429a702-c026-41a3-955c-d094376c7b4a` 再次完成只读扫描：
+  `20261031-041134-941-scan.{json,md}` 为 `ok=true`、`gatesOk=true`、6 pending、2,196 ms，
+  journal seq 266，隐私检查通过。Web 宿主保持运行供验收。
+
+**Desktop 安装**：
+
+- 备份 `$DSH_HOME/auto-upgrade/install-backups/20261031-120935-desktop-pre-rc9/`（package + patch）。
+- 候选包经 `plugin_manager` 安装，随后最终文档包以字节相同的 `-final3.tgz` 重装，
+  `application=applied`；26/26 预期文件齐全，25 个字节一致、`package.json` 语义一致。
+  patch 保持 `CC173D70…8BF1`，`auto-upgrade-skill disabled: true`，共享执行器 stamp 为 rc.9。
+- 未重启 Desktop，不宣称 Desktop 原生行为已验收；不把“已安装且 disabled”表述成产品出口验收。
+
+**其他证据与未执行项**：
+
+- `plugin_check`：48 个已安装插件中，本 bundle 无 finding；仅既有的无关
+  `dsh-excel-chat` peer 范围问题与 private/local 包未上架提示。
+- 外部证据 JSON 记录候选/最终包哈希、两端 26/26 比对、两次 RPC 扫描、journal、stamp 与
+  测试计数。
+- 未执行真实 Verify/Switch/Commit/Revert/CloseFailed 事务；未 push、未打 tag。
+  本地 commit 在完成本节与最终复核后生成，提交号写入交付简报。
+- 本轮末审查新识别、已写入 ROADMAP 但未施工的两项：CloseFailed 的 ATTENTION 会被下一次
+  clean scan 覆盖；executor backup 清理失败只报告一次、不自动重试。两者均不改变本轮
+  即时行为验收，留给下一轮设计，不在收尾阶段夹带实现。
 
 ---
 

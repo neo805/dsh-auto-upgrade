@@ -81,7 +81,8 @@ function Complete-RestoreOutcome {
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][int]$PhysicalMs,
         [Parameter(Mandatory = $true)][string]$Context,
-        [AllowNull()]$HostDescriptor
+        [AllowNull()]$HostDescriptor,
+        [switch]$ClosedFailed
     )
     $healthStatus = 'not-run'
     $healthMs = 0
@@ -116,7 +117,13 @@ function Complete-RestoreOutcome {
         if ($probed) { $healthMs = [int]$healthWatch.ElapsedMilliseconds }
     }
     $isAbort = [string]$Record.phase -eq 'aborted'
-    if ($healthStatus -eq 'failed' -or $healthStatus -eq 'unknown') {
+    if ($ClosedFailed) {
+        # CloseFailed is an administrative close, not a health or rollback proof. It must
+        # never reuse the routine candidate-abort wording for an unverified foreign live.
+        $phase = "ATTENTION（已关闭失败事务，live 未验证 $TxnId）"
+        $summary = "$Context；事务已按人工 -CloseFailed 关闭，live 未验证且未修改。"
+        $production = '现役目录未验证：没有证明它可用或等于原版。先人工/模型核验 live，再决定后续动作。'
+    } elseif ($healthStatus -eq 'failed' -or $healthStatus -eq 'unknown') {
         $phase = "ATTENTION（已物理回滚，健康复验失败 $TxnId）"
         $summary = "$Context；原版本目录已恢复，但恢复后健康复验未通过。"
         $production = '已物理恢复；生产健康未知。不要再次自动提升候选，先读 attestation 与 journal。'
@@ -135,6 +142,14 @@ function Complete-RestoreOutcome {
         -Evidence ($txEvidence + "`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now (Get-Date).ToString('o')
     if (-not $entry.written) { throw "restore entry ownership moved to '$($entry.skippedFor)'" }
+    if ($ClosedFailed) {
+        # Complete-AutoUpgradeTerminalState clears the active pointer by writing IDLE.
+        # Publish ATTENTION afterwards so the global cache cannot contradict the entry.
+        $null = Set-AutoUpgradeStateValues -DshHome $resolvedHome -Values ([ordered]@{
+                phase     = 'ATTENTION'
+                attention = 'close-failed-unverified'
+            })
+    }
     $rollback = $null
     if ([string]$Record.phase -eq 'rolled-back') {
         $rollback = [ordered]@{
@@ -153,11 +168,20 @@ function Complete-RestoreOutcome {
         HealthError  = $healthError
         Rollback     = $rollback
         Success      = ($healthStatus -ne 'failed' -and $healthStatus -ne 'unknown')
+        ClosedFailed = [bool]$ClosedFailed
     }
 }
 
 if (-not [string]::IsNullOrWhiteSpace($TxnId) -and ($TxnId -match '[\\/]' -or $TxnId -in @('.', '..'))) {
     Write-Result ([ordered]@{ ok = $false; phase = 'RESTORE'; error = 'invalid transaction id' }) 1
+}
+if ($DryRun -and $CloseFailed) {
+    # CloseFailed has its own terminal guards and is not represented by the ordinary
+    # recovery-preview action. Refuse the undefined combination before any lock or write.
+    Write-Result ([ordered]@{
+            ok = $false; phase = 'RESTORE'; status = 'conflicting-actions'
+            error = '-DryRun and -CloseFailed cannot be combined; preview the normal recovery plan or run CloseFailed explicitly'
+        }) 3
 }
 
 $hostDescriptor = $null
@@ -239,10 +263,19 @@ try {
     }
 
     if ($DryRun) {
-        Write-Result ([ordered]@{
-                ok = $true; dryRun = $true; changed = $false; txnId = $TxnId
-                phase = $record.phase; action = $plan.action; reason = $plan.reason
-            }) 0
+        # Preview must answer the same question as execution: can this planner action run?
+        # committed/manual are terminal or human-decision outcomes, not successful previews.
+        $executableActions = @('noop', 'abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')
+        $canExecute = [string]$plan.action -in $executableActions
+        $dryRunResult = [ordered]@{
+            ok = $canExecute; dryRun = $true; changed = $false; canExecute = $canExecute
+            txnId = $TxnId; phase = $record.phase; action = $plan.action; reason = $plan.reason
+        }
+        if (-not $canExecute) { $dryRunResult['status'] = 'not-executable' }
+        if ($plan.action -eq 'committed') {
+            $dryRunResult['next'] = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeRevert.ps1' -Arguments @('-TxnId', $TxnId, '-DryRun')
+        }
+        Write-Result $dryRunResult $(if ($canExecute) { 0 } else { 2 })
     }
 
     if ($plan.action -eq 'committed') {
@@ -325,12 +358,18 @@ try {
             }) 0
     }
 
-    $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行恢复" -HostDescriptor $hostDescriptor
+    $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs $physicalMs -Context "事务 $TxnId 已执行恢复" `
+        -HostDescriptor $hostDescriptor -ClosedFailed:$CloseFailed
     $stateChanged = $stateChanged -or [bool]$outcome.Entry.changed
-    Write-Result ([ordered]@{
-            ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
-            rollback = $outcome.Rollback
-        }) $(if ($outcome.Success) { 0 } else { 2 })
+    $final = [ordered]@{
+        ok = [bool]$outcome.Success; changed = [bool]$stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
+        rollback = $outcome.Rollback
+    }
+    if ($CloseFailed) {
+        $final['status'] = 'closed-unverified'
+        $final['liveHealth'] = 'unknown'
+    }
+    Write-Result $final $(if ($outcome.Success) { 0 } else { 2 })
 } catch {
     $message = $_.Exception.Message
     $actualPhase = if ($null -ne $record) { [string]$record.phase } else { 'RESTORE' }

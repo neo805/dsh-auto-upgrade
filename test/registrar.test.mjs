@@ -317,3 +317,49 @@ test("an invalid source makes readiness fail closed while preserving the known-g
     });
   }
 });
+
+test("backup cleanup failure does not negate a published executor", async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const pkg = await mkdtemp(join(tmpdir(), "au-cleanup-package-"));
+    try {
+      await cp(join(pkgRoot, "lib"), join(pkg, "lib"), { recursive: true });
+      await cp(join(pkgRoot, "package.json"), join(pkg, "package.json"));
+      await cp(join(pkgRoot, "skills"), join(pkg, "skills"), { recursive: true });
+      await cp(join(pkgRoot, "scripts"), join(pkg, "scripts"), { recursive: true });
+
+      const registrarPath = join(pkg, "lib", "index.js");
+      const originalRegistrar = await readFile(registrarPath, "utf8");
+      const cleanupAnchor = "rmSync(backup, { recursive: true, force: true });";
+      assert.ok(originalRegistrar.includes(cleanupAnchor), "backup cleanup injection anchor exists");
+      const injectedRegistrar = originalRegistrar.replace(
+        cleanupAnchor,
+        "throw new Error('injected backup cleanup failure');",
+      );
+      await writeFile(registrarPath, injectedRegistrar, "utf8");
+
+      // Change an otherwise valid source file so deployment must publish a new tree and reach
+      // backup cleanup. The tree and stamp are already durable when the injected failure fires.
+      const scanName = "Invoke-AutoUpgradeScan.ps1";
+      const sourceScanPath = join(pkg, "scripts", scanName);
+      const sourceScan = await readFile(sourceScanPath, "utf8");
+      const variantScan = sourceScan + "\n# backup-cleanup readiness fixture\n";
+      await writeFile(sourceScanPath, variantScan, "utf8");
+
+      const broken = await import(`${pathToFileURL(registrarPath).href}?case=backup-cleanup`);
+      const result = broken.deployScripts();
+      assert.equal(result.ready, true, "cleanup failure does not undo publication readiness");
+      assert.equal(result.published, true, "the new tree and stamp were published");
+      assert.equal(result.targetHash, result.sourceHash, "published target identity remains verified");
+      assert.equal(result.error, null, "cleanup failure is not a publication error");
+      assert.ok(result.cleanupError && /injected backup cleanup failure/.test(result.cleanupError), "cleanup failure remains visible separately");
+      assert.equal(await readFile(join(tmp, "auto-upgrade", "scripts", scanName), "utf8"), variantScan, "new executor remains deployed");
+      const stamp = await readFile(join(tmp, "auto-upgrade", ".scripts-version"), "utf8");
+      assert.ok(stamp.includes(result.sourceHash), "published stamp names the new source identity");
+      const skill = await broken.provider.get(broken.SKILLS[0].candidate);
+      assert.doesNotMatch(skill.content, /EXECUTOR_NOT_READY/, "a verified published executor is not described as stale");
+    } finally {
+      await rm(pkg, { recursive: true, force: true });
+    }
+  });
+});

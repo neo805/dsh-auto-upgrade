@@ -20,7 +20,7 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 4. 没有并发事务：`locks/upgrade.lock` 可获取，且当前 Home 没有第二个非终态事务。
    锁忙或 owner 不符时脚本返回 exit 3，不重试、不绕过。
 5. Commit 前必须有与当前 txn、live 身份、suite 和文件哈希匹配的 passed Postcheck
-   attestation（`boot-web-v1` suite version 2）；只有 CLI 的一段成功文本不算证据。
+   attestation（`boot-web-v1` suite version 3）；只有 CLI 的一段成功文本不算证据。
    带 token 的启动探针必须 200+marker，401 只允许作为无 token 的降级存活证据。
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
@@ -58,6 +58,8 @@ quarantine。T2 也必须过 Postcheck 才能 Commit。
 journal 或 state；Restore DryRun 只获取既有的事务锁。Switch/Restore DryRun 与真实动作
 使用同一 lifecycle ownership 判定；旧 owner、多 active 或 corrupt 现场不得预览成
 `canExecute=true`。失败时必须直接报告结构化错误，不要把 DryRun 失败当成已经发生生产变更。
+Restore DryRun 返回 `canExecute`：`manual` / `committed` 为 false 并 exit 2；只有可执行的
+恢复动作才 exit 0。`-DryRun -CloseFailed` 是未定义组合，脚本以 exit 3 拒绝。
 已 committed 的事务不能由 Restore 回退；按输出指引使用
 `Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun` 创建独立 T2。
 
@@ -77,9 +79,11 @@ CLI 同时返回 `physicalMs / healthMs / totalMs`，它们不是 AC-4 10 秒目
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -CloseFailed
 ```
 
-该动作只把事务收敛为 `aborted` 并清 active/entry，**绝不修改 live**；live 缺失或候选仍
-存在时它仍会拒绝。`changed` 表示任何已持久化变化（record/attestation/entry 等），
-不专指生产目录是否发生 rename。
+该动作只把事务收敛为 `aborted`、清 active 并重写 entry，**绝不验证或修改 live**；live 缺失
+或候选仍存在时它仍会拒绝。成功后 JSON 返回 `status=closed-unverified`、
+`liveHealth=unknown`，state 与入口均为 ATTENTION；不得把此时的生产描述成“可用”或“未动”。
+`changed` 表示任何已持久化变化（record/attestation/entry/state 等），不专指生产目录是否
+发生 rename。普通 candidate abort 仍是 IDLE/生产未动的独立路径。
 
 ## 切换的铁律
 
@@ -89,10 +93,13 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
   候选证据在 `quarantine/<txnId>/discarded`。
 - 任一 rename 之间断电/被杀，恢复脚本必须从磁盘现场判断停在哪一步并收敛；不得仅凭
   记录的 phase 宣称生产已恢复。
-- Commit 前必须确认 live 与 quarantine 都是目录、候选已被消费；错误现场拒绝提交。
+- Commit 前必须确认 live 与 quarantine 都是目录、候选已被消费，且 live=candidate、
+  quarantine=base 的 ownership 同时成立；readiness 与 executor 共用这一前置门，错误现场
+  拒绝提交。ownership 同时匹配 base/candidate 的 runtime-only 候选按 phase/scene 归类，
+  不扩大接受 foreign ownership。
 - Commit 前还必须通过 `Test-AutoUpgradePostcheckEvidence` 的同一组校验；缺证据、失败、
-  scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。suite version 2
-  的旧证据不能绕过 version 2 的 token 判据，必须重跑 `-Postcheck`。
+  scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。suite version 3
+  以下的旧证据必须重跑 `-Postcheck`。
 - 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载；回滚后的生产健康是另一条
   证据，必须由 `live-base` 探针单独证明。
 - DryRun 的错误分类与真实动作一致；无效 Home 输出单行 JSON/exit 1，预期门禁/前置失败

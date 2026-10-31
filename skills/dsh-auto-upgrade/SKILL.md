@@ -46,7 +46,7 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
 6. **G5 候选验证 / G6 生产健康** —— 当前实装候选形状检查**在门禁前后各一次** + 候选内容指纹
    + dump 闸门 + 隔离 boot 闸门；门禁后目标偏离必须失败。提升后还必须写
-   `live-candidate` Postcheck attestation（`boot-web-v1` suite version 2；token URL 必须
+   `live-candidate` Postcheck attestation（`boot-web-v1` suite version 3；token URL 必须
    200+marker，401 只用于无 token 探针），Commit 会拒绝缺失、失败、过期或身份不符的健康证据。
    回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
    ATTENTION。工具级 A/B 探针矩阵仍属 **M1 未完成范围，出品人已决定暂停**。报告不得把现有

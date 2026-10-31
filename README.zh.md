@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.8`（DSH 基线 `0.2.1-rc.2`；R13 安全边界：复合凭据统一脱敏、严格单文档 dump 形状、每次 rename 前重证身份、终态修复先核 owner、readiness 与 executor 同判、证据 executable 与 retention 归属收口；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.9`（DSH 基线 `0.2.1-rc.2`；R14 恢复与证据边界：CloseFailed 如实声明未验证、Restore DryRun 同判可执行性、Promote 补偿只依赖 quarantine、readiness 与 executor 共用 Commit 身份门、封闭 readiness 异常与 preview/apply 规则、严格 SemVer/快照输入边界、executor 发布与清理错误域分离；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -35,11 +35,12 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.8` 由 **1,995 条 PowerShell 断言（27 个文件）+ 21 个 Node 测试**覆盖，包含
-R13 复合 header 与转义 key 脱敏、中央 document 拒绝、rename 间 live/候选内容/quarantine 漂移
-守卫、终态修复先进 owner、readiness 与 executor 的 context/lifecycle 同判、Gate/descriptor
-executable 一致性与按内嵌 txnId 保留证据；并保留 R12 的 readiness/宿主/证据覆盖以及既有的
-候选/live-base 漂移、恢复、超时与部署测试。Desktop 尚未执行真实事务。
+`0.1.2-rc.9` 由 **2,213 条 PowerShell 断言（34 个文件）+ 22 个 Node 测试**覆盖，包含
+R14 CloseFailed/DryRun 如实结果、仅 quarantine 的补偿证明、readiness 与 executor 共用
+Commit shape/ownership/evidence 前置门、封闭 readiness 异常与 preview 授权、畸形比较器与
+快照 manifest 拒绝、executor 发布/清理错误域分离；并保留 R13 的脱敏/身份/保留覆盖、R12 的
+readiness/宿主/证据覆盖以及既有的候选/live-base 漂移、恢复、超时与部署测试。Desktop 尚未
+执行真实事务。
 
 ## 前置条件
 
@@ -53,7 +54,7 @@ executable 一致性与按内嵌 txnId 保留证据；并保留 R12 的 readines
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.8.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.9.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

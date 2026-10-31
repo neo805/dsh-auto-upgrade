@@ -54,6 +54,17 @@ or explicitly retired; it must not be silently dropped from a release report.
   read manifest/ownership data they do not need, and an unrelated read failure can block a
   no-op. Lazy per-action identity reads are deferred until the phase × filesystem decision
   matrix is made the single source of routing.
+- **CloseFailed attention is not sticky across a later clean scan.** The close writes
+  `ATTENTION` / `close-failed-unverified` because live was neither verified nor modified, but a
+  subsequent scan with no active/corrupt transaction publishes a fresh `IDLE` state and entry.
+  That scan can therefore hide the still-unverified live condition. Preserve the attention marker
+  until an explicit verification/acknowledgement action, or define a dedicated clear command, in a
+  later round; R14 intentionally fixes only the immediate CloseFailed outcome.
+- **Failed executor backup cleanup is reported once, not retried.** After tree + stamp publication,
+  a failed deletion of the `.previous-*` tree leaves it on disk and returns `cleanupError`. The next
+  mount sees the current tree and matching stamp as ready and performs no further cleanup. Keep the
+  residue for inspection until a bounded cleanup design exists; do not turn this into a NOT_READY
+  publication or delete an unverified backup automatically.
 - **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
   host starts and answers; it does not prove the normal host restarted, tool-level function,
   A/B equivalence or Desktop/Electron health. The `live-base` rollback probe has the same limit.
@@ -135,6 +146,26 @@ or explicitly retired; it must not be silently dropped from a release report.
   derive `seq`. Retention now collects results and uses `Add-JournalEntries`, so a batch pays
   one read plus one append instead of rereading the journal per deletion. A general tail-read or
   cache for ordinary single appends remains deferred until measurements justify it.
+- **Long capture lines cause repeated carry copying.** `Add-ManagedText` concatenates and splits
+  the growing logical-line carry for every chunk. Near the 1 MiB character limit this creates
+  avoidable allocation and near-quadratic copying, although memory and time remain bounded. A
+  future change should scan only new chunks and preserve the existing limit/EOF/warning semantics;
+  use an allocation or elapsed-time comparison rather than a fragile timing assertion.
+- **SemVer comparison reparses within one range evaluation.** The input version and comparator
+  targets are parsed repeatedly for comparator sets. Reuse parsed values only within one call after
+  the malformed-comparator correctness fix; do not add a cross-call compatibility cache.
+- **Successful CLI file output serializes twice.** `Write-AutoUpgradeCliJson` converts the same
+  safe object once for `OutputPath` and again for stdout. Reuse the first JSON string and reserve
+  reserialization for the `outputError` branch; stdout/file equivalence and output-error tests must
+  remain authoritative.
+- **Retention repeats its timestamped-document parser.** Snapshot, report and baseline cleanup each
+  implement required-field, timestamp and malformed handling separately. A narrow shared reader can
+  reduce rule drift, but file enumeration and per-category grouping must remain intact.
+- **CLI and test scaffolding retain deliberate duplication pending a measured cleanup.** Narrow
+  home/host/Postcheck-result helpers, the Switch/Restore outcome wrapper, Node's repeated three-mode
+  registrar fixtures and optional parallel/timed PowerShell test orchestration are later quality
+  candidates. Keep the default serial suite, real CLI process isolation and independent recovery
+  planner checks as the compatibility baseline; do not turn these into a broad framework rewrite.
 - **Single-sided report files are deliberately retained.** Retention bounds only complete
   JSON/Markdown pairs; an orphan half is left untouched rather than guessed at or deleted.
   Such residue is expected to be rare and must still be reviewed manually if it accumulates.
@@ -175,7 +206,9 @@ or explicitly retired; it must not be silently dropped from a release report.
   collision. Retention prefers parsed UTC timestamps embedded in the evidence
   (`createdAt` / `generatedAt`); malformed, manifest-less or unparsable evidence is preserved,
   counted in `malformedSkipped`, and never treated as the oldest deletable item. Legacy names
-  remain readable.
+  remain readable. `Test-SnapshotIntegrity` requires an object manifest with an array `files`
+  collection; entries need an in-root leaf path and SHA-256 hash, and `stored` when present must be
+  a real Boolean. Malformed manifests return `ok=false` instead of throwing or passing unchecked.
 - Dump/boot capture accepts at most 1,048,576 UTF-16 characters per logical output line, checked
   both for every completed line and for the trailing carry. This is a character limit, not a
   UTF-8 byte limit.
@@ -208,18 +241,30 @@ or explicitly retired; it must not be silently dropped from a release report.
   the transaction filename.
 - Recovery CLI: a `failed` transaction without a provable base requires the explicit
   `Restore-AutoUpgrade.ps1 -CloseFailed` decision; it refuses when live is missing or a
-  candidate remains. Restore and Switch Rollback accept `-DshCommand`; optional
+  candidate remains. Successful close returns `status=closed-unverified` /
+  `liveHealth=unknown` and writes ATTENTION state/entry; it never claims live health. Restore and
+  Switch Rollback accept `-DshCommand`; optional
   `HealthTimeoutMs / HealthProbeTimeoutSeconds / HealthSettleSeconds / HealthCleanupBudgetMs`
   are exposed by Restore. The CLI reports `rollback.physicalMs`, `healthMs`, `totalMs` and
   `healthStatus` (`passed`, `failed`, `unknown` or `not-run`).
 - CLI contract: an invalid explicit `-DshHome` returns one privacy-safe JSON line and exit 1.
   Expected gate/precondition failures exit 2, lock/argument conflicts exit 3, and unreadable
   state or unexpected I/O exits 1. DryRun applies the same lifecycle ownership decision as the
-  corresponding mutation.
+  corresponding mutation and reports `canExecute`; Restore preview exits 2 for manual/committed
+  plans, and `-DryRun -CloseFailed` is an argument conflict.
+- First Commit readiness and `Complete-Transaction` share one preflight: activated live/candidate/
+  quarantine shape, candidate-live and base-quarantine ownership, then current live-candidate
+  evidence. Committed retry remains independent. When ownership-v1 matches both base and candidate,
+  the live scene follows the record phase (`rolled-back/aborted` = base, promoted = candidate).
+- Executor deployment reports `cleanupError` separately after tree/stamp publication. A failed
+  deletion of the previous backup tree does not undo `ready`, `published`, `targetHash`, or the
+  provider's current runbook; staging, target and stamp verification still fail closed.
 - `Get-ProfileIdentitySnapshot` reads the manifest allowlist once and derives both
   `manifest-v1` and `ownership-v1`. The published fingerprints and their documented file order
   remain unchanged; Promote requires both the base manifest and base ownership to match live.
 - npm partial comparators (`>=1.2`, `>1.2`, `<=1.2`, `<1.2`, major-only forms) use npm release
   boundaries while retaining this project's explicit prerelease participation. They are not a
-  byte-for-byte match to node-semver's default prerelease exclusion.
+  byte-for-byte match to node-semver's default prerelease exclusion. Whitespace is legal only
+  between one complete operator and its operand; split comparators such as `> = 1.2.3` throw and
+  compatibility classifies them as `invalid-range`.
 - No runtime npm dependencies and no `@deepseek-ai/*` import in the registrar.

@@ -125,11 +125,18 @@ function New-ReadinessFacts {
             } else {
                 try {
                     $snapshot = Get-ProfileIdentitySnapshot -ProfilePath $livePath
-                    if (-not [string]::IsNullOrWhiteSpace($candidateOwnership) -and
-                        [string]$snapshot.ownership -eq $candidateOwnership) {
+                    $matchesCandidate = -not [string]::IsNullOrWhiteSpace($candidateOwnership) -and
+                        [string]$snapshot.ownership -eq $candidateOwnership
+                    $matchesBase = -not [string]::IsNullOrWhiteSpace($baseOwnership) -and
+                        [string]$snapshot.ownership -eq $baseOwnership
+                    if ($matchesCandidate -and $matchesBase) {
+                        # ownership-v1 excludes runtime-only manifests, so a legal candidate can
+                        # be indistinguishable from base by ownership alone. The action's phase
+                        # supplies the expected scene; never guess candidate before this branch.
+                        $liveIdentity = if ($phase -in @('rolled-back', 'aborted')) { 'base' } else { 'candidate' }
+                    } elseif ($matchesCandidate) {
                         $liveIdentity = 'candidate'
-                    } elseif (-not [string]::IsNullOrWhiteSpace($baseOwnership) -and
-                        [string]$snapshot.ownership -eq $baseOwnership) {
+                    } elseif ($matchesBase) {
                         $liveIdentity = 'base'
                     } elseif ([string]::IsNullOrWhiteSpace($baseOwnership) -and
                         [string]::IsNullOrWhiteSpace($candidateOwnership)) {
@@ -266,6 +273,25 @@ function Get-ReadinessLastDurableStep {
     return $token
 }
 
+function Test-ReadinessAuthorized {
+    <# .SYNOPSIS  Shared preview/apply rule for every mutating standard action. #>
+    param([bool]$Preview, [bool]$ApplyAuthorized)
+    return ($Preview -or $ApplyAuthorized)
+}
+
+function New-ReadinessUnknownEnvelope {
+    param(
+        [Parameter(Mandatory = $true)][string]$Action,
+        [AllowNull()][string]$ReadyClass,
+        [bool]$Preview,
+        [AllowNull()]$HostDescriptor
+    )
+    return (New-ReadinessEnvelope -Action $Action -ReadyClass $ReadyClass -Preview $Preview `
+            -Decision deny -ReasonCode EVALUATION_UNKNOWN `
+            -Facts (New-ReadinessFacts -Record $null -DataDir $null -HostDescriptor $HostDescriptor) `
+            -LastDurableStep $null)
+}
+
 function New-ReadinessEnvelope {
     param(
         [Parameter(Mandatory = $true)][string]$Action,
@@ -328,18 +354,29 @@ function Get-AutoUpgradeReadiness {
     }
 
     $dataDir = if ([string]::IsNullOrWhiteSpace($DshHome)) { $null } else { Join-Path $DshHome 'auto-upgrade' }
+    $class = $script:ReadinessActionClasses[$Action]
 
     # Re-read the record from disk when it carries a path: the caller's object may predate
-    # the last durable save. A record without a path stays in-memory for planner-only use.
+    # the last durable save. A path that should exist but cannot be read never authorizes
+    # from the stale object; the caller gets a closed deny envelope instead.
     $current = $Record
     $recordPath = [string](Get-ReadinessField -Record $Record -Name 'recordPath')
-    if (-not [string]::IsNullOrWhiteSpace($recordPath) -and (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
-        try { $current = Read-TransactionRecord -Path $recordPath } catch { $current = $Record }
+    if (-not [string]::IsNullOrWhiteSpace($recordPath)) {
+        if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
+            return (New-ReadinessUnknownEnvelope -Action $Action -ReadyClass $class -Preview $Preview -HostDescriptor $HostDescriptor)
+        }
+        try {
+            $current = Read-TransactionRecord -Path $recordPath
+        } catch {
+            return (New-ReadinessUnknownEnvelope -Action $Action -ReadyClass $class -Preview $Preview -HostDescriptor $HostDescriptor)
+        }
     }
 
+    $lastStep = $null
+    $facts = $null
+    try {
     $lastStep = Get-ReadinessLastDurableStep -Record $current
     $facts = New-ReadinessFacts -Record $current -DataDir $dataDir -HostDescriptor $HostDescriptor
-    $class = $script:ReadinessActionClasses[$Action]
 
     $emit = {
         param([string]$Decision, [string]$Reason, [string[]]$Missing = @(), [object[]]$Next = @(), [AllowNull()][string]$Step = $lastStep)
@@ -396,7 +433,7 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'committed') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
-            if (-not $Preview -and -not $ApplyAuthorized) {
+            if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                 return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
             }
             if ([string]::IsNullOrWhiteSpace($DshHome)) {
@@ -433,7 +470,7 @@ function Get-AutoUpgradeReadiness {
             }
             try { $plan = Get-AutoUpgradePromotePlan -Record $current } catch { return (& $emit 'deny' 'EVALUATION_UNKNOWN') }
             if ($plan.canExecute) {
-                if (-not $Preview -and -not $ApplyAuthorized) {
+                if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                     return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
                 }
                 return (& $emit 'ready' 'OK')
@@ -470,7 +507,7 @@ function Get-AutoUpgradeReadiness {
                 return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
             }
             if ($phase -eq 'committed') {
-                if (-not $ApplyAuthorized) {
+                if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                     return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
                 }
                 # Terminal repair only touches journal/entry/active; no fresh probe is required.
@@ -479,7 +516,7 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'promoted') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
-            if (-not $ApplyAuthorized) {
+            if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                 return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
             }
             if ($facts.liveIdentity -ne 'candidate') {
@@ -488,12 +525,17 @@ function Get-AutoUpgradeReadiness {
             if ($facts.hostBinding -ne 'ok') {
                 return (& $emit 'deny' 'HOST_BINDING_INVALID' @('HOST_DESCRIPTOR') @())
             }
-            try {
-                $evidence = Test-AutoUpgradePostcheckEvidence -Record $current -Scene 'live-candidate' -HostDescriptor $HostDescriptor
-            } catch {
-                return (& $emit 'deny' 'EVIDENCE_INVALID')
+            # Reuse the executor's activated-shape/base-ownership/evidence proof. An
+            # attestation that is still valid cannot authorize Commit after quarantine loss,
+            # candidate reappearance or base drift.
+            $commitPreflight = Get-AutoUpgradeCommitPreflight -Record $current -HostDescriptor $HostDescriptor
+            if (-not $commitPreflight.identityOk) {
+                return (& $emit 'deny' 'IDENTITY_MISMATCH' @() @())
             }
-            if (-not $evidence.ok) {
+            if (-not $commitPreflight.evaluationOk) {
+                return (& $emit 'deny' 'EVIDENCE_INVALID' @() @())
+            }
+            if (-not $commitPreflight.evidenceOk) {
                 return (& $emit 'deny' 'POSTCHECK_REQUIRED' @('LIVE_CANDIDATE_ATTESTATION') @((New-ReadinessNextAction -Action 'POSTCHECK_LIVE_CANDIDATE' -Preview $false)))
             }
             return (& $emit 'ready' 'OK')
@@ -524,7 +566,7 @@ function Get-AutoUpgradeReadiness {
                     $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
                     if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
                     # Every remaining planner action mutates entry/state or directories.
-                    if (-not $ApplyAuthorized) {
+                    if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                         return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
                     }
                     return (& $emit 'ready' 'OK')
@@ -555,7 +597,7 @@ function Get-AutoUpgradeReadiness {
             }
             $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
             if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
-            if (-not $ApplyAuthorized) {
+            if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                 return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
             }
             # Deliberately does not compare live to base: a failed site may already carry a
@@ -597,6 +639,16 @@ function Get-AutoUpgradeReadiness {
         default {
             return (& $emit 'deny' 'EVALUATION_UNKNOWN')
         }
+    }
+    } catch {
+        $failureFacts = if ($null -ne $facts) {
+            $facts
+        } else {
+            New-ReadinessFacts -Record $null -DataDir $null -HostDescriptor $HostDescriptor
+        }
+        return (New-ReadinessEnvelope -Action $Action -ReadyClass $class -Preview $Preview `
+                -Decision deny -ReasonCode EVALUATION_UNKNOWN -Facts $failureFacts `
+                -LastDurableStep $lastStep)
     }
 }
 

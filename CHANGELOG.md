@@ -4,6 +4,76 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.9] - 2026-10-31
+
+R14 recovery and evidence-boundary release. It fixes the post-rc.8 review findings without adding a
+product surface: manual CloseFailed can no longer masquerade as healthy production, Restore previews
+share executable planning, promotion compensation ignores unrelated candidate reads, readiness and
+the executor use one first-Commit proof, malformed SemVer/snapshot input fails closed, and executor
+backup housekeeping cannot negate a published readiness result.
+
+### Fixed
+
+- `Restore -CloseFailed` now returns `status=closed-unverified` and `liveHealth=unknown`, writes
+  ATTENTION state/entry, and states that live was neither verified nor modified. Routine candidate
+  aborts keep their IDLE / production-untouched wording.
+- `Restore -DryRun` returns `canExecute`: manual and committed plans are failures (exit 2) with the
+  committed next step pointing to independent revert; normal abort/no-op/restore plans remain
+  previewable. `-DryRun -CloseFailed` is a structured argument conflict (exit 3).
+- Promotion compensation proves only the quarantine directory against the recorded base manifest
+  and ownership. An unrelated live/candidate read failure can no longer block restoration of a
+  proven base.
+- First Commit now uses one shared preflight for readiness and the executor: activated shape,
+  live=candidate, quarantine=base and current live-candidate evidence are all required. A valid
+  attestation cannot authorize Commit after quarantine loss, candidate reappearance or base drift.
+- When ownership-v1 matches both base and candidate (runtime-only profile differences), the live
+  identity is classified by phase/scene instead of always as candidate.
+- Readiness returns a closed deny envelope for an unreadable persisted record and for state/owner I/O
+  failures. All mutating actions share the preview/apply rule, so preview no longer requires apply.
+- Split comparators such as `> = 1.2.3` / `< = 2.0.0` are rejected instead of being normalized into
+  valid ranges; legal operator whitespace remains supported.
+- Snapshot integrity validates the manifest/files shape, path, hash and real Boolean `stored` field.
+  Malformed evidence returns `ok=false` with a mismatch instead of throwing or passing zero checks.
+- Executor backup cleanup is a separate error domain: tree/stamp publication remains ready and the
+  model is not shown `EXECUTOR_NOT_READY`; the cleanup failure is exposed as `cleanupError`.
+
+### Tests
+
+- **2,213 PowerShell assertions across 34 files + 22 Node tests.**
+- Added `CloseFailedOutcome`, `RestoreDryRun`, `PromoteCompensation`, `CommitReadiness`,
+  `ReadinessContract`, `SemVerBoundary` and `SnapshotManifest` suites, plus the Node
+  backup-cleanup readiness regression.
+
+### Verified
+
+- Candidate tarball: 26 files, SHA-256
+  `C93384FA4CF6CCB0A9F347D067C8D9127EE5A26D984F64BE9ED9CAA5FC190FD3`.
+- **Web**: backed up the profile at `20261031-120538-web`; installed rc.9 and matched all 26
+  expected files (25 byte-identical; `package.json` semantically equal), with the patch hash
+  unchanged. Restarted the command-line-verified Web host and created RPC session
+  `session-f9614caa-8efe-49cf-9ab9-143705beda36`: both skills were visible and
+  `apply.modelInvocable=false`. The read-only scan
+  `20261031-040915-722-scan.{json,md}` returned `ok=true`, `status=completed`, `gatesOk=true`,
+  6 pending, 2,824 ms; journal seq 260 `scan.end ok=true`, state `IDLE`, no active transaction,
+  executor stamp `0.1.2-rc.9 4dc941b9…`, and the report passed the privacy check.
+- **Desktop**: backed up the profile at `20261031-120935-desktop-pre-rc9`, installed the same
+  candidate through `plugin_manager` (`application=applied`), matched all 26 expected files with
+  `package.json` semantically equal, kept patch hash `CC173D70…` and
+  `auto-upgrade-skill disabled: true`. Desktop restart and producer acceptance remain outstanding.
+- `plugin_check`: only the existing unrelated `dsh-excel-chat` peer-range findings and private/local
+  package registry notices; this bundle reports no problem.
+- External machine evidence: `$DSH_HOME/auto-upgrade/reports/rc9-delivery-evidence.json`.
+
+### Compatibility
+
+- Transaction schema remains v5, verification report v3, attestation schema v1 / `boot-web-v1`
+  suite v3. No evidence migration is required.
+- A promoted transaction created before rc.9 still needs a current passed suite-v3 live-candidate
+  attestation and a valid activated shape/ownership site before Commit.
+- CloseFailed/state consumers must treat `status=closed-unverified` / `liveHealth=unknown` as
+  “live not verified”, not as a health claim. Restore DryRun callers must honor `canExecute` and the
+  documented exit codes.
+
 ## [0.1.2-rc.8] - 2026-10-30
 
 R13 safety-boundary release. It closes the boundaries found in the post-rc.7 code review:

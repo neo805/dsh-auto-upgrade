@@ -1019,15 +1019,25 @@ function Assert-AutoUpgradePromoteIdentity {
 }
 
 function Test-AutoUpgradeQuarantineMatchesBase {
-    <# .SYNOPSIS  True only when compensation would restore the verified original. #>
+    <#
+    .SYNOPSIS  True only when compensation would restore the verified original.
+    .DESCRIPTION  This guard runs after the second rename failed. The candidate (and live) may
+                  be unreadable or already displaced; only quarantine is being consumed to
+                  restore production. Read that one directory and prove both base vectors
+                  without letting an unrelated candidate read block compensation.
+    #>
     param([Parameter(Mandatory = $true)]$Record)
     if (-not (Test-Path -LiteralPath $Record.quarantinePath -PathType Container)) { return $false }
+    $baseManifest = [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')
+    $baseOwnership = [string](Get-RecordField -Record $Record -Name 'baseOwnershipFingerprint')
+    if ([string]::IsNullOrWhiteSpace($baseManifest) -or [string]::IsNullOrWhiteSpace($baseOwnership)) {
+        return $false
+    }
     try {
-        $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+        $identity = Get-ProfileIdentitySnapshot -ProfilePath $Record.quarantinePath
         return [bool](
-            $ownership.ownershipFingerprintsPresent -and
-            $ownership.quarantineMatchesBase -and
-            $ownership.quarantineMatchesBaseOwnership
+            [string]$identity.manifest -eq $baseManifest -and
+            [string]$identity.ownership -eq $baseOwnership
         )
     } catch {
         return $false
@@ -1488,6 +1498,75 @@ function Invoke-RollbackTransaction {
     }
 }
 
+function Get-AutoUpgradeCommitPreflight {
+    <#
+    .SYNOPSIS  Shared first-Commit proof used by readiness and the executor.
+    .DESCRIPTION  An attestation alone cannot authorize Commit. The activated shape and both
+                  ownership vectors must describe the promoted site; only then is the current
+                  live-candidate evidence evaluated. Committed retries do not call this helper.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$HostDescriptor
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $identityOk = $true
+    $evidenceOk = $true
+    $evaluationOk = $true
+    $evidenceProblems = [System.Collections.Generic.List[string]]::new()
+
+    $phase = [string]$Record.phase
+    if ($phase -ne 'promoted') {
+        $identityOk = $false
+        $problems.Add("phase '$phase' is not promoted")
+    }
+    $shape = Test-ActivatedShape -Record $Record
+    if (-not $shape.ok) {
+        $identityOk = $false
+        $problems.Add("live/quarantine/candidate shape is not an activated transaction (live=$($shape.liveExists) quarantine=$($shape.quarantineExists) candidate=$($shape.candidateExists))")
+    }
+    if ($identityOk) {
+        try {
+            $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
+            if (-not $ownership.fingerprintsPresent) {
+                $identityOk = $false
+                $problems.Add('transaction manifest/ownership fingerprints are missing; manual recovery required')
+            } elseif (-not $ownership.liveMatchesCandidateOwnership -or -not $ownership.quarantineMatchesBaseOwnership) {
+                $identityOk = $false
+                $problems.Add('stale transaction: live/quarantine no longer match this transaction ownership fingerprint')
+            }
+        } catch {
+            $identityOk = $false
+            $problems.Add("commit identity could not be evaluated: $($_.Exception.Message)")
+        }
+    }
+
+    if ($identityOk) {
+        try {
+            $health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
+            if (-not $health.ok) {
+                $evidenceOk = $false
+                foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
+            }
+        } catch {
+            $evidenceOk = $false
+            $evaluationOk = $false
+            $problems.Add("commit evidence could not be evaluated: $($_.Exception.Message)")
+        }
+    } else {
+        $evidenceOk = $false
+    }
+
+    return [pscustomobject]@{
+        ok               = ($identityOk -and $evidenceOk -and $evaluationOk)
+        identityOk       = $identityOk
+        evidenceOk       = $evidenceOk
+        evaluationOk     = $evaluationOk
+        problems         = $problems.ToArray()
+        evidenceProblems = $evidenceProblems.ToArray()
+    }
+}
+
 function Complete-Transaction {
     param(
         [Parameter(Mandatory = $true)]$Record,
@@ -1512,21 +1591,15 @@ function Complete-Transaction {
         Add-JournalEntry -Path $JournalPath -Phase 'promoted' -Target $Record.txnId -Op 'promote.recover-activated' -Ok $true
     }
 
-    $shape = Test-ActivatedShape -Record $Record
-    if (-not $shape.ok) {
-        throw "commit: live/quarantine/candidate shape is not an activated transaction (live=$($shape.liveExists) quarantine=$($shape.quarantineExists) candidate=$($shape.candidateExists))"
-    }
-    $ownership = Get-AutoUpgradeFingerprintOwnership -Record $Record
-    if (-not $ownership.fingerprintsPresent) {
-        throw 'commit: transaction manifest/ownership fingerprints are missing; manual recovery required'
-    }
-    if (-not $ownership.liveMatchesCandidateOwnership -or -not $ownership.quarantineMatchesBaseOwnership) {
-        throw 'commit: stale transaction: live/quarantine no longer match this transaction ownership fingerprint'
-    }
-    if ($Record.phase -ne 'promoted') { throw "commit: phase '$($Record.phase)' is not promotable" }
-    $health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
-    if (-not $health.ok) {
-        $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($health.problems) -join '; ')")
+    $preflight = Get-AutoUpgradeCommitPreflight -Record $Record -HostDescriptor $HostDescriptor
+    if (-not $preflight.ok) {
+        if (-not $preflight.identityOk) {
+            throw "commit: activated identity is not valid: $(@($preflight.problems) -join '; ')"
+        }
+        if (-not $preflight.evaluationOk) {
+            throw "commit: postcheck evidence could not be evaluated: $(@($preflight.problems) -join '; ')"
+        }
+        $exception = [System.InvalidOperationException]::new("commit: postcheck health evidence is not valid: $(@($preflight.evidenceProblems) -join '; ')")
         $exception.Data['dshAutoUpgradeStatus'] = 'postcheck-required'
         throw $exception
     }
@@ -1579,6 +1652,7 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeRecoveryPlan'
     'Get-AutoUpgradeRecoverySchemaProblems'
     'Invoke-RollbackTransaction'
+    'Get-AutoUpgradeCommitPreflight'
     'Complete-Transaction'
     'Read-TransactionRecord'
 )

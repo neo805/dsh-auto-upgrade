@@ -188,29 +188,81 @@ function New-AutoUpgradeArtifactId {
     throw "artifact id: cannot allocate a collision-free id for $base after 99 attempts"
 }
 
+function New-SnapshotIntegrityFailure {
+    param([AllowEmptyCollection()][string[]]$Mismatches)
+    return [pscustomobject]@{
+        ok = $false; checked = 0; hashOnly = 0; mismatches = @($Mismatches)
+    }
+}
+
 function Test-SnapshotIntegrity {
     param([Parameter(Mandatory = $true)][string]$SnapshotDir)
 
     $manifestPath = Join-Path $SnapshotDir 'manifest.json'
-    if (-not (Test-Path -LiteralPath $manifestPath)) {
-        return [pscustomobject]@{ ok = $false; checked = 0; mismatches = @('manifest.json missing') }
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        return (New-SnapshotIntegrityFailure -Mismatches @('manifest.json missing'))
     }
-    $manifest = Get-JsonFile -Path $manifestPath
+    try {
+        $manifest = Get-JsonFile -Path $manifestPath
+    } catch {
+        return (New-SnapshotIntegrityFailure -Mismatches @("manifest.json is not readable: $($_.Exception.Message)"))
+    }
+    if ($null -eq $manifest -or $manifest -isnot [System.Collections.IDictionary] -or -not $manifest.Contains('files')) {
+        return (New-SnapshotIntegrityFailure -Mismatches @('manifest.json has no files collection'))
+    }
+    $filesValue = $manifest['files']
+    if ($null -eq $filesValue -or $filesValue -is [string] -or
+        $filesValue -is [System.Collections.IDictionary] -or $filesValue -isnot [System.Collections.IEnumerable]) {
+        return (New-SnapshotIntegrityFailure -Mismatches @('manifest.json files is not an array'))
+    }
+
     $bad = [System.Collections.Generic.List[string]]::new()
     $checked = 0
     $hashOnly = 0
-    foreach ($entry in $manifest.files) {
+    foreach ($entry in @($filesValue)) {
+        if ($entry -isnot [System.Collections.IDictionary] -and
+            $entry -isnot [System.Management.Automation.PSCustomObject]) {
+            $bad.Add('manifest entry is not an object')
+            continue
+        }
+        $path = if ($entry -is [System.Collections.IDictionary]) {
+            if ($entry.Contains('path')) { [string]$entry['path'] } else { $null }
+        } else {
+            if ($entry.PSObject.Properties.Name -contains 'path') { [string]$entry.path } else { $null }
+        }
+        $hash = if ($entry -is [System.Collections.IDictionary]) {
+            if ($entry.Contains('hash')) { [string]$entry['hash'] } else { $null }
+        } else {
+            if ($entry.PSObject.Properties.Name -contains 'hash') { [string]$entry.hash } else { $null }
+        }
+        $entryName = if ([string]::IsNullOrWhiteSpace($path)) { '<missing-path>' } else { $path }
+        if ([string]::IsNullOrWhiteSpace($path) -or $path -in @('.', '..') -or
+            $path -match '[\\/]' -or [System.IO.Path]::IsPathRooted($path)) {
+            $bad.Add("${entryName}: invalid path")
+            continue
+        }
+        if ($hash -notmatch '^[0-9a-fA-F]{64}$') {
+            $bad.Add("$path`: invalid hash")
+            continue
+        }
+
         $stored = $true
-        if ($entry -is [System.Collections.IDictionary]) {
-            if ($entry.Contains('stored')) { $stored = [bool]$entry['stored'] }
-        } elseif ($entry.PSObject.Properties.Name -contains 'stored') {
-            $stored = [bool]$entry.stored
+        if ($entry -is [System.Collections.IDictionary] -and $entry.Contains('stored')) {
+            $storedValue = $entry['stored']
+            if ($storedValue -isnot [bool]) { $bad.Add("$path`: stored is not a JSON boolean"); continue }
+            $stored = [bool]$storedValue
+        } elseif ($entry -is [System.Management.Automation.PSCustomObject] -and
+            $entry.PSObject.Properties.Name -contains 'stored') {
+            $storedValue = $entry.stored
+            if ($storedValue -isnot [bool]) { $bad.Add("$path`: stored is not a JSON boolean"); continue }
+            $stored = [bool]$storedValue
         }
         if (-not $stored) { $hashOnly++; continue }
-        $file = Join-Path (Join-Path $SnapshotDir 'files') $entry.path
-        if (-not (Test-Path -LiteralPath $file)) { $bad.Add("$($entry.path): missing"); continue }
+
+        $file = Join-Path (Join-Path $SnapshotDir 'files') $path
+        if (-not (Test-Path -LiteralPath $file -PathType Leaf)) { $bad.Add("$path`: missing"); continue }
         $checked++
-        if ((Get-FileHashHex -Path $file) -ne $entry.hash) { $bad.Add("$($entry.path): hash mismatch") }
+        if ((Get-FileHashHex -Path $file) -cne $hash) { $bad.Add("$path`: hash mismatch") }
     }
     return [pscustomobject]@{ ok = ($bad.Count -eq 0); checked = $checked; hashOnly = $hashOnly; mismatches = $bad.ToArray() }
 }

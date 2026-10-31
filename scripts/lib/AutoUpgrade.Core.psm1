@@ -897,13 +897,20 @@ function Get-SemVerRangeAlternatives {
             continue
         }
 
-        $normalized = [regex]::Replace($alternative, '(>=|<=|>|<|=|\^|~)\s+', '$1')
-        $rawTokens = @($normalized -split '\s+' | Where-Object { $_ -ne '' })
+        # Whitespace is legal only between one complete operator and its operand. Collapsing
+        # all operator whitespace first turned `> = 1.2.3` into a valid `>=1.2.3`; merge the
+        # two-token form here instead, and reject an operator (or `=...`) as the operand.
+        $rawTokens = @($alternative -split '\s+' | Where-Object { $_ -ne '' })
         $tokens = [System.Collections.Generic.List[string]]::new()
+        $operators = @('>=', '<=', '>', '<', '=', '^', '~')
         for ($i = 0; $i -lt $rawTokens.Count; $i++) {
-            if ($rawTokens[$i] -in @('>=', '<=', '>', '<', '=', '^', '~')) {
+            if ($rawTokens[$i] -in $operators) {
                 if ($i + 1 -ge $rawTokens.Count) { throw "semver: operator without operand in '$alternative'" }
-                $tokens.Add($rawTokens[$i] + $rawTokens[$i + 1])
+                $operand = $rawTokens[$i + 1]
+                if ($operand -match '^(?:>=|<=|>|<|=|\^|~)') {
+                    throw "semver: operator without a version operand in '$alternative'"
+                }
+                $tokens.Add($rawTokens[$i] + $operand)
                 $i++
             } else {
                 $tokens.Add($rawTokens[$i])

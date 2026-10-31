@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.8` (DSH baseline `0.2.1-rc.2`; R13 safety boundary: unified composite-credential redaction, strict single-document dump shape, per-rename promotion identity guards, terminal repair ownership before probes, readiness/executor parity, and evidence executable/retention ownership; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.9` (DSH baseline `0.2.1-rc.2`; R14 recovery/evidence integrity: truthful `CloseFailed` outcome, executable `Restore -DryRun`, quarantine-only promote compensation, shared Commit identity preflight, closed readiness errors and preview/apply rules, strict SemVer/snapshot input boundaries, and executor publish/cleanup separation; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -36,13 +36,13 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.8` is covered by **1,995 PowerShell assertions across 27 files plus 21 Node tests**,
-including R13 composite-header and escaped-key redaction, central-document rejection, per-rename
-live/candidate-content/quarantine drift guards, terminal repair ownership before probes, readiness
-versus executor context/lifecycle parity, Gate/descriptor executable agreement, and retention by
-embedded transaction id. It retains the R12 readiness/host/evidence coverage and the earlier
-candidate/live-base drift, recovery, timeout and deployment tests. The Desktop side is not covered
-by a real transaction yet.
+`0.1.2-rc.9` is covered by **2,213 PowerShell assertions across 34 files plus 22 Node tests**,
+including R14 truthful CloseFailed/DryRun outcomes, quarantine-only compensation, shared Commit
+shape/ownership/evidence preflight, closed readiness errors and preview authorization,
+malformed-comparator and snapshot-manifest rejection, and executor publish/cleanup separation.
+It retains the R13 redaction/identity/retention coverage, the R12 readiness/host/evidence coverage,
+and the earlier candidate/live-base drift, recovery, timeout and deployment tests. The Desktop
+side is not covered by a real transaction yet.
 
 ## Requirements
 
@@ -56,7 +56,7 @@ by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.8.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.9.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
