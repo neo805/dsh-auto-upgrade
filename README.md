@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.9` (DSH baseline `0.2.1-rc.2`; R14 recovery/evidence integrity: truthful `CloseFailed` outcome, executable `Restore -DryRun`, quarantine-only promote compensation, shared Commit identity preflight, closed readiness errors and preview/apply rules, strict SemVer/snapshot input boundaries, and executor publish/cleanup separation; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.10` (DSH baseline `0.2.1-rc.2`; R15 terminal/evidence hardening: durable `closed-unverified` retries, owner-aware terminal recovery, Preview-or-Apply for both Postchecks, DSH 0.2.2 bundle-skip and startup evidence, registry fallback with explicit selection policies, and reparse/retention/TEMP boundaries; installation and real-machine evidence are recorded in the changelog) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -36,19 +36,19 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0).
-`0.1.2-rc.9` is covered by **2,213 PowerShell assertions across 34 files plus 22 Node tests**,
-including R14 truthful CloseFailed/DryRun outcomes, quarantine-only compensation, shared Commit
-shape/ownership/evidence preflight, closed readiness errors and preview authorization,
-malformed-comparator and snapshot-manifest rejection, and executor publish/cleanup separation.
-It retains the R13 redaction/identity/retention coverage, the R12 readiness/host/evidence coverage,
-and the earlier candidate/live-base drift, recovery, timeout and deployment tests. The Desktop
-side is not covered by a real transaction yet.
+`0.1.2-rc.10` is covered by **2,826 PowerShell assertions across 36 files plus 24 Node tests**,
+including R15 durable `closed-unverified` retry, owner-aware terminal recovery, Preview-or-Apply
+Postchecks, DSH 0.2.2 bundle-skip/startup evidence, registry fallback with explicit selection
+policies, reparse rejection, retention shape validation and TEMP redaction. It retains the R14/R13
+recovery, evidence, redaction and retention coverage, plus the earlier candidate/live-base drift,
+recovery, timeout and deployment tests. The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
 - Windows 10/11 with PowerShell 7.
 - A DSH install whose profile you want to maintain (developed and tested against
-  `0.2.1-rc.2`; `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
+  `0.2.1-rc.2`; 0.2.2 bundle-skip and startup-log behavior is covered by fixtures;
+  `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
 - `pnpm` on `PATH` — the candidate build installs into an isolated profile.
 - Network (or a warm pnpm store) when the target version is not cached.
 
@@ -56,7 +56,7 @@ side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.9.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.10.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -122,8 +122,8 @@ thing the version gate rejects on upgrade day.
 - An isolated boot on `--port 0`: use the printed full URL (including its one-time token)
   for the in-memory probe; with a token, require HTTP 200 plus `__DSH_BOOT__`. A token-less
   probe may still use the established `401`-alive fallback. Evidence stores no query token.
-  Postcheck suite version 2 invalidates the old token+401 acceptance path; suite-v1
-  attestations must be regenerated.
+  Postcheck suite version 3 is current; suite-v1/v2 attestations must be regenerated with the
+  current host and plan binding.
 - The candidate shape is rechecked after dump/boot and before identity is frozen. A plugin or
   host that rewrites the exact target or removes a declared dependency during boot cannot
   become a promotable candidate.
@@ -161,7 +161,7 @@ thing the version gate rejects on upgrade day.
 
 - `0.1.x` covers one plugin at a time; DSH-core upgrades and the Desktop half are not
   automated yet (M2/M3).
-- Postcheck is `boot-web-v1` (suite version 2) health evidence, not tool-level A/B, normal-host full functionality
+- Postcheck is `boot-web-v1` (suite version 3) health evidence, not tool-level A/B, normal-host full functionality
   or Desktop health. The same limit applies to `live-base` rollback health. rc.5 reports
   physical/health/total timings; it does not hard-guarantee AC-4's 10-second target when the
   bounded process cleanup is included.

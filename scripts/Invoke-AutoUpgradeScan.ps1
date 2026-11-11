@@ -58,13 +58,49 @@ function Write-ScanResult {
 function Get-NpmDistTags {
     param([Parameter(Mandatory = $true)][string]$Package)
 
-    if ($script:TagCache.ContainsKey($Package)) { return $script:TagCache[$Package] }
+    if ($script:TagCache.ContainsKey($Package)) {
+        $cached = $script:TagCache[$Package]
+        return [pscustomobject]@{
+            tags             = $cached.tags
+            selectedRegistry = $cached.selectedRegistry
+            attempts         = @()
+            cacheHit         = $true
+        }
+    }
     $encoded = $Package -replace '/', '%2F'
-    $uri = "https://registry.npmjs.org/-/package/$encoded/dist-tags"
-    $tags = $null
-    try { $tags = Invoke-RestMethod -Uri $uri -TimeoutSec 8 -ErrorAction Stop } catch { $tags = $null }
-    $script:TagCache[$Package] = $tags
-    return $tags
+    $registries = @(
+        @{ name = 'npmjs'; uri = "https://registry.npmjs.org/-/package/$encoded/dist-tags" },
+        @{ name = 'npmmirror'; uri = "https://registry.npmmirror.com/-/package/$encoded/dist-tags" }
+    )
+    $attempts = [System.Collections.Generic.List[object]]::new()
+    foreach ($registry in $registries) {
+        $tags = $null
+        $ok = $false
+        try {
+            $tags = Invoke-RestMethod -Uri $registry.uri -TimeoutSec 8 -ErrorAction Stop
+            $ok = $null -ne $tags
+        } catch {
+            $tags = $null
+            $ok = $false
+        }
+        $attempts.Add([pscustomobject]@{ registry = [string]$registry.name; ok = $ok })
+        if ($ok) {
+            $selected = [pscustomobject]@{
+                tags             = $tags
+                selectedRegistry = [string]$registry.name
+                attempts         = @($attempts)
+                cacheHit         = $false
+            }
+            $script:TagCache[$Package] = $selected
+            return $selected
+        }
+    }
+    return [pscustomobject]@{
+        tags             = $null
+        selectedRegistry = $null
+        attempts         = @($attempts)
+        cacheHit         = $false
+    }
 }
 
 function Get-HighestTagVersion {
@@ -82,7 +118,7 @@ function Get-HighestTagVersion {
 
 $started = Get-Date
 $now = $started.ToString('o')
-$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
     $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
             ok = $false; phase = 'SCANNING'; status = 'invalid-home'; error = $homeResolution.error
@@ -190,14 +226,20 @@ try {
         $enriched = [System.Collections.Generic.List[object]]::new()
         $hostUnknownSeen = $false
 
+        $skippedNames = @($gate.skippedBundles | ForEach-Object { [string]$_.name })
+        $hostObservable = -not [bool]$gate.timedOut -and [string]::IsNullOrWhiteSpace([string]$gate.error)
         foreach ($dep in $deps) {
             $compat = Test-PluginCompatibility -Dependency $dep -DshVersion $dsh.version
             $latest = $null
             $updateAvailable = $false
+            $registryUnavailable = $false
 
             if ($Online -and $dep.kind -eq 'npm' -and $dep.installed) {
-                $tags = Get-NpmDistTags -Package $dep.name
-                if ($null -ne $tags -and $tags.PSObject.Properties.Name -contains 'latest') {
+                $tagsResult = Get-NpmDistTags -Package $dep.name
+                $tags = $tagsResult.tags
+                if ($null -eq $tags) {
+                    $registryUnavailable = $true
+                } elseif ($tags.PSObject.Properties.Name -contains 'latest') {
                     $latest = [string]$tags.latest
                     if ($null -ne (ConvertTo-SemVer -Version $latest) -and $null -ne (ConvertTo-SemVer -Version $dep.installed)) {
                         $updateAvailable = (Compare-SemVer -Left $dep.installed -Right $latest) -lt 0
@@ -205,6 +247,28 @@ try {
                 }
             }
 
+            $hostSkipped = $hostObservable -and ($skippedNames -contains [string]$dep.name)
+            $hostStatus = if (-not $hostObservable) {
+                'unknown'
+            } elseif ($hostSkipped) {
+                'skipped'
+            } else {
+                'not-skipped'
+            }
+            $gateKind = switch ($compat.gate) {
+                'ok' { 'compatible' }
+                'version-mismatch' { 'mismatch' }
+                'broken' { 'mismatch' }
+                default { 'unknown' }
+            }
+            $evidenceStatus = if (-not $hostObservable) {
+                'unavailable'
+            } elseif ($hostStatus -eq 'skipped') {
+                if ($gateKind -eq 'compatible') { 'conflict' } elseif ($gateKind -eq 'mismatch') { 'consistent' } else { 'not-comparable' }
+            } else {
+                if ($gateKind -eq 'compatible') { 'consistent' } elseif ($gateKind -eq 'mismatch') { 'conflict' } else { 'not-comparable' }
+            }
+            $evidenceReason = if ($evidenceStatus -eq 'conflict') { 'evidence-conflict' } else { $null }
             $unknownKind = if ($compat.PSObject.Properties.Name -contains 'unknownKind') { $compat.unknownKind } else { $null }
             $decision = switch ($compat.gate) {
                 'ok' { if ($updateAvailable) { 'upgrade-available' } else { 'hold' } }
@@ -212,6 +276,11 @@ try {
                 'broken' { 'pending' }
                 'unknown' { if ($unknownKind -eq 'no-declaration') { 'hold' } else { 'pending' } }
                 default { 'hold' }
+            }
+            if ($evidenceStatus -eq 'conflict' -or $evidenceStatus -eq 'unavailable') {
+                $decision = 'pending'
+            } elseif ($hostStatus -eq 'skipped' -and $compat.gate -eq 'unknown') {
+                $decision = 'pending'
             }
 
             $entry = [ordered]@{
@@ -222,41 +291,63 @@ try {
                 engines         = $dep.engines
                 latest          = $latest
                 updateAvailable = $updateAvailable
+                selectionPolicy = 'npm-latest'
+                pickedTag       = 'latest'
                 gate            = $compat.gate
                 unknownKind     = $unknownKind
                 reasons         = @($compat.reasons)
+                hostStatus      = $hostStatus
+                evidenceStatus  = $evidenceStatus
+                evidenceReason  = $evidenceReason
                 decision        = $decision
             }
             $enriched.Add($entry)
 
             $all = @($compat.reasons)
             $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
-            if ($compat.gate -eq 'version-mismatch' -or $compat.gate -eq 'broken') {
+            if ($evidenceStatus -eq 'conflict') {
+                $conflictWhy = if ($why) { "$why; host dump skipped this exact bundle, so offline compatibility cannot be confirmed" } else { 'host dump skipped this exact bundle, so offline compatibility cannot be confirmed' }
                 $pending.Add([ordered]@{
-                        item       = "$profileName/$($dep.name)"
+                        item       = $dep.name
+                        why        = $conflictWhy
+                        reasonKind = 'evidence-conflict'
+                        options    = @('按宿主实际跳过证据人工核对，不以离线声明直接升级', '保持现状')
+                    })
+            } elseif ($compat.gate -eq 'version-mismatch' -or $compat.gate -eq 'broken') {
+                $pending.Add([ordered]@{
+                        item       = $dep.name
                         why        = $why
                         reasonKind = $compat.gate
                         options    = @('等上游适配后重试', '开版本豁免并进候选实测（需证据）', '保持现状')
                     })
-            } elseif ($compat.gate -eq 'unknown' -and $unknownKind -ne 'no-declaration') {
+            } elseif ($compat.gate -eq 'unknown' -and ($unknownKind -ne 'no-declaration' -or $hostStatus -eq 'skipped')) {
                 if ($unknownKind -eq 'host-unknown') {
                     $hostUnknownSeen = $true
                 } else {
-                    $options = if ($unknownKind -eq 'invalid-range') {
+                    $options = if ($hostStatus -eq 'skipped') {
+                        @('按宿主跳过证据人工确认声明面', '保持现状，不做自动升级判定')
+                    } elseif ($unknownKind -eq 'invalid-range') {
                         @('修正/确认兼容声明后再判定', '进候选实测（需证据）', '保持现状')
                     } else {
                         @('运行时确认 peer 是否由宿主或客户端内置', '进候选实测（需证据）', '保持现状')
                     }
                     $pending.Add([ordered]@{
-                            item       = "$profileName/$($dep.name)"
+                            item       = $dep.name
                             why        = $why
-                            reasonKind = $unknownKind
+                            reasonKind = if ($hostStatus -eq 'skipped') { 'host-skipped' } else { $unknownKind }
                             options    = $options
                         })
                 }
+            } elseif ($registryUnavailable) {
+                $pending.Add([ordered]@{
+                        item       = $dep.name
+                        why        = 'no dist-tag registry responded; update state is unavailable'
+                        reasonKind = 'registry-unavailable'
+                        options    = @('稍后重试在线扫描', '保持现状，不做版本判定')
+                    })
             } elseif ($updateAvailable) {
                 $pending.Add([ordered]@{
-                        item       = "$profileName/$($dep.name)"
+                        item       = $dep.name
                         why        = "installed $($dep.installed), latest $latest"
                         reasonKind = 'update-available'
                         options    = @('进候选做 A/B', '暂钉当前版本')
@@ -301,13 +392,35 @@ try {
 
     # Core update check (only when online; never on by default).
     if ($Online) {
-        $coreTags = Get-NpmDistTags -Package '@deepseek-ai/dsh'
-        $coreLatest = Get-HighestTagVersion -Tags $coreTags
-        if ($coreLatest -and $dsh.version -and (Compare-SemVer -Left $dsh.version -Right $coreLatest) -lt 0) {
+        $coreRegistry = Get-NpmDistTags -Package '@deepseek-ai/dsh'
+        $coreTags = $coreRegistry.tags
+        $coreLatest = if ($null -ne $coreTags) { Get-HighestTagVersion -Tags $coreTags } else { $null }
+        if ($null -eq $coreTags) {
             $pending.Add([ordered]@{
-                    item    = 'DSH core'
-                    why     = "running $($dsh.version), highest dist-tag $coreLatest"
-                    options = @('走单端候选路线', '等稳定窗口再升')
+                    item              = 'DSH core'
+                    why               = 'no dist-tag registry responded; core update state is unavailable'
+                    reasonKind        = 'registry-unavailable'
+                    selectionPolicy   = 'highest-tag'
+                    includePrerelease = $true
+                    pickedTag         = $null
+                    options           = @('稍后重试在线扫描', '保持当前版本，不做升级判定')
+                })
+        } elseif ($coreLatest -and $dsh.version -and (Compare-SemVer -Left $dsh.version -Right $coreLatest) -lt 0) {
+            $corePickedTag = $null
+            foreach ($property in $coreTags.PSObject.Properties) {
+                if ([string]$property.Value -eq [string]$coreLatest) {
+                    $corePickedTag = [string]$property.Name
+                    break
+                }
+            }
+            $pending.Add([ordered]@{
+                    item              = 'DSH core'
+                    why               = "running $($dsh.version), highest dist-tag $coreLatest"
+                    reasonKind        = 'core-update-available'
+                    selectionPolicy   = 'highest-tag'
+                    includePrerelease = $true
+                    pickedTag         = $corePickedTag
+                    options           = @('走单端候选路线', '等稳定窗口再升')
                 })
         }
     }

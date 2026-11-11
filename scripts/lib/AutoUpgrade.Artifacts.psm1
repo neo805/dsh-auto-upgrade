@@ -652,7 +652,10 @@ function Invoke-AutoUpgradeRetention {
             }
             try {
                 $manifest = Get-JsonFile -Path $manifestPath
-                if ($null -eq $manifest -or -not $manifest.Contains('profile') -or -not $manifest.Contains('createdAt')) {
+                $profileName = if ($null -ne $manifest -and $manifest.Contains('profile')) { [string]$manifest['profile'] } else { '' }
+                $filesShapeOk = $null -ne $manifest -and $manifest.Contains('files') -and $manifest['files'] -is [System.Array]
+                if ($null -eq $manifest -or -not $manifest.Contains('createdAt') -or
+                    [string]::IsNullOrWhiteSpace($profileName) -or -not $filesShapeOk) {
                     $malformedSkipped++
                     continue
                 }
@@ -662,7 +665,7 @@ function Invoke-AutoUpgradeRetention {
                     continue
                 }
                 $snapshots.Add([pscustomobject]@{
-                        Path = $dir.FullName; Profile = [string]$manifest['profile']; Ticks = $ticks
+                        Path = $dir.FullName; Profile = $profileName; Ticks = $ticks
                     })
             } catch { $malformedSkipped++ }
         }

@@ -1,6 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
-import { mkdtemp, readFile, rm, writeFile, cp, mkdir, chmod } from "node:fs/promises";
+import { mkdtemp, readFile, rm, writeFile, cp, mkdir, chmod, symlink, lstat } from "node:fs/promises";
 import { existsSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -316,6 +316,62 @@ test("an invalid source makes readiness fail closed while preserving the known-g
       }
     });
   }
+});
+
+test("a source-tree junction fails closed and preserves the known-good executor", { skip: process.platform !== "win32" }, async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const target = join(tmp, "auto-upgrade", "scripts");
+    const scan = join(target, "Invoke-AutoUpgradeScan.ps1");
+    const stampPath = join(tmp, "auto-upgrade", ".scripts-version");
+    const originalScan = await readFile(scan, "utf8");
+    const originalStamp = await readFile(stampPath, "utf8");
+    const pkg = await mkdtemp(join(tmpdir(), "au-junction-source-"));
+    const external = await mkdtemp(join(tmpdir(), "au-junction-source-external-"));
+    try {
+      await cp(join(pkgRoot, "lib"), join(pkg, "lib"), { recursive: true });
+      await cp(join(pkgRoot, "package.json"), join(pkg, "package.json"));
+      await cp(join(pkgRoot, "skills"), join(pkg, "skills"), { recursive: true });
+      await cp(join(pkgRoot, "scripts"), join(pkg, "scripts"), { recursive: true });
+      await writeFile(join(external, "sentinel.txt"), "outside-source", "utf8");
+      await symlink(external, join(pkg, "scripts", "lib", "linked"), "junction");
+      const broken = await import(`${pathToFileURL(join(pkg, "lib", "index.js")).href}?source-junction`);
+      const result = broken.deployScripts();
+      assert.equal(result.ready, false, "a source reparse point is never ignored as an empty tree entry");
+      assert.equal(result.published, false, "a linked source cannot publish a new executor");
+      assert.match(result.error, /reparse|junction|symbolic|link/i, "readiness explains the unsafe source shape");
+      assert.equal(await readFile(scan, "utf8"), originalScan, "known-good executor bytes are preserved");
+      assert.equal(await readFile(stampPath, "utf8"), originalStamp, "known-good stamp is preserved");
+      assert.equal(await readFile(join(external, "sentinel.txt"), "utf8"), "outside-source", "source inspection never writes externally");
+    } finally {
+      await rm(pkg, { recursive: true, force: true });
+      await rm(external, { recursive: true, force: true });
+    }
+  });
+});
+
+test("an extra target-tree junction is never carried into a ready executor", { skip: process.platform !== "win32" }, async () => {
+  await withTempDshHome(async (tmp) => {
+    mod.apply({ skills: { registerProvider() {} } });
+    const target = join(tmp, "auto-upgrade", "scripts");
+    const external = await mkdtemp(join(tmpdir(), "au-junction-target-external-"));
+    const link = join(target, "lib", "linked");
+    try {
+      await writeFile(join(external, "sentinel.txt"), "outside-target", "utf8");
+      await symlink(external, link, "junction");
+      const result = mod.deployScripts();
+      assert.equal(await readFile(join(external, "sentinel.txt"), "utf8"), "outside-target", "deployment never writes through a target link");
+      if (result.ready) {
+        const linked = existsSync(link) && (await lstat(link)).isSymbolicLink();
+        assert.equal(linked, false, "ready requires the foreign link to be removed, not ignored");
+      } else {
+        assert.equal(result.published, false, "fail-closed deployment does not report publication");
+        assert.match(result.error, /reparse|junction|symbolic|link/i, "failure identifies the unsafe target shape");
+      }
+    } finally {
+      await rm(external, { recursive: true, force: true });
+    }
+  });
 });
 
 test("backup cleanup failure does not negate a published executor", async () => {

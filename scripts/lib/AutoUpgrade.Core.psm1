@@ -281,6 +281,14 @@ function ConvertTo-AutoUpgradeSafeText {
         $safe = [regex]::Replace($safe, [regex]::Escape($home.Replace('\', '/')), '$DSH_HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     }
 
+    # TEMP is normally below USERPROFILE. Project the more specific root first so a
+    # temporary diagnostic keeps its $TEMP identity instead of degrading to $HOME.
+    $tempRoot = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
+    if (-not [string]::IsNullOrWhiteSpace($tempRoot)) {
+        $safe = [regex]::Replace($safe, [regex]::Escape($tempRoot), '$TEMP', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+        $safe = [regex]::Replace($safe, [regex]::Escape($tempRoot.Replace('\', '/')), '$TEMP', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+    }
+
     $userHome = [Environment]::GetFolderPath('UserProfile')
     if (-not [string]::IsNullOrWhiteSpace($userHome)) {
         $safe = [regex]::Replace($safe, [regex]::Escape($userHome), '$HOME', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
@@ -292,11 +300,6 @@ function ConvertTo-AutoUpgradeSafeText {
     # The no-space forms also cover a user directory at the end of the text.
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])[A-Z]:[\\/]+Users[\\/]+[^\\/\s"'']+', '$HOME')
     $safe = [regex]::Replace($safe, '(?i)(?<![A-Za-z0-9_])/(?:Users|home)/[^/\s"'']+', '$HOME')
-
-    $tempRoot = [System.IO.Path]::GetTempPath().TrimEnd('\', '/')
-    if (-not [string]::IsNullOrWhiteSpace($tempRoot)) {
-        $safe = [regex]::Replace($safe, [regex]::Escape($tempRoot), '$TEMP', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
-    }
 
     $safe = [regex]::Replace($safe, '(?i)\b([a-z][a-z0-9+.-]*://)([^/\s@]+)@', '$1[REDACTED]@')
     # Structured and textual projections share one credential-key definition. JSON keys are
@@ -1265,8 +1268,11 @@ function Resolve-AutoUpgradeCliHome {
                   the historical create-on-first-write behaviour. The error never echoes the
                   caller-supplied path.
     #>
-    param([string]$Override)
+    param([string]$Override, [switch]$Explicit)
     if ([string]::IsNullOrWhiteSpace($Override)) {
+        if ($Explicit) {
+            return [pscustomobject]@{ ok = $false; path = $null; error = 'DshHome override must be a non-blank accessible directory' }
+        }
         return [pscustomobject]@{ ok = $true; path = (Resolve-DshHome); error = $null }
     }
     try {

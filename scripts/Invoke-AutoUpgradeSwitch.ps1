@@ -37,7 +37,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Health.psm1')
 
-$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
     $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
             ok = $false; phase = 'SWITCH'; status = 'invalid-home'; error = $homeResolution.error
@@ -313,6 +313,35 @@ try {
         }
     }
 
+    # A committed retry publishes entry/state only while this transaction still owns the
+    # repair. A foreign active owner makes the retry a true no-op; a stale self-owner beside
+    # another nonterminal transaction is an authority conflict.
+    if ($mode -eq 'Commit' -and [string]$record.phase -eq 'committed') {
+        $commitState = Get-AutoUpgradeState -DshHome $resolvedHome
+        $commitStateOwner = if ($commitState.Contains('activeTransaction')) { [string]$commitState['activeTransaction'] } else { $null }
+        if (-not [string]::IsNullOrWhiteSpace($commitStateOwner) -and $commitStateOwner -ne $TxnId) {
+            Write-Result ([ordered]@{
+                    ok = $true; changed = $false; phase = 'committed'; txnId = $TxnId
+                    alreadyCommitted = $true; entryUpdated = $false
+                    message = "committed retry left the newer owner '$commitStateOwner' untouched"
+                }) 0
+        }
+        $commitLifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -TxnId $TxnId -StateOwner $commitStateOwner
+        $otherNonterminal = @($commitLifecycle.activeTxnIds | Where-Object { [string]$_ -ne $TxnId })
+        if (@($commitLifecycle.problems).Count -gt 0 -or $otherNonterminal.Count -gt 0) {
+            $commitProblem = if (@($commitLifecycle.problems).Count -gt 0) {
+                @($commitLifecycle.problems) -join '; '
+            } else {
+                'another nonterminal transaction exists'
+            }
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = [string]$record.phase; txnId = $TxnId
+                    status = 'transaction-authority'; reasonCode = 'OWNER_CONFLICT'
+                    error = $commitProblem
+                }) 3
+        }
+    }
+
     # Every non-read-only entry point gets its own schema gate. Old but valid evidence must
     # never authorize writes for an unknown record schema, and a precheck refusal must not
     # fall into the generic catch that rewrites the entry.
@@ -338,6 +367,10 @@ try {
             canExecute = [bool]$plan.canExecute
             errors     = @($plan.errors)
             steps      = @($plan.steps)
+        }
+        if ([string]$record.phase -eq 'verified' -and [string]$record.verificationLevel -eq 'degraded') {
+            $result.status = 'degraded'
+            $result.message = 'verification is degraded; this transaction is not promotable'
         }
         Write-Result $result $(if ($plan.canExecute) { 0 } else { 2 })
     }

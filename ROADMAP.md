@@ -17,8 +17,42 @@ or explicitly retired; it must not be silently dropped from a release report.
   automation bootstrap remain planned.
 - **Install-new / natural-language configuration (M5).** Not implemented.
 
+## Deferred research follow-ups
+
+These items came from the parallel DSH-host and community-plugin reviews. They are deliberately
+outside R15; each needs its own contract and red tests before implementation.
+
+- **Offline packaging gate (A1).** Validate declared bundle/patch composition, host and client entry
+  halves, and required package files before a candidate is considered complete. Do not depend on the
+  discontinued `dshplugins.co` service or mistake package presence for a working mounted bundle.
+- **Optional trust-check evidence (A2).** A clear scan is only one evidence item; an unavailable or
+  failed scanner is never a green trust result. Define provenance, degradation and retention first.
+- **Third-party probe isolation (A3).** A candidate can ignore the supplied `DSH_HOME` and write the
+  real user Home. A separate sandbox/confinement design is required before arbitrary third-party
+  startup can claim stronger isolation than the current controlled gate fixtures.
+- **Supply-chain evidence.** pnpm/registry integrity, provenance and audit results need bounded,
+  reproducible evidence semantics; absence of a result must not be reported as absence of risk.
+- **Host dependency-gate semantics.** The community review found an engines-only host path while this
+  project deliberately checks engines plus peers. Record the upstream behavior as research, not as a
+  reason to silently weaken the project gate; any alignment needs a separate compatibility decision.
+
 ## Accepted technical residue
 
+Closed in `0.1.2-rc.10` (see the changelog and `docs/TECHNICAL-DESIGN.md` §10): the optional
+`closed-unverified` terminal outcome with legacy inference from the durable `close-failed` step;
+owner-aware terminal retry and pure foreign-owner no-op; Preview-or-Apply for both Postchecks; the
+legal restore-original retained candidate; reparse-point rejection in executor tree comparison;
+snapshot-retention shape validation; TEMP-before-USERPROFILE redaction in both slash forms; explicit
+blank-Home rejection; and DSH 0.2.2 target/non-target skip, startup severity and registry fallback.
+The ordinary scan/ATTENTION-clearing rule remains outside this round.
+
+- **R15 partial: ordinary rollback still uses a mutable expected exit code.** The CloseFailed path no
+  longer wraps record/journal I/O as a domain exit 2, but the normal rollback executor still carries
+  `expectedFailureCode=2`; a SaveRecord/journal I/O failure in that path can still be misreported.
+  Replace it with structured exception metadata in a later convergence; do not classify by error text.
+- **No single Decision type or full ActionSpec table.** rc.10 shares the read-only helpers for
+  planner, close intent, owner and apply authorization, and re-reads disk before each side effect.
+  A closed data table for all nine actions remains an architecture task, not a claim of this release.
 - **Early child processes can escape the job object.** The launcher is assigned to a Windows
   Job Object after `Process.Start()`, so a child spawned in that short window is not covered.
   The current regression proves cleanup after assignment; a suspended-process assignment is
@@ -73,11 +107,16 @@ or explicitly retired; it must not be silently dropped from a release report.
   declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
   writers or a host installation replaced between evaluation and execution. It also does not
   make CloseFailed/live-base repair automatic: those remain explicit decisions.
+- **Readiness still accepts an omitted Home and resolves it by environment/default.** rc.10 rejects an
+  explicitly blank or whitespace `DshHome` as INVALID_CONTEXT before any read; an omitted Home keeps
+  the normal CLI resolver. A later change that makes readiness itself resolve the default would need
+  to preserve this distinction.
 - **Readiness can validate the same Postcheck evidence twice.** The facts projection validates
   promoted evidence and the COMMIT branch validates it again, including raw/main hashes and a
-  fresh ownership read. A call-count measurement supports action-lazy evaluation plus reuse
-  within one readiness call; cross-call or cross-side-effect caching remains unsafe and is not
-  planned as a shortcut.
+  fresh ownership read. Restore/Switch terminal-noop similarly validates existing live-base evidence
+  before its finalizer and once more inside it. A call-count measurement supports action-lazy
+  evaluation, passing the first terminal result into the finalizer, and reuse within one readiness
+  call; cross-call or cross-side-effect caching remains unsafe and is not planned as a shortcut.
 - **Attestation names can collide within one millisecond.** The writer API uses only txnId and
   its caller-supplied timestamp in the basename. Two writes with the same record and `Now` can
   replace the first raw/main pair and invalidate its transaction reference. Standard CLI probes
@@ -98,6 +137,11 @@ or explicitly retired; it must not be silently dropped from a release report.
   finalization, DryRun and Confirm each recompute a whole-tree hash at separate safety boundaries.
   The cheap manifest/ownership duplication was removed in rc.5, but full candidate-content
   hashing still needs a representative latency/call-count measurement before caching or reuse.
+- **Single-purpose identity wrappers derive both fingerprint vectors.** `Get-ProfileIdentitySnapshot`
+  intentionally reads the allowlist once for consistent dual vectors, but the ownership-only wrapper also
+  hashes the two runtime-only manifests and computes an unused manifest vector. Keep the dual snapshot
+  unchanged; if call-count measurements show value, let only single-purpose wrappers share a narrower
+  record reader and prove the published hash vectors unchanged.
 - **Rollback health reports timing; it does not hard-guarantee AC-4's 10-second target.** The
   restored-base boot probe and bounded process cleanup can exceed the nominal target. rc.5 records
   `physicalMs`, `healthMs` and `totalMs` rather than presenting a rename-only measurement as total
@@ -120,11 +164,11 @@ or explicitly retired; it must not be silently dropped from a release report.
   manifest is built from live bytes before small files are copied; rc.5 makes *publication* atomic
   but does not freeze the source files across hash/copy. Snapshots are evidence, not an automatic
   restore source; rework this before snapshot replay is introduced.
-- **Online scan semantics remain unresolved.** A failed registry lookup can still look like
-  "no update", plugin comparison uses `latest` only, and dump-gate/decision/pending branches
-  are not one decision matrix. The optional DSH-core update pending item still omits the
-  `reasonKind` carried by plugin pending items. Offline remains the default; fix before
-  scheduled online automation.
+- **Online scan still compares plugins with `latest` only.** rc.10 makes the channel explicit
+  (`selectionPolicy=npm-latest`, `pickedTag=latest`) and adds registry fallback/reason codes, but
+  changing plugin channel semantics is a product decision. Offline remains the default.
+- **Online scan remains sequential.** Each unique npm package can consume its 8 s request timeout;
+  there is no overall online budget or bounded concurrency.
 - **Candidate completeness is allowlist-based.** Verify copies the shared manifest list,
   not every possible profile file. Unknown live-only files are neither copied nor rejected
   as a class; a profile outside the supported layout still needs an explicit inventory check.
@@ -140,12 +184,12 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Local dependency closure is incomplete.** The candidate copies a shared allow-list of
   profile manifests but does not chase relative `file:`/workspace source trees. Unsupported
   layouts fail visibly; they are not silently rewritten.
-- **Online scan remains sequential.** Each unique npm package can consume its 8 s request
-  timeout; there is no overall online budget or bounded concurrency. Offline is the default.
 - **Single journal append remains O(file size).** `Add-JournalEntry` reads the file once to
   derive `seq`. Retention now collects results and uses `Add-JournalEntries`, so a batch pays
-  one read plus one append instead of rereading the journal per deletion. A general tail-read or
-  cache for ordinary single appends remains deferred until measurements justify it.
+  one read plus one append instead of rereading the journal per deletion. Before considering a tail-read
+  or cache, replace `ReadAllLines` with streaming `ReadLines` so the full max-seq scan does not also hold
+  an O(file) line array; preserve torn/sparse/seq-less semantics and measure memory on large journals.
+  A general tail-read or cache remains deferred until measurements justify it.
 - **Long capture lines cause repeated carry copying.** `Add-ManagedText` concatenates and splits
   the growing logical-line carry for every chunk. Near the 1 MiB character limit this creates
   avoidable allocation and near-quadratic copying, although memory and time remain bounded. A

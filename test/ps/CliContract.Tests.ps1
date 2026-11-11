@@ -33,6 +33,40 @@ try {
         Assert-True (-not (Test-Path -LiteralPath $missingHome)) "cli-home/$($entry.Key): invalid home is never created"
     }
 
+    # Explicit whitespace is not an omitted parameter. It must never fall back
+    # to a valid DSH_HOME and accidentally operate on the real production home.
+    $oldDshHome = $env:DSH_HOME
+    try {
+        $blankValues = @(
+            @{ Name = 'empty'; Value = '' },
+            @{ Name = 'space'; Value = ' ' },
+            @{ Name = 'tab'; Value = "`t" }
+        )
+        foreach ($blank in $blankValues) {
+            foreach ($entry in $scripts.GetEnumerator()) {
+                $sentinelHome = Join-Path $tmp ("blank-$($blank.Name)-$($entry.Key)")
+                New-Item -ItemType Directory -Force -Path $sentinelHome | Out-Null
+                Set-Content -LiteralPath (Join-Path $sentinelHome 'sentinel.txt') -Value 'do-not-touch' -Encoding utf8
+                $env:DSH_HOME = $sentinelHome
+                $run = Invoke-Script (@($entry.Value.Path, '-DshHome', $blank.Value) + @($entry.Value.Args))
+                $label = "cli-blank-home/$($blank.Name)/$($entry.Key)"
+                Assert-Equal 1 $run.code "$label`: explicit blank exits 1"
+                Assert-Equal 1 @($run.text.Trim() -split "`r?`n").Count "$label`: stdout is exactly one line"
+                $json = try { $run.json | ConvertFrom-Json } catch { $null }
+                Assert-True ($null -ne $json) "$label`: stdout is parseable JSON"
+                if ($null -ne $json) {
+                    Assert-Equal $false ([bool]$json.ok) "$label`: result is not ok"
+                    Assert-Equal 'invalid-home' ([string]$json.status) "$label`: explicit blank is invalid-home"
+                    Assert-Equal $entry.Value.Phase ([string]$json.phase) "$label`: phase identifies the CLI"
+                }
+                Assert-True (-not (Test-Path -LiteralPath (Join-Path $sentinelHome 'auto-upgrade'))) "$label`: environment home is untouched"
+            }
+        }
+    }
+    finally {
+        $env:DSH_HOME = $oldDshHome
+    }
+
     # ------------------------------------------------------------ unreadable transaction is an unexpected fault
     $corruptHome = Join-Path $tmp 'corrupt-home'
     $corruptTx = Join-Path $corruptHome 'auto-upgrade\tx'

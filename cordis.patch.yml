@@ -7,7 +7,7 @@
 #
 # Why not a second @deepseek-ai/dsh-skill-filesystem row with `bundledSkillDir`:
 # that option is a plain string resolved against the host process cwd, so a static
-# patch cannot point at its own installed directory. See docs/DEVELOPMENT-PLAN.md §2.
+# patch cannot point at its own installed directory. See docs/TECHNICAL-DESIGN.md §2.
 - insert:
     - id: auto-upgrade-skill
       name: dsh-auto-upgrade

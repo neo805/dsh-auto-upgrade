@@ -24,7 +24,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 
-$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
     $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
             ok = $false; phase = 'REVERT'; status = 'invalid-home'; error = $homeResolution.error

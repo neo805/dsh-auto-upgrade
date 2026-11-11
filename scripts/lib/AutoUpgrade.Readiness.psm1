@@ -304,6 +304,10 @@ function New-ReadinessEnvelope {
         [AllowEmptyCollection()][string[]]$MissingEvidence = @(),
         [AllowEmptyCollection()][object[]]$AllowedNextActions = @()
     )
+    # An omitted or blank durable step is absence of evidence, not an empty token. Typed
+    # [string] parameters turn $null into '', and reassigning the typed variable would coerce
+    # it again; use an untyped local for the envelope field.
+    $durableStep = if ([string]::IsNullOrWhiteSpace($LastDurableStep)) { $null } else { $LastDurableStep }
     if ($Decision -eq 'ready') {
         if ($ReasonCode -notin @('OK', 'ALREADY_TERMINAL')) {
             $Decision = 'deny'
@@ -324,7 +328,7 @@ function New-ReadinessEnvelope {
         decision           = $Decision
         reasonCode         = $ReasonCode
         facts              = $Facts
-        lastDurableStep    = $LastDurableStep
+        lastDurableStep    = $durableStep
         missingEvidence    = @($MissingEvidence)
         allowedNextActions = @($AllowedNextActions)
     }
@@ -353,8 +357,17 @@ function Get-AutoUpgradeReadiness {
                 -LastDurableStep $null)
     }
 
-    $dataDir = if ([string]::IsNullOrWhiteSpace($DshHome)) { $null } else { Join-Path $DshHome 'auto-upgrade' }
     $class = $script:ReadinessActionClasses[$Action]
+
+    # An explicit blank home is invalid input, not an invitation to fall back to the ambient
+    # profile. This must outrank SCAN/VERIFY's empty-site readiness and never read a record.
+    if ([string]::IsNullOrWhiteSpace($DshHome)) {
+        return (New-ReadinessEnvelope -Action $requested -ReadyClass $class -Preview $Preview `
+                -Decision deny -ReasonCode INVALID_CONTEXT -Facts (New-ReadinessFacts -Record $null -DataDir $null -HostDescriptor $HostDescriptor) `
+                -LastDurableStep $null)
+    }
+
+    $dataDir = if ([string]::IsNullOrWhiteSpace($DshHome)) { $null } else { Join-Path $DshHome 'auto-upgrade' }
 
     # Re-read the record from disk when it carries a path: the caller's object may predate
     # the last durable save. A path that should exist but cannot be read never authorizes
@@ -489,6 +502,9 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'promoted') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
+            if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
+                return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
+            }
             $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
             if (-not $preflight.ok) {
                 return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
@@ -509,6 +525,12 @@ function Get-AutoUpgradeReadiness {
             if ($phase -eq 'committed') {
                 if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
                     return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
+                }
+                # Terminal repair writes entry/state. It may only run while this transaction is
+                # still the newest terminal authority; a newer nonterminal owns the pointer.
+                $repairOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $DshHome -TxnId ([string]$current.txnId)
+                if (-not $repairOwner.ok) {
+                    return (& $emit 'deny' 'OWNER_CONFLICT' @() @())
                 }
                 # Terminal repair only touches journal/entry/active; no fresh probe is required.
                 return (& $emit 'ready' 'ALREADY_TERMINAL')
@@ -550,6 +572,9 @@ function Get-AutoUpgradeReadiness {
                 'manual' {
                     $lifecycle = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome -CheckLifecycle
                     if (-not $lifecycle.ok) { return (& $emit 'deny' ([string]$lifecycle.reasonCode) @() @()) }
+                    if ([string](Get-ReadinessField -Record $plan -Name 'reasonCode') -eq 'RECOVERY_AMBIGUOUS') {
+                        return (& $emit 'model-required' 'RECOVERY_AMBIGUOUS' @('RECOVERY_INTENT') @())
+                    }
                     return (& $emit 'model-required' 'RECOVERY_AMBIGUOUS' @('RECOVERY_INTENT') @((New-ReadinessNextAction -Action 'CLOSE_FAILED' -Preview $false)))
                 }
                 'committed' {
@@ -608,6 +633,9 @@ function Get-AutoUpgradeReadiness {
             if ($phase -ne 'rolled-back') {
                 return (& $emit 'deny' 'PHASE_CONFLICT')
             }
+            if (-not (Test-ReadinessAuthorized -Preview $Preview -ApplyAuthorized $ApplyAuthorized)) {
+                return (& $emit 'deny' 'APPLY_AUTHORIZATION_MISSING' @('APPLY_AUTHORIZATION') @())
+            }
             $preflight = Get-ReadinessExecutorPreflight -Record $current -DshHome $DshHome
             if (-not $preflight.ok) {
                 return (& $emit 'deny' ([string]$preflight.reasonCode) @() @())
@@ -627,9 +655,17 @@ function Get-AutoUpgradeReadiness {
             }
             $candidatePath = [string](Get-ReadinessField -Record $current -Name 'candidatePath')
             $quarantinePath = [string](Get-ReadinessField -Record $current -Name 'quarantinePath')
-            if ((-not [string]::IsNullOrWhiteSpace($candidatePath) -and (Test-Path -LiteralPath $candidatePath -PathType Container)) -or
-                (-not [string]::IsNullOrWhiteSpace($quarantinePath) -and (Test-Path -LiteralPath $quarantinePath -PathType Container))) {
+            $discardedPath = [string](Get-ReadinessField -Record $current -Name 'discardedPath')
+            $candidateExists = -not [string]::IsNullOrWhiteSpace($candidatePath) -and (Test-Path -LiteralPath $candidatePath -PathType Container)
+            $quarantineExists = -not [string]::IsNullOrWhiteSpace($quarantinePath) -and (Test-Path -LiteralPath $quarantinePath -PathType Container)
+            $discardedExists = -not [string]::IsNullOrWhiteSpace($discardedPath) -and (Test-Path -LiteralPath $discardedPath -PathType Container)
+            if ($quarantineExists) {
                 return (& $emit 'deny' 'PHASE_CONFLICT' @() @())
+            }
+            if ($candidateExists -and $discardedExists) {
+                # A candidate retained by restore-original is inert evidence. A candidate that
+                # reappears beside discarded rollback evidence cannot be explained by the record.
+                return (& $emit 'model-required' 'RECOVERY_AMBIGUOUS' @('RECOVERY_INTENT') @())
             }
             if ($facts.hostBinding -ne 'ok') {
                 return (& $emit 'deny' 'PROBE_PLAN_INVALID' @('PROBE_PLAN') @())

@@ -1,0 +1,289 @@
+# dsh-auto-upgrade 现行技术设计
+
+> 本文描述 `0.1.2-rc.10` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
+> [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
+> 需求优先级高于本文，实现变化后应同步回写。
+
+## 1. 形态与责任边界
+
+项目形态固定为：**bundle 装载，skill 承载，脚本执行。**
+
+- bundle 只插入一条隔离的 skill provider 行，不注册 service、不挂 engine hook、不做 UI。
+- skill 保存每版需要重算的判断方法、失败族与人工执行 runbook，不保存某次扫描的判断结果。
+- PowerShell 在会话之外执行扫描、快照、候选构建、门禁、rename、回滚和证据持久化。
+- 删除 bundle 行与 `$DSH_HOME/auto-upgrade/` 后，产品应可消失；根目录
+  `AUTO-UPGRADE-START-HERE.md` 是人工确认后删除的救援入口。
+- 永久不做 UI 面板或设置页。
+
+## 2. Bundle、skill 与执行器装载
+
+### 2.1 为什么不用 `bundledSkillDir`
+
+`dsh-skill-filesystem` 的 `bundledSkillDir` 是纯字符串，并由 `resolve()` 按宿主进程 cwd 解析。
+静态 bundle patch 无法可移植地指向各自安装目录，因此采用官方 `dsh-skill-badge` 的 provider 形态：
+
+- `cordis.patch.yml` 只有 `id=auto-upgrade-skill / name=dsh-auto-upgrade` 一条 insert；
+- `lib/index.js` 通过 `ctx.skills.registerProvider()` 注册 provider；
+- 用 `import.meta.url` 定位包内 skill；
+- rank 写字面量 `600`，不 import `BUNDLED_SKILL_RANK`，也不引入任何 `@deepseek-ai/*` 依赖。
+
+### 2.2 两个 skill 与人工闸门
+
+| skill | modelInvocable | 责任 |
+|---|---:|---|
+| `dsh-auto-upgrade` | true | 只读扫描、判断、ProbePlan 与报告解释 |
+| `dsh-auto-upgrade-apply` | false | 用户显式触发的验证、提升、Postcheck、Commit、Rollback、Restore、Revert |
+
+模型不能从技能目录自行发现 apply。脚本取得 apply 信号只表示外层人工入口已授权，PowerShell
+不声称能证明人的意图；每个副作用边界仍须重新检查身份和 owner。
+
+### 2.3 包外执行器
+
+注册器把 `scripts/` 发布到 `$DSH_HOME/auto-upgrade/scripts/`，避免自更新包时删除正在执行的工具。
+发布会校验源树、必需入口、staging 树、目标树和 stamp：
+
+- stamp 包含 bundle 版本与 scripts 树 SHA-256，同版本不同代码也会重新部署；
+- 旧树保留到新树与 stamp 发布成功，stamp 失败会恢复旧树/旧 stamp；
+- 目标树必须与源树一致，正确 stamp 不得掩盖缺文件或被改文件；reparse point 比较缺口见 ROADMAP；
+- 无效源或发布失败不阻断 skill provider 注册，但 runbook 必须显示
+  `EXECUTOR_NOT_READY / model-required`；
+- 已发布后的旧 backup 清理失败是独立 `cleanupError`，不把成功发布改判 NOT_READY。
+
+固定路径 rename 窗口、跨进程部署协议与同步哈希成本仍是独立残留，不由 readiness 顺带解决。
+
+## 3. 主流程与仓库映射
+
+```text
+scan（只读）
+  → plan（Skill / 模型判断）
+  → Verify（shadow 候选 + dump/boot + 证据 finalize）
+  → DryRun / 用户 apply
+  → Promote（durable intent + 两次 rename）
+  → Postcheck（live-candidate attestation）
+  → Commit / Rollback
+  → committed 后可创建独立 Revert T2
+```
+
+| 路径 | 当前责任 |
+|---|---|
+| `lib/index.js` | provider、两个 candidate、执行器部署 readiness |
+| `skills/` | 判断 runbook、用户专用 apply runbook、失败族与报告格式 |
+| `Invoke-AutoUpgradeScan.ps1` | 扫描、快照、报告、保留与入口状态 |
+| `Invoke-AutoUpgradeVerify.ps1` | 候选构建、形状检查、安装、dump/boot、报告与 finalize |
+| `Invoke-AutoUpgradeSwitch.ps1` | Promote、Postcheck、Commit、Rollback |
+| `Invoke-AutoUpgradeRevert.ps1` | committed T1 → 独立 T2 |
+| `Restore-AutoUpgrade.ps1` | recovery preview / execute、CloseFailed、live-base 健康收尾 |
+| `AutoUpgrade.Core.psm1` | canonical JSON、哈希、脱敏、SemVer、journal、锁、宿主与身份读取 |
+| `AutoUpgrade.Artifacts.psm1` | 快照、报告、entry/state、owner 与 retention |
+| `AutoUpgrade.Transaction.psm1` | manifest、验证、提升、恢复、Commit |
+| `AutoUpgrade.Evidence.psm1` | attestation 写入与校验 |
+| `AutoUpgrade.Gates.psm1` | 有界进程、dump/boot 与 capture |
+| `AutoUpgrade.Health.psm1` | live-base 探针与证据 |
+| `AutoUpgrade.Readiness.psm1` | 九动作封闭 readiness 投影 |
+
+## 4. CLI 与副作用契约
+
+所有入口向 stdout 输出一行 privacy-safe JSON；人类报告和 journal 是落盘证据，不用自然语言代替
+机器状态。通用退出码：
+
+| 退出码 | 含义 |
+|---:|---|
+| 0 | 成功或合法幂等 no-op |
+| 2 | 门禁、前置条件或健康复验的预期失败 |
+| 3 | 锁忙、参数冲突或 owner 需人工裁决 |
+| 1 | 未知状态、损坏记录、意外 I/O、无效显式 Home 或 OutputPath 失败 |
+
+- 每个脚本头部声明读写路径；日志写 `journal.jsonl`，脚本不打印人类话术。
+- DryRun 与真实 mutation 必须使用相同的 planner / lifecycle / owner 判定，零业务写入；Restore
+  preview 也持锁。终态重试与 owner 的共享前置语义见第 10 节。
+- `changed` 表示实际持久化变化，包括 record、attestation、entry/state，不等于发生生产 rename。
+- Scan 只读；生产 rename 只能经用户 apply 下的 Switch/Restore 流程，Revert 先创建独立 T2
+  再复用这些路径。`-NoBoot` 的 `rehearsed` 不具备提升资格。
+- 产品运行期预算 `candidateMinutes` / `webRealMachineMinutes` 与开发验收的 30 分钟预算是不同
+  命名空间，不共用变量或配置来源。
+
+## 5. Transaction manifest 与目录事务
+
+### 5.1 权威边界
+
+| 载体 | 权威 | 不得伪装成 |
+|---|---|---|
+| `tx/<txnId>.json` | 生命周期、路径、身份、intent、steps、证据引用、终态 | 脱离磁盘现场的 rename 完成证明 |
+| live / candidate / quarantine / discarded | 物理真实现场 | 仅凭目录存在就证明归属 |
+| attestation + raw evidence | 有界探针事实及 host/artifact/plan 绑定 | 模型叙述或全功能健康保证 |
+| `journal.jsonl` | append-only 意图、动作、失败与恢复审计 | 唯一物理恢复权威；尾部可能撕裂 |
+| `state.activeTransaction` | 当前入口 owner 的缓存/指针 | 无其他非终态记录的证明 |
+| `AUTO-UPGRADE-START-HERE.md` | 人和接管模型的恢复导航 | 最终事实来源 |
+
+一个外层 `$DSH_HOME` 在 M1 只允许一个非终态事务；历史终态数量不限。锁序列化命令，不替代
+事务生命周期所有权。v4/v5 reader 有显式迁移语义，未来或不可解析 schema 在任何 rename、
+probe 或证据写入前 fail closed。
+
+### 5.2 Promote 与补偿
+
+```text
+created → staged → verified → promoting → promoted → committed
+   │          │          │          │
+   │          │          │          └→ failed / rolled-back
+   └──────────┴──────────┴→ aborted / rehearsed（按具体入口）
+```
+
+提升的硬顺序：
+
+1. 验证 report schema/txn/profile/readiness、record readiness、manifest/ownership/content 身份、
+   目录形状与同卷条件；
+2. 原子写 `promoting` intent；
+3. 第一次 rename 前重证 live=base、candidate=verified；
+4. `live → quarantine/<txn>/original`，持久化第一步；
+5. 第二次 rename 前重证 candidate、quarantine=base、live 空缺；
+6. `candidate → live`，记录 `promoted`；
+7. Postcheck 通过才可 Commit；失败按路径回滚或保留人工现场。
+
+rename 使用同卷 `Directory.Move`，不以复制+删除伪装原子。补偿只恢复已证明的 quarantine base；
+candidate 或无关路径读取失败不得阻断这一证明。任何 `rolled-back` 必须对应真实恢复后的 live，
+不能仅由 catch 分支或候选缺失推断。
+
+### 5.3 Committed 后独立 Revert
+
+T1 committed 后不可重开。T2 使用新 txnId、`kind=revert`、`revertOf=T1`，重新证明：
+
+- live 仍是 T1 candidate；
+- T1 quarantine 仍是 T1 base；
+- Home/profile/路径、owner 与同卷条件仍有效。
+
+当前 live 成为 T2 的 base/quarantine，T1 original 成为 T2 candidate。T2 使用自己的 intent、
+Postcheck 与 Commit；T1 历史保持不变。恢复不依赖网络、snapshot replay 或逐文件写回。
+
+## 6. 证据、门禁与健康
+
+### 6.1 固定门
+
+| 门 | 当前判据 |
+|---|---|
+| dump | 退出 0，完整流为非空顶层 YAML 序列；拒绝额外 document，不以有界 tail 代替全流判断 |
+| boot | 隔离 Home、`--port 0`、整门 deadline、有界流式 capture 与进程树清理 |
+| HTTP | 带 token URL 必须 200 + `__DSH_BOOT__`；只有无 token 探针允许 401-alive 降级 |
+| candidate shape | dump/boot 前后均检查 exact target 与声明依赖，门后漂移不得冻结为 verified |
+| 内容身份 | 候选整树（含 `node_modules`）以 `candidate-content-v2` 绑定；reparse point 记录而不跟随 |
+
+候选环境禁用 telemetry。证据 URL 去 query，完整 token URL 只在内存中使用。
+
+### 6.2 Postcheck attestation
+
+当前 schema v1、suite `boot-web-v1` version 3。证据至少绑定：
+
+- txn/profile/scene、attemptId、raw/main/tx reference；
+- live path 与当前 ownership；
+- host executable/version/source/packageRoot 及实际 Gate executable；
+- probe suite、planHash、状态、HTTP/marker、raw evidence 路径与 SHA-256。
+
+`live-candidate` 的 passed 是首次 Commit 的必要条件而非充分条件；Commit 还共用 activated
+shape、live=candidate、quarantine=base 的身份 preflight。already-committed retry 是独立的元数据
+修复路径，不重验旧 live，但也不能绕过 owner 规则。
+
+物理回滚后另写 `live-base` 证据。只有当前 validator 通过才能描述生产恢复健康；失败保留物理
+恢复事实并转 ATTENTION，不自动再提升。运行时改写的 `settings.yaml` 与
+`compatibility.json` 在 probe 前后保存/恢复，其它插件自写文件不在当前清理合同内。
+
+### 6.3 有限保证
+
+A/A₀/B₀/B 是目标证据链：复制保真、候选对照、提升物理连续性与生产健康。当前只完整落地部分
+B₀→B 与 boot-level B 健康；工具级 A₀/B₀ A/B 尚未实现。任何报告不得把 dump+boot 或 Postcheck
+写成工具级 A/B passed。有限采样也不解决 candidate→foreign→candidate 的完整 ABA。
+
+## 7. AutoUpgradeReady(action)
+
+readiness 回答「当前现场能否执行一个有界标准动作」，不是全局 DSH 健康布尔值，也不是持续监控。
+九个 action 固定为：
+
+- `SCAN`、`VERIFY`、`REVERT_CREATE`、`PROMOTE`、`POSTCHECK_LIVE_CANDIDATE`；
+- `COMMIT`、`RECOVER`、`CLOSE_FAILED`、`POSTCHECK_LIVE_BASE`。
+
+输出 envelope schema v1 包含 action/readyClass/preview/decision/reasonCode/facts/lastDurableStep/
+missingEvidence/allowedNextActions。集合封闭：
+
+- `ready` 是唯一授权态，只配 `OK` 或 `ALREADY_TERMINAL` 且 missingEvidence 为空；
+- `deny` 是硬约束拒绝，不得建议绕过；
+- `model-required` 是停车接管，不是模型可自行填写 ready 的通行证；
+- 未知 action/schema/事实、求值异常不得 ready；preview 与 execute 使用同一 apply 规则。
+
+readiness 自身零业务写入，并复用 planner/validator/context/lifecycle。executor 在锁内、intent
+前、每次 rename 前、外部进程返回后与终态发布前重新读取现场。终态恢复的共享前置规则见第 10 节；
+不能用 envelope 的形状封闭掩盖语义分叉。
+
+## 8. 快照、报告、journal 与保留
+
+- 快照只含 profile 清单 allowlist，不含 `node_modules`、`.git`、`.pnpm`；单文件超过 1 MiB 只记
+  哈希不存正文。文件与 manifest 在 `.staging-*` 完成后一次目录发布。
+- 快照是证据，不是自动恢复来源；hash/copy 对并发写入不是原子，引入 replay 前必须重做。
+- 报告包含插件状态、功能变化与待决事项。机器 attestation 是授权证据，Markdown 是可重建视图。
+- 结构化值与文本落盘前统一脱敏；敏感键、header、URL userinfo/query 与真实 Home/用户名不得进入
+  报告、journal、entry 或 CLI。
+- journal 容忍撕裂行，seq 取所有有效记录最大值再递增；批量删除使用一次 seq 读取与一次 append。
+- 默认每 profile 保留 5 快照、30 组完整 scan/verify/revert 报告、30 baseline；非法/半成品与单边
+  证据保留并计数，活动或损坏事务时暂停清理。retention metadata shape 的现有缺口见 ROADMAP。
+
+## 9. 测试与兼容基线
+
+固定命令：
+
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/Run-All.ps1
+```
+
+- Node 覆盖 registrar、bundle/skill 形态、零运行时依赖与打包白名单。
+- PowerShell 使用零依赖断言 harness，覆盖纯函数、事务、证据、CLI、故障注入与删守卫变异。
+- 真实 kill 测试只使用临时 Home；恢复测试保留第二次 planner 与 CLI 进程隔离，不用纯内存 mock
+  冒充真实子进程验证。
+- 当前基线为 transaction v5、verification report v3、attestation v1 / suite v3、
+  `candidate-content-v2`。兼容细节与已接受限制以 [ROADMAP.md](../ROADMAP.md) 为准。
+- 完整交付仍须按协作规范完成打包、`plugin_check`、Web/Desktop 阶梯；单元测试不能替代实机证据。
+
+## 10. R15 终态与宿主证据契约
+
+本节描述 `0.1.2-rc.10` 已具备的行为；第 1–9 节仍是总体契约。
+
+### 10.1 判定层次与持久事实
+
+- manifest 带可选 `terminalOutcome=closed-unverified`；读取旧记录时，最后一个 durable
+  `close-failed` step 提供同等语义。其它终态不伪造该字段，也不把 liveHealth=unknown 改成健康。
+- close intent 在写 entry/state 前先落 record/journal。entry/state 写失败返回 exit 1，但 durable
+  record 已可用于幂等重试；重试不得再次 probe，也不得把未验证现场写成健康 IDLE。
+- 终态判定由若干共享只读 helper 组成：`Get-AutoUpgradeRecoveryPlan` 决定 action/phase，
+  `Test-AutoUpgradeClosedUnverified` 与 `Get-AutoUpgradeCloseFailedProblems` 识别 close intent，
+  `Get-AutoUpgradeRepairOwnerDecision` 判定 owner，`Test-ReadinessAuthorized` 判定 apply 授权。
+  Restore、Switch、Readiness 复用这些 helper，而不是各写一套终态条件。
+- 判定不跨副作用缓存：在真正 probe、rename、record/journal、entry/state 写入前，入口仍在锁内
+  重读并重算；新鲜复查不是可删除的“重复代码”。
+- R15 尚未抽出单一 `Decision` 类型或全动作 `ActionSpec` 表；上述 helper 是语义上的共享前置。
+  全动作数据化属于后续架构收敛，不能把本文当作已完成该重构的证明。
+
+### 10.2 终态与 owner 矩阵
+
+| 现场与动作 | 实际副作用 | 判定 |
+|---|---|---|
+| foreign owner、健康完整、无修复工作的纯 noop | 无 | `OK/ALREADY_TERMINAL`，允许 |
+| stale self-owner + 新 nonterminal，需 entry/state/probe | 对应实际写 | `OWNER_CONFLICT`，禁止全部副作用 |
+| CloseFailed 已落 aborted，普通重试且无新事务 | entry/state（必要时 record/journal） | 幂等恢复 `closed-unverified / ATTENTION`，不自动 probe |
+| CloseFailed 后出现新 nonterminal，仍需终态/修复写入 | 对应实际写 | `OWNER_CONFLICT`，普通 Restore 与 CloseFailed 均不得覆盖新现场 |
+| rolled-back，live=base，合法保留 candidate，无 quarantine/discarded | 按实际 noop/健康修复 | 不因 candidate 单独判冲突 |
+| rolled-back，retained candidate 与 discarded rollback 证据同时存在 | 无 | `model-required / RECOVERY_AMBIGUOUS`，不提供标准变更动作 |
+| 合法 retained-candidate 现场但 quarantine 存在 | 无 | `PHASE_CONFLICT` |
+| 合法 retained-candidate 现场但 live=candidate/foreign | 无 | `IDENTITY_MISMATCH`，不得自动改写 live |
+| 两个 Postcheck，Preview=false 且 ApplyAuthorized=false | 无 | `APPLY_AUTHORIZATION_MISSING` |
+
+意外 record/journal/entry/state I/O 使用结构化 `PERSISTENCE_FAILED`/exit 1；领域
+`PHASE_CONFLICT` 与 `OWNER_CONFLICT` 保持既有退出码。不得用可变全局退出码或错误文本分类。
+
+### 10.3 DSH 0.2.2 宿主证据（已落地）
+
+- DumpGate 同时解析 stdout/stderr 的精确 skip 锚点，并接收 TargetBundle。目标被 skip 是失败；
+  非目标 skip 是 degraded；Scan 预测与宿主观察不一致是 evidence-conflict/pending。
+- Verify 可完成 degraded 检查并保留完整证据，但 `readyToPromote=false`；Switch 仍只接受
+  verified。公开报告只保留有界 bundle 名、stream、状态与计数，不复制敏感原始日志。
+- BootGate 区分 warning、did-not-activate 与 startup-failed；startup log 只投影安全文件名和分类
+  计数。既有 token、URL path/query、HOME/TEMP 脱敏边界不变。
+- registry 按 npmjs→npmmirror 回退且只缓存成功。plugin=npm-latest 与 core=highest-tag（含
+  prerelease）暂时保留为两种显式 selectionPolicy；本轮不借原因码统一改变升级渠道。

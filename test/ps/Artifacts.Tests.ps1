@@ -261,12 +261,39 @@ try {
     $malformedPair = [ordered]@{ schemaVersion = 1; profile = 'demo'; generatedAt = 'not-a-time' }
     Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json') -Value ((ConvertTo-Json -InputObject $malformedPair -Compress) + "`n") -Encoding utf8
     Set-Content -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.md') -Value '# malformed' -Encoding utf8
+
+    # A parseable timestamp is not enough to authorize deletion. Exercise two
+    # snapshots per malformed shape so the old limit-based deletion is visible.
+    $shapeCases = @(
+        @{ Name = 'blank-profile'; Profile = '   '; FilesMode = 'empty' },
+        @{ Name = 'missing-files'; Profile = 'missing-files'; FilesMode = 'missing' },
+        @{ Name = 'scalar-files'; Profile = 'scalar-files'; FilesMode = 'scalar' }
+    )
+    $shapePaths = [System.Collections.Generic.List[string]]::new()
+    foreach ($shape in $shapeCases) {
+        foreach ($day in @('05', '06')) {
+            $shapePath = Join-Path $malformedSnapshots "$($shape.Name).202601$($day)000000-$($day)$($day)$($day)$($day)"
+            New-Item -ItemType Directory -Force -Path $shapePath | Out-Null
+            $manifest = [ordered]@{
+                schemaVersion = 1
+                profile = $shape.Profile
+                createdAt = "2026-01-$($day)T00:00:00+08:00"
+            }
+            if ($shape.FilesMode -eq 'empty') { $manifest.files = @() }
+            if ($shape.FilesMode -eq 'scalar') { $manifest.files = 'not-an-array' }
+            Set-Content -LiteralPath (Join-Path $shapePath 'manifest.json') -Value ((ConvertTo-Json -InputObject $manifest -Compress) + "`n") -Encoding utf8
+            $shapePaths.Add($shapePath)
+        }
+    }
     $malformedRetention = Invoke-AutoUpgradeRetention -DshHome $malformedHome -JournalPath (Join-Path $malformedHome 'auto-upgrade\journal.jsonl') -SnapshotLimit 1 -ReportLimit 1
     Assert-True (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260103000000-cccccccc')) 'retention-malformed: snapshot with invalid createdAt is preserved'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $malformedSnapshots 'demo.20260101000000-aaaaaaaa'))) 'retention-malformed: valid older snapshot is still bounded'
     Assert-True (Test-Path -LiteralPath (Join-Path $malformedReports '20260101-000000-scan.json')) 'retention-malformed: report with invalid generatedAt is preserved'
     Assert-True (Test-Path -LiteralPath $halfSnapshot) 'retention-malformed: manifest-less snapshot is preserved for inspection'
-    Assert-True ([int]$malformedRetention.malformedSkipped -ge 3) 'retention-malformed: manifest-less snapshot is counted as malformed'
+    foreach ($shapePath in $shapePaths) {
+        Assert-True (Test-Path -LiteralPath $shapePath) "retention-malformed: invalid manifest shape is preserved: $(Split-Path -Leaf $shapePath)"
+    }
+    Assert-True ([int]$malformedRetention.malformedSkipped -ge 9) 'retention-malformed: every invalid snapshot/report shape is counted, not deleted'
 
     # New artifact ids use UTC milliseconds and allocate a deterministic collision suffix.
     $idHome = Join-Path $tmp 'artifact-id-home'

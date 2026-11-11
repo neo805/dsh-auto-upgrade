@@ -152,6 +152,38 @@ try {
     Assert-Equal 'INVALID_ACTION' ([string]$unknownAction.reasonCode) 'invalid-action: reason is structured'
     Assert-Equal 0 @($unknownAction.allowedNextActions).Count 'invalid-action: empty next set is legal'
 
+    # An explicit blank home is invalid input, not the default home and not an empty
+    # profile that can produce a false SCAN/VERIFY ready decision.
+    $blankHomeFixture = New-ReadinessFixture -Name 'blank-home-context' -Phase verified
+    $blankHomeRecordBefore = Get-Content -LiteralPath $blankHomeFixture.Record.recordPath -Raw
+    # The empty string is already rejected by mandatory parameter binding and is
+    # covered at every CLI boundary; whitespace reaches the evaluator itself.
+    foreach ($blankHome in @(' ', "`t")) {
+        $script:CurrentHome = $blankHome
+        foreach ($action in @('SCAN', 'VERIFY')) {
+            $blankResult = Get-Ready -Action $action -Record $blankHomeFixture.Record -Preview $true
+            $blankName = "blank-home/$([int][char]$blankHome[0])/$action"
+            Assert-ReadinessEnvelope -Result $blankResult -Action $action -Name $blankName
+            Assert-Equal 'deny' ([string]$blankResult.decision) "$blankName`: blank home is denied"
+            Assert-Equal 'INVALID_CONTEXT' ([string]$blankResult.reasonCode) "$blankName`: invalid context is structured"
+            Assert-Equal 0 @($blankResult.allowedNextActions).Count "$blankName`: no mutation is offered"
+        }
+    }
+    Assert-Equal $blankHomeRecordBefore (Get-Content -LiteralPath $blankHomeFixture.Record.recordPath -Raw) 'blank-home: evaluation never writes the record'
+
+    # A candidate that cannot be explained by durable restore-original intent is
+    # not a legal retained candidate and not an automatic recovery plan.
+    $unexpectedCandidate = New-ReadinessFixture -Name 'unexpected-candidate' -Phase rolled-back
+    New-Item -ItemType Directory -Force -Path $unexpectedCandidate.Candidate | Out-Null
+    Set-Content -LiteralPath (Join-Path $unexpectedCandidate.Candidate 'package.json') -Value '{"name":"demo","version":"1.1.0"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $unexpectedCandidate.Candidate 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    foreach ($action in @('RECOVER', 'POSTCHECK_LIVE_BASE')) {
+        $ambiguous = Get-Ready -Action $action -Record $unexpectedCandidate.Record -Preview $true
+        Assert-Equal 'model-required' ([string]$ambiguous.decision) "unexpected-candidate/$action`: ambiguity requires the model"
+        Assert-Equal 'RECOVERY_AMBIGUOUS' ([string]$ambiguous.reasonCode) "unexpected-candidate/$action`: reason is stable"
+        Assert-Equal 0 @($ambiguous.allowedNextActions).Count "unexpected-candidate/$action`: no standard mutation is offered"
+    }
+
     # A failed, foreign live site is exactly where CLOSE_FAILED is meaningful; it must not require base identity.
     $close = New-ReadinessFixture -Name 'close-foreign' -Phase failed -ForeignLive
     $before = Get-Content -LiteralPath $close.Record.recordPath -Raw

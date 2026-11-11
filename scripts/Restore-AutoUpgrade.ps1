@@ -36,7 +36,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Health.psm1')
 
-$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
     $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
             ok = $false; phase = 'RESTORE'; status = 'invalid-home'; error = $homeResolution.error
@@ -245,8 +245,40 @@ try {
     }
     $expectedFailureCode = 1
     $plan = Get-AutoUpgradeRecoveryPlan -Record $record
+    $closeIntent = Test-AutoUpgradeClosedUnverified -Record $record
+    if ($CloseFailed) {
+        # Domain refusals are decided here, before persistence work. Any later failure in
+        # Invoke-RollbackTransaction is an unexpected I/O failure and must exit 1.
+        $closeProblems = @(Get-AutoUpgradeCloseFailedProblems -Record $record)
+        if ($closeProblems.Count -gt 0) {
+            Write-Result ([ordered]@{
+                    ok = $false; changed = $false; phase = [string]$record.phase; txnId = $TxnId
+                    status = 'close-failed-not-applicable'; reasonCode = 'CLOSE_FAILED_NOT_APPLICABLE'
+                    error = ($closeProblems -join '; ')
+                }) 2
+        }
+    }
     $recoveryScan = Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeScan.ps1' -Arguments @('-Profiles', $record.profile)
     $txEvidence = "- 事务记录：`$DSH_HOME/auto-upgrade/tx/$TxnId.json"
+
+    # A terminal noop is read-only unless it would repair this transaction's entry/state or
+    # republish a durable close outcome. Those are real effects: decide the newest owner
+    # before the preview or any write. A genuinely foreign-owned noop stays successful.
+    if ($plan.action -eq 'noop') {
+        $previewState = Get-AutoUpgradeState -DshHome $resolvedHome
+        $previewOwner = if ($previewState.Contains('activeTransaction')) { [string]$previewState['activeTransaction'] } else { $null }
+        if ([string]::IsNullOrWhiteSpace($previewOwner)) { $previewOwner = $null }
+        if ($closeIntent -or $previewOwner -eq $TxnId) {
+            $terminalOwner = Get-AutoUpgradeRepairOwnerDecision -DshHome $resolvedHome -TxnId $TxnId
+            if (-not $terminalOwner.ok) {
+                Write-Result ([ordered]@{
+                        ok = $false; changed = $false; phase = [string]$record.phase; txnId = $TxnId
+                        status = 'transaction-authority'; reasonCode = [string]$terminalOwner.reasonCode
+                        error = [string]$terminalOwner.reason
+                    }) 3
+            }
+        }
+    }
 
     if ($plan.action -notin @('noop', 'committed')) {
         $authorityState = Get-AutoUpgradeState -DshHome $resolvedHome
@@ -286,6 +318,20 @@ try {
             }) 2
     }
 
+    # A durable close decision can outlive a failed entry/state publication. Both the explicit
+    # CloseFailed retry and an ordinary Restore converge it; neither probes live or claims health.
+    if ($closeIntent -and $plan.action -eq 'noop') {
+        $expectedFailureCode = 1
+        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
+        $outcome = Complete-RestoreOutcome -Record $record -PhysicalMs 0 -Context "事务 $TxnId 已按人工关闭决定收敛终态" `
+            -HostDescriptor $hostDescriptor -ClosedFailed
+        $stateChanged = $true
+        Write-Result ([ordered]@{
+                ok = [bool]$outcome.Success; changed = $stateChanged; phase = [string]$outcome.Record.phase; txnId = $TxnId
+                status = 'closed-unverified'; liveHealth = 'unknown'; rollback = $outcome.Rollback
+            }) $(if ($outcome.Success) { 0 } else { 2 })
+    }
+
     # A manual plan is a decision, not an execution failure. Do not touch the authoritative
     # record or even repair the entry until a human has chosen the action.
     if (-not $CloseFailed -and $plan.action -eq 'manual') {
@@ -300,9 +346,8 @@ try {
     $mutatingPlan = $plan.action -in @('abort', 'close-aborted', 'restore-original', 'rollback-activated', 'close-rolled-back')
     $physicalWatch = [System.Diagnostics.Stopwatch]::StartNew()
     if ($CloseFailed) {
-        $expectedFailureCode = 2
-        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
         $expectedFailureCode = 1
+        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
         $stateChanged = $true
     } else {
         $expectedFailureCode = 2

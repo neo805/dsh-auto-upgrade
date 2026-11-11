@@ -52,7 +52,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
 $started = Get-Date
 $now = $started.ToString('o')
-$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome
+$homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
     $failed = Write-AutoUpgradeCliJson -Value ([ordered]@{
             ok = $false; phase = 'VERIFY'; status = 'invalid-home'; error = $homeResolution.error
@@ -366,7 +366,7 @@ try {
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
     $expectedFailureCode = 1
 
-    $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome
+    $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome -TargetBundle $Plugin
     $bootGate = $null
     if (-not $NoBoot -and $dumpGate.ok) {
         $bootGate = Invoke-BootGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome `
@@ -374,8 +374,9 @@ try {
     }
 
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok))
-    $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } else { 'verified' }
-    $readyToPromote = $gatePassed -and -not $NoBoot
+    $gateDegraded = [bool]$dumpGate.degraded -or ($null -ne $bootGate -and [bool]$bootGate.degraded)
+    $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } elseif ($gateDegraded) { 'degraded' } else { 'verified' }
+    $readyToPromote = $achievedLevel -eq 'verified'
 
     # Gates execute the candidate's own plugin code. Validate the target *after* those
     # processes have stopped and drained: a manifest rewritten during boot must not inherit

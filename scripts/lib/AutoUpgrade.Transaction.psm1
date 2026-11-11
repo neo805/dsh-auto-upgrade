@@ -56,6 +56,71 @@ function Get-RecordField {
     return $null
 }
 
+function Test-AutoUpgradeClosedUnverified {
+    <#
+    .SYNOPSIS  Does this record carry a durable CloseFailed terminal decision?
+    .DESCRIPTION  New records persist terminalOutcome atomically with phase=aborted. A record
+                  written by the legacy CloseFailed path has only the close-failed step; that
+                  step is a sufficient fallback because the only writer is the explicit close.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+    $outcome = [string](Get-RecordField -Record $Record -Name 'terminalOutcome')
+    if ($outcome -ceq 'closed-unverified') { return $true }
+    foreach ($step in @(Get-RecordField -Record $Record -Name 'steps')) {
+        if ([string](Get-RecordField -Record $step -Name 'step') -ceq 'close-failed') { return $true }
+    }
+    return $false
+}
+
+function Set-AutoUpgradeClosedUnverifiedOutcome {
+    <#
+    .SYNOPSIS  Persist the close outcome, terminal phase and step in one atomic record save.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+    $Record.phase = 'aborted'
+    if ($Record -is [System.Collections.IDictionary]) {
+        $Record['terminalOutcome'] = 'closed-unverified'
+    } else {
+        $Record | Add-Member -NotePropertyName terminalOutcome -NotePropertyValue 'closed-unverified' -Force
+    }
+    $hasStep = $false
+    foreach ($step in @(Get-RecordField -Record $Record -Name 'steps')) {
+        if ([string](Get-RecordField -Record $step -Name 'step') -ceq 'close-failed') { $hasStep = $true; break }
+    }
+    if (-not $hasStep) {
+        Add-Step -Record $Record -Name 'close-failed' -Fields @{ live = [string]$Record.livePath }
+    }
+}
+
+function Get-AutoUpgradeCloseFailedProblems {
+    <#
+    .SYNOPSIS  Shared domain preflight for explicit CloseFailed, including its retry form.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+    $problems = [System.Collections.Generic.List[string]]::new()
+    foreach ($problem in @(Get-AutoUpgradeRecoverySchemaProblems -Record $Record)) { $problems.Add($problem) }
+    if ($problems.Count -gt 0) { return $problems.ToArray() }
+    if (Test-AutoUpgradeClosedUnverified -Record $Record) {
+        if ([string]$Record.phase -cne 'aborted') {
+            $problems.Add("close-failed retry: terminal outcome is closed-unverified but phase is '$($Record.phase)'")
+        }
+        return $problems.ToArray()
+    }
+    if ([string]$Record.phase -cne 'failed') {
+        $problems.Add("close-failed: phase '$($Record.phase)' is not failed")
+        return $problems.ToArray()
+    }
+    $plan = Get-AutoUpgradeRecoveryPlan -Record $Record
+    if ($plan.action -ne 'manual') { $problems.Add("close-failed: recovery action '$($plan.action)' is not manual") }
+    if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
+        $problems.Add('close-failed: a candidate directory still exists; use normal Restore')
+    }
+    if (-not (Test-Path -LiteralPath $Record.livePath -PathType Container)) {
+        $problems.Add('close-failed: live is missing; manual recovery is required')
+    }
+    return $problems.ToArray()
+}
+
 function Get-AutoUpgradeRecoverySchemaProblems {
     <#
     .SYNOPSIS  Fail closed before recovery when the record schema is not explicitly supported.
@@ -135,8 +200,10 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
         $problems.Add('verification report readyToPromote disagrees with the transaction')
     }
     $reportLevel = [string](Get-RecordField -Record $Report -Name 'verificationLevel')
-    if ($reportLevel -cne [string]$Record.phase) {
-        $problems.Add("verification report level '$reportLevel' does not match phase '$($Record.phase)'")
+    $recordLevel = [string](Get-RecordField -Record $Record -Name 'verificationLevel')
+    if ([string]::IsNullOrWhiteSpace($recordLevel)) { $recordLevel = [string]$Record.phase }
+    if ($reportLevel -cne $recordLevel) {
+        $problems.Add("verification report level '$reportLevel' does not match '$recordLevel'")
     }
 
     $kind = [string](Get-RecordField -Record $Record -Name 'kind')
@@ -436,6 +503,7 @@ function New-AutoUpgradeTransaction {
         revertOf                   = if ([string]::IsNullOrWhiteSpace($RevertOf)) { $null } else { $RevertOf }
         profile                    = $Profile
         phase                      = 'created'
+        terminalOutcome            = $null
         createdAt                  = $Now
         livePath                   = ([System.IO.Path]::GetFullPath($LivePath))
         candidatePath              = ([System.IO.Path]::GetFullPath($CandidatePath))
@@ -611,7 +679,7 @@ function Complete-AutoUpgradeVerification {
         [Parameter(Mandatory = $true)][bool]$ReadyToPromote,
         [Parameter(Mandatory = $true)][string]$ReportPath,
         [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash,
-        [ValidateSet('verified', 'rehearsed')][string]$VerificationLevel = 'verified'
+        [ValidateSet('verified', 'rehearsed', 'degraded')][string]$VerificationLevel = 'verified'
     )
     if ([int](Get-RecordField -Record $Record -Name 'schemaVersion') -ne $script:CurrentSchemaVersion) {
         throw 'verification: transaction schema is not current'
@@ -658,7 +726,10 @@ function Complete-AutoUpgradeVerification {
         [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint') -eq [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: base and candidate manifest fingerprints are identical'
     }
-    $Record.phase = $VerificationLevel
+    # `degraded` is a completed verification with a non-fatal host-skip observation. It
+    # remains phase `verified` so ordinary recovery understands the transaction, while
+    # readyToPromote stays false and the quality level remains explicit.
+    $Record.phase = if ($VerificationLevel -eq 'degraded') { 'verified' } else { $VerificationLevel }
     $Record.verificationLevel = $VerificationLevel
     $Record.evidenceComplete = $true
     $Record.readyToPromote = [bool]$ReadyToPromote
@@ -1234,6 +1305,11 @@ function Get-AutoUpgradeRecoveryPlan {
         if ($quarantineExists) {
             return [pscustomobject]@{ action = 'manual'; reason = "$phase is recorded but quarantine still exists" }
         }
+        if ($candidateExists -and $discarded.exists) {
+            # restore-original leaves the candidate in place on purpose. A candidate that
+            # reappears next to discarded rollback evidence is a different, unexplained site.
+            return [pscustomobject]@{ action = 'manual'; reason = "$phase is recorded with both a retained candidate and discarded rollback evidence; the site is ambiguous"; reasonCode = 'RECOVERY_AMBIGUOUS' }
+        }
         return [pscustomobject]@{ action = 'noop'; reason = "transaction is already $phase and live is present" }
     }
 
@@ -1358,15 +1434,16 @@ function Invoke-RollbackTransaction {
     if ($CloseFailed) {
         # Explicit human escape hatch for a failed transaction whose live directory cannot be
         # proven equal to the base. It never touches live; it only records the terminal decision.
-        if ([string]$Record.phase -cne 'failed') { throw "close-failed: phase '$($Record.phase)' is not failed" }
-        if ($plan.action -ne 'manual') { throw "close-failed: recovery action '$($plan.action)' is not manual" }
-        if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) { throw 'close-failed: a candidate directory still exists; use normal Restore' }
-        if (-not (Test-Path -LiteralPath $Record.livePath -PathType Container)) { throw 'close-failed: live is missing; manual recovery is required' }
-        $Record.phase = 'aborted'
+        # Retrying an already-closed record is the same idempotent repair: only the durable
+        # terminal decision is rewritten, never entry/state and never live.
+        $closeProblems = @(Get-AutoUpgradeCloseFailedProblems -Record $Record)
+        if ($closeProblems.Count -gt 0) { throw ($closeProblems -join '; ') }
         $priorError = [string](Get-RecordField -Record $Record -Name 'error')
-        $Record.error = (@($priorError, 'closed as aborted after explicit -CloseFailed; live was neither verified nor modified') |
-                Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join '; '
-        Add-Step -Record $Record -Name 'close-failed' -Fields @{ live = [string]$Record.livePath }
+        if (-not (Test-AutoUpgradeClosedUnverified -Record $Record)) {
+            $Record.error = (@($priorError, 'closed as aborted after explicit -CloseFailed; live was neither verified nor modified') |
+                    Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join '; '
+        }
+        Set-AutoUpgradeClosedUnverifiedOutcome -Record $Record
         Save-Record -Record $Record
         Add-JournalEntry -Path $JournalPath -Phase 'aborted' -Target $Record.txnId -Op 'rollback.close-failed' -Ok $false -Detail @{ reason = $plan.reason }
         return
@@ -1651,6 +1728,8 @@ Export-ModuleMember -Function @(
     'Invoke-Promote'
     'Get-AutoUpgradeRecoveryPlan'
     'Get-AutoUpgradeRecoverySchemaProblems'
+    'Test-AutoUpgradeClosedUnverified'
+    'Get-AutoUpgradeCloseFailedProblems'
     'Invoke-RollbackTransaction'
     'Get-AutoUpgradeCommitPreflight'
     'Complete-Transaction'

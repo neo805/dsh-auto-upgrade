@@ -135,6 +135,11 @@ Assert-Equal -1 (Compare-SemVer -Left '0.2.0-rc.1' -Right '0.2.0-rc.10') 'semver
 Assert-True (Test-SemVerRange -Version '0.2.1-rc.2' -Range '>=0.2.0-rc.1 <0.3.0-0') 'range: in range'
 Assert-True (-not (Test-SemVerRange -Version '0.3.0-rc.1' -Range '>=0.2.0-rc.1 <0.3.0-0')) 'range: upper bound excluded'
 Assert-True (-not (Test-SemVerRange -Version '0.1.9' -Range '>=0.2.0-rc.1 <0.3.0-0')) 'range: lower bound excluded'
+Assert-True (Test-SemVerRange -Version '0.2.0-rc.1' -Range '>=0.2.0-rc.1 <0.3.0-0') 'range: exact minimum prerelease is included'
+Assert-True (-not (Test-SemVerRange -Version '0.2.0-rc.0' -Range '>=0.2.0-rc.1 <0.3.0-0')) 'range: one prerelease below minimum is excluded'
+Assert-True (Test-SemVerRange -Version '0.2.2-alpha.2' -Range '>=0.2.0-rc.1 <0.3.0-0') 'range: later DSH alpha satisfies the declared host interval'
+Assert-True (Test-SemVerRange -Version '0.2.2-rc.1' -Range '>=0.2.0-rc.1 <0.3.0-0') 'range: DSH 0.2.2 rc satisfies the declared host interval'
+Assert-True (Test-SemVerRange -Version '0.2.1' -Range '>=0.2.0-rc.1 <0.3.0-0') 'range: stable releases inside the interval remain supported'
 Assert-True (Test-SemVerRange -Version '0.2.5' -Range '^0.2.0') 'range: caret'
 Assert-True (-not (Test-SemVerRange -Version '0.3.0' -Range '^0.2.0')) 'range: caret upper bound'
 Assert-True (Test-SemVerRange -Version '1.2.3' -Range '*') 'range: wildcard'
@@ -219,6 +224,28 @@ Assert-Equal 'link' (Get-PluginSpecKind -Spec 'link:../pkg') 'spec: link'
 Assert-Equal 'git' (Get-PluginSpecKind -Spec 'git+https://github.com/a/b.git') 'spec: git url'
 Assert-Equal 'git' (Get-PluginSpecKind -Spec 'github:a/b#abc123') 'spec: github shorthand'
 Assert-Equal 'unknown' (Get-PluginSpecKind -Spec '') 'spec: empty is unknown'
+
+# ------------------------------------------------------- redaction ordering
+# TEMP is normally below USERPROFILE on Windows. The more specific TEMP
+# projection must win over HOME, in both native and forward-slash forms.
+$oldTemp = $env:TEMP
+$oldTmp = $env:TMP
+try {
+    $userProfile = [Environment]::GetFolderPath('UserProfile')
+    $tempRoot = Join-Path $userProfile 'AppData\Local\Temp'
+    $env:TEMP = $tempRoot
+    $env:TMP = $tempRoot
+    $native = ConvertTo-AutoUpgradeSafeText -Text (Join-Path $tempRoot 'child\secret.txt') -DshHome 'C:\dsh-home'
+    $forward = ConvertTo-AutoUpgradeSafeText -Text (($tempRoot -replace '\\', '/') + '/child/secret.txt') -DshHome 'C:\dsh-home'
+    Assert-Equal '$TEMP\child\secret.txt' $native 'redaction: TEMP below USERPROFILE is not degraded to HOME'
+    Assert-Equal '$TEMP/child/secret.txt' $forward 'redaction: TEMP replacement also covers forward-slash diagnostics'
+    Assert-True (-not ($native -like '*$HOME*')) 'redaction: native TEMP path does not leak through HOME'
+    Assert-True (-not ($forward -like '*$HOME*')) 'redaction: forward TEMP path does not leak through HOME'
+}
+finally {
+    $env:TEMP = $oldTemp
+    $env:TMP = $oldTmp
+}
 
 # ---------------------------------------------------------------- journal
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-test-' + [guid]::NewGuid().ToString('n'))

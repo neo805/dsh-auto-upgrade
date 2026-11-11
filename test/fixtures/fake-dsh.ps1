@@ -40,6 +40,20 @@ if ($Rest -contains '--dump-default-config') {
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }
     if ($env:FAKE_DUMP_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_DUMP_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_DUMP_WARN) { [Console]::Error.WriteLine('patch: entry ghost-row not found') }
+    if ($env:FAKE_DUMP_SKIP_BUNDLES) {
+        $skipNames = @($env:FAKE_DUMP_SKIP_BUNDLES | ConvertFrom-Json)
+        $skipStream = if ($env:FAKE_DUMP_SKIP_STREAM) { $env:FAKE_DUMP_SKIP_STREAM } else { 'stderr' }
+        $skipSuffix = if ($env:FAKE_DUMP_SKIP_SUFFIX) { $env:FAKE_DUMP_SKIP_SUFFIX } else { 'incompatible profile bundle' }
+        foreach ($name in $skipNames) {
+            $line = 'dsh: skipping profile bundle "' + [string]$name + '": ' + $skipSuffix
+            if ($skipStream -eq 'stdout') { Write-Output $line } else { [Console]::Error.WriteLine($line) }
+        }
+    }
+    if ($env:FAKE_DUMP_SKIP_LOOKALIKES) {
+        [Console]::Error.WriteLine('dsh: skipping profile bundle "compatible-clear" reason without separator')
+        [Console]::Error.WriteLine('not dsh: skipping profile bundle "compatible-clear": must not match')
+        [Console]::Error.WriteLine("dsh: skipping profile bundle 'compatible-clear': single quotes must not match")
+    }
     if ($env:FAKE_DUMP_OUTPUT -eq 'empty') { exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'garbage') { Write-Output 'this is not a yaml sequence'; exit 0 }
     if ($env:FAKE_DUMP_OUTPUT -eq 'mapping') { Write-Output 'id: fake-row'; exit 0 }
@@ -77,6 +91,14 @@ if ($Rest -contains '--dump-default-config') {
 
 if ($Rest -contains '--port') {
     if ($env:FAKE_BOOT_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_BOOT_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
+    if ($env:FAKE_BOOT_STARTUP_LOGS) {
+        $startupRoot = if ($env:FAKE_BOOT_STARTUP_LOG_ROOT) { $env:FAKE_BOOT_STARTUP_LOG_ROOT } else { Join-Path $env:DSH_HOME 'logs' }
+        New-Item -ItemType Directory -Force -Path $startupRoot | Out-Null
+        foreach ($spec in @($env:FAKE_BOOT_STARTUP_LOGS | ConvertFrom-Json)) {
+            $file = Join-Path $startupRoot ([IO.Path]::GetFileName([string]$spec.name))
+            Set-Content -LiteralPath $file -Value ([string[]]$spec.lines) -Encoding utf8
+        }
+    }
     if ($env:FAKE_BOOT_WRITE_SETTINGS) {
         $settings = Join-Path $env:DSH_HOME 'profiles\demo\settings.yaml'
         New-Item -ItemType Directory -Force -Path (Split-Path -Parent $settings) | Out-Null

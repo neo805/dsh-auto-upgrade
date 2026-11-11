@@ -4,6 +4,74 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.10] - 2026-11-12
+
+R15 terminal and host-evidence release. It closes the repeated recovery-patch hotspot by making
+`closed-unverified` durable and owner-aware, gives both Postchecks a real apply authorization gate,
+and absorbs DSH 0.2.2's bundle-skip/startup-log behavior without changing the upgrade channel.
+
+### Changed
+
+- `Restore -CloseFailed` now persists `terminalOutcome=closed-unverified` with phase `aborted` and
+  a `close-failed` step before publishing entry/state. A retry can finish the terminal state from
+  that durable step alone; until the terminal files are written, the record cannot be mistaken for
+  a healthy IDLE transaction.
+- Terminal, restore and switch entry points share the recovery planner, close-intent and repair-owner
+  helpers. A stale self-owner followed by a newer non-terminal transaction is `OWNER_CONFLICT`/exit 3
+  with zero writes; a pure foreign-owner no-op still succeeds without touching files.
+- Both `POSTCHECK_LIVE_CANDIDATE` and `POSTCHECK_LIVE_BASE` require Preview or Apply authorization;
+  a rolled-back live base with a retained candidate is a ready no-op, while quarantine or
+  candidate+discarded ambiguity is denied instead of being treated as healthy.
+- `DumpGate -TargetBundle` distinguishes exact target skips from non-target skips, records only
+  exact bundle names, and exposes `degraded`/`reasonCode`/`skippedBundles`. A target skip fails
+  verification without booting; a non-target skip boots but yields `verificationLevel=degraded`
+  with `readyToPromote=false`.
+- Boot evidence reads bounded startup-log summaries and classifies failures before warnings.
+  Scan exposes per-dependency `hostStatus`/`evidenceStatus`/`decision`; registry lookups try npmjs
+  then npmmirror and report attempts. Core keeps `highest-tag` (prereleases included) while plugins
+  keep `npm-latest`, both with explicit `selectionPolicy`/`pickedTag` and stable reason kinds.
+- Executor trees reject reparse points; retention keeps snapshots whose `profile`/`files` shape is
+  malformed; default TEMP paths are redacted before USERPROFILE in both slash forms.
+
+### Fixed
+
+- A record write failure during CloseFailed is an I/O failure (exit 1), not a domain "not
+  applicable" (exit 2), and leaves the original record and live tree untouched.
+- A committed switch retry against a foreign active transaction is an idempotent no-op instead of
+  overwriting the newer entry; a stale self-owner is still rejected.
+- Blank `DshHome` overrides are rejected by all five CLIs instead of falling back to the
+  environment/default home.
+
+### Tests
+
+- **2,826 PowerShell assertions across 36 files + 24 Node tests.**
+- Added `TerminalDecision` and `HostCompatibility` suites, plus junction/reparse, retention-shape,
+  TEMP-redaction and blank-home cases in the existing Node/Core/Artifacts/Readiness/CliContract
+  suites.
+
+### Verified
+
+- Candidate tarball: 26 files. Its SHA-256 and the full install/RPC evidence are recorded in the
+  external delivery-evidence report so the artifact does not have to contain its own hash.
+- **Web**: installed into the `web` profile after a timestamped profile backup; all 26 packaged
+  files matched the installed tree. The restarted host loaded the rc.10 package, and a live RPC
+  session listed both skills with `dsh-auto-upgrade-apply` non-model-invocable. The agent ran one
+  read-only scan (`gatesOk=true`, 6 pending) that added journal entries and left state `IDLE` with
+  no active transaction.
+- **Desktop**: installed into the `desktop` profile through its host plugin manager after a
+  timestamped profile backup; all 26 files matched. The `auto-upgrade-skill` entry remains
+  `disabled: true`, and the disable patch is unchanged from the backup.
+- `plugin_check`: no finding for `dsh-auto-upgrade`. The same profile reports a pre-existing
+  dependency-drift error for `dsh-excel-chat`; it is unrelated to this release and was not changed.
+
+### Compatibility
+
+- Transaction schema remains v5; `terminalOutcome` is optional and older readers ignore it.
+  Verification reports remain v3, attestations schema v1 / `boot-web-v1` suite v3.
+- No evidence migration is required. Core still selects the highest published tag including
+  prereleases; plugins still select npm `latest`. This release does not introduce a stable-only
+  channel.
+
 ## [0.1.2-rc.9] - 2026-10-31
 
 R14 recovery and evidence-boundary release. It fixes the post-rc.8 review findings without adding a

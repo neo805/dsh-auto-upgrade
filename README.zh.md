@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.9`（DSH 基线 `0.2.1-rc.2`；R14 恢复与证据边界：CloseFailed 如实声明未验证、Restore DryRun 同判可执行性、Promote 补偿只依赖 quarantine、readiness 与 executor 共用 Commit 身份门、封闭 readiness 异常与 preview/apply 规则、严格 SemVer/快照输入边界、executor 发布与清理错误域分离；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.10`（DSH 基线 `0.2.1-rc.2`；R15 终态与宿主证据收束：`closed-unverified` 持久化重试、owner 感知的终态恢复、两个 Postcheck 的 Preview-or-Apply、DSH 0.2.2 bundle skip 与启动证据、registry 回退与显式选择策略、reparse/retention/TEMP 边界；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
@@ -35,18 +35,17 @@
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
 `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.9` 由 **2,213 条 PowerShell 断言（34 个文件）+ 22 个 Node 测试**覆盖，包含
-R14 CloseFailed/DryRun 如实结果、仅 quarantine 的补偿证明、readiness 与 executor 共用
-Commit shape/ownership/evidence 前置门、封闭 readiness 异常与 preview 授权、畸形比较器与
-快照 manifest 拒绝、executor 发布/清理错误域分离；并保留 R13 的脱敏/身份/保留覆盖、R12 的
-readiness/宿主/证据覆盖以及既有的候选/live-base 漂移、恢复、超时与部署测试。Desktop 尚未
-执行真实事务。
+`0.1.2-rc.10` 由 **2,826 条 PowerShell 断言（36 个文件）+ 24 个 Node 测试**覆盖，包含
+R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
+DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
+校验与 TEMP 脱敏；并保留 R14/R13 的恢复、证据、脱敏与保留覆盖，以及既有的候选漂移、恢复、
+超时与部署测试。Desktop 尚未执行真实事务。
 
 ## 前置条件
 
 - Windows 10/11 + PowerShell 7。
-- 一个你想维护的 DSH profile（开发与实测基于 `0.2.1-rc.2`；`engines.dsh` 为
-  `>=0.2.0-rc.1 <0.3.0-0`）。
+- 一个你想维护的 DSH profile（开发与实测基于 `0.2.1-rc.2`；0.2.2 的 bundle skip
+  与启动日志由夹具覆盖；`engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`）。
 - `PATH` 上有 `pnpm`——候选构建会往隔离 profile 里装依赖。
 - 目标版本没进过本地 store 时需要网络。
 
@@ -54,7 +53,7 @@ readiness/宿主/证据覆盖以及既有的候选/live-base 漂移、恢复、�
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.9.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.10.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -114,7 +113,7 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 - 在 `--port 0` 上做隔离启动：用启动行打印的**完整 URL**（含一次性 token）在内存中探活；
   带 token 时要求 HTTP 200 且出现 `__DSH_BOOT__`，无 token 的降级探针才保留 `401` 存活
   语义。证据 URL 不保留 query token。日志增量读取、内存有界，整门有时间上限和清理预算。
-  Postcheck suite 已升到 version 2：旧 token+401 路径产生的 v1 证据必须重跑。
+  Postcheck suite 当前为 version 3：suite v1/v2 证据必须按当前宿主与计划绑定重跑。
 - 门禁前后各做一次候选形状复验；boot 期间改写 exact 目标或删除声明依赖的候选不能进入
   verified/promote。
 - **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
@@ -144,7 +143,7 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 ## 已知边界
 
 - `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
-- Postcheck 当前是 `boot-web-v1`（suite version 2）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
+- Postcheck 当前是 `boot-web-v1`（suite version 3）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
   **M1 未完成范围**，不是 M2；当前已决定暂缓开工。

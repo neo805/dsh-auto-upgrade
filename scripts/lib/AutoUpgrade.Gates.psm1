@@ -40,6 +40,12 @@ function New-GateReport {
         stdoutTail = $null
         stderrTail = $null
         hostExecutable = $null
+        degraded   = $false
+        reasonCode = $null
+        targetBundle = $null
+        targetStatus = $null
+        skippedBundles = @()
+        startupLogs = @()
     }
 }
 
@@ -126,6 +132,21 @@ function ConvertTo-GateEvidence {
         durationMs = [int]$Gate.durationMs
         error      = $Gate.error
         hostExecutable = $Gate.hostExecutable
+        degraded   = [bool]$Gate.degraded
+        reasonCode = $Gate.reasonCode
+        targetBundle = $Gate.targetBundle
+        targetStatus = $Gate.targetStatus
+        skippedBundles = @($Gate.skippedBundles | ForEach-Object {
+                [ordered]@{ name = [string]$_.name; stream = [string]$_.stream }
+            })
+        startupLogs = @($Gate.startupLogs | ForEach-Object {
+                [ordered]@{
+                    file         = [string]$_.file
+                    status       = [string]$_.status
+                    warningCount = [int]$_.warningCount
+                    failureCount = [int]$_.failureCount
+                }
+            })
     }
 }
 
@@ -323,6 +344,7 @@ function Start-ManagedProcess {
             Fatal               = $null
             Url                 = $null
             CaptureError        = $null
+            SkippedBundles      = [System.Collections.Generic.List[object]]::new()
             YamlState           = if ($CaptureMode -eq 'dump') { New-YamlSequenceState } else { $null }
         }
         $managed = [pscustomobject]@{
@@ -360,6 +382,16 @@ function Add-ManagedLine {
     param($Managed, [string]$Name, [string]$Line)
     $state = $Managed.State
     if ($state.Mode -eq 'dump') {
+        # Only the exact host diagnostic is an observation. Lookalike text (no `dsh:`
+        # prefix, a missing colon separator, or single quotes) must never create one.
+        $skip = [regex]::Match($Line, '^dsh:\s+skipping profile bundle "(?<name>[^"]+)":(?:\s|$)')
+        if ($skip.Success) {
+            $state.SkippedBundles.Add([pscustomobject]@{
+                    name   = [string]$skip.Groups['name'].Value
+                    stream = $Name.ToLowerInvariant()
+                })
+            return
+        }
         if ($Name -eq 'Stdout') { Add-YamlSequenceLine -State $state.YamlState -Line $Line }
         return
     }
@@ -576,6 +608,7 @@ function Invoke-ProcessWithTimeout {
             yamlReason     = if ($null -ne $shape) { $shape.reason } else { $null }
             yamlItemCount  = if ($null -ne $shape) { [int]$shape.itemCount } else { 0 }
             captureError   = $state.CaptureError
+            skippedBundles = @($state.SkippedBundles)
             durationMs     = [int]$watch.ElapsedMilliseconds
         }
         $null = Close-ManagedProcess -Managed $managed -CleanupBudgetMs 0
@@ -595,6 +628,7 @@ function Invoke-DumpGate {
         [string]$DshCommand,
         [Parameter(Mandatory = $true)][string]$Profile,
         [Parameter(Mandatory = $true)][string]$DshHome,
+        [string]$TargetBundle,
         [int]$TimeoutMs = $script:DefaultTimeoutMs
     )
     $report = New-GateReport -Gate 'dump-default'
@@ -618,6 +652,25 @@ function Invoke-DumpGate {
     $report.exitCode = $run.exitCode
     $report.timedOut = [bool]$run.timedOut
     $report.warnings = [int]$run.warnings
+    $report.skippedBundles = @($run.skippedBundles | ForEach-Object {
+            [pscustomobject]@{ name = [string]$_.name; stream = [string]$_.stream }
+        })
+    $report.targetBundle = if ([string]::IsNullOrWhiteSpace($TargetBundle)) { $null } else { $TargetBundle }
+    if (-not [string]::IsNullOrWhiteSpace($TargetBundle)) {
+        $targetSkipped = @($report.skippedBundles | Where-Object { [string]$_.name -ceq $TargetBundle }).Count -gt 0
+        $report.targetStatus = if ($targetSkipped) { 'skipped' } else { 'not-skipped' }
+    } else {
+        $report.targetStatus = $null
+    }
+    if ($null -ne $report.targetStatus -and $report.targetStatus -eq 'skipped') {
+        $report.reasonCode = 'TARGET_BUNDLE_SKIPPED'
+        $report.error = "dump skipped target bundle '$TargetBundle'"
+        $report.note = $report.error
+        $report.ok = $false
+    } elseif (@($report.skippedBundles).Count -gt 0) {
+        $report.reasonCode = 'NON_TARGET_BUNDLE_SKIPPED'
+        $report.degraded = $true
+    }
     $report.stderrTail = Get-TailLines -Text $run.stderr -Count 5
     if ($run.timedOut) { $report.error = "dump gate timed out after $TimeoutMs ms"; return $report }
     if ($run.captureError) { $report.error = "dump capture failed: $($run.captureError)"; return $report }
@@ -633,7 +686,7 @@ function Invoke-DumpGate {
         $report.note = [string]$run.yamlReason
         return $report
     }
-    $report.ok = $true
+    if ($report.targetStatus -ne 'skipped') { $report.ok = $true }
     return $report
 }
 
@@ -659,6 +712,44 @@ function Test-TokenBearingStartupUrl {
         return $false
     }
     return [regex]::IsMatch($query, '(?:^\?|&)token=', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
+}
+
+function Get-AutoUpgradeStartupLogEvidence {
+    <#
+    .SYNOPSIS  Summarize host startup logs without retaining their contents or paths.
+    .DESCRIPTION  Only basename, classification and counters leave this function. Warning
+                  lines are non-fatal; a startup failure fails the gate. A fatal error that
+                  was explicitly recovered is a warning, not a failure.
+    #>
+    param([Parameter(Mandatory = $true)][string]$DshHome)
+    $result = [System.Collections.Generic.List[object]]::new()
+    $logDir = Join-Path $DshHome 'logs'
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) { return @() }
+    $files = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    foreach ($file in $files) {
+        $warnings = 0
+        $failures = 0
+        try {
+            foreach ($line in @(Get-Content -LiteralPath $file.FullName -ErrorAction Stop)) {
+                $text = [string]$line
+                if ($text -match '(?i)\b(startup failed|fatal load failure)\b') {
+                    $failures++
+                } elseif ($text -match '(?i)\b(startup warning|did not activate|warning:)\b') {
+                    $warnings++
+                }
+            }
+        } catch {
+            continue
+        }
+        $status = if ($failures -gt 0) { 'failed' } elseif ($warnings -gt 0) { 'warning' } else { 'info' }
+        $result.Add([pscustomobject]@{
+                file         = [System.IO.Path]::GetFileName($file.Name)
+                status       = $status
+                warningCount = $warnings
+                failureCount = $failures
+            })
+    }
+    return @($result)
 }
 
 function Invoke-BootGate {
@@ -791,6 +882,16 @@ function Invoke-BootGate {
         if ($state.CaptureError) {
             $report.error = "boot capture failed: $($state.CaptureError)"
             return $report
+        }
+        $report.startupLogs = @(Get-AutoUpgradeStartupLogEvidence -DshHome $DshHome)
+        $startupFailures = @($report.startupLogs | Where-Object { [int]$_.failureCount -gt 0 })
+        if ($startupFailures.Count -gt 0) {
+            $report.error = 'host startup log recorded a failure'
+            $report.reasonCode = 'STARTUP_FAILED'
+            return $report
+        } else {
+            $startupWarnings = @($report.startupLogs | Where-Object { [int]$_.warningCount -gt 0 })
+            if ($startupWarnings.Count -gt 0) { $report.degraded = $true }
         }
         if ($state.Fatal) {
             $report.error = "fatal activation log: $($state.Fatal)"
