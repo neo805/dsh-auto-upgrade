@@ -45,6 +45,14 @@ try {
     $coreRecord = [pscustomobject]@{ targetKind = 'core'; profile = 'web'; livePath = 'C:\npm\@deepseek-ai\dsh' }
     $core = @(Get-AutoUpgradeProfileTargetProcessProblems -Record $coreRecord -Processes $processes)
     Assert-Equal 0 $core.Count 'live-host: core swaps use the packageRoot guard, not the profile guard'
+
+    $coreProcesses = @(
+        [pscustomobject]@{ ProcessId = 444; Name = 'node.exe'; CommandLine = 'node "C:\npm\\node_modules\@deepseek-ai\dsh\lib\bin.js" web --no-open' }
+        [pscustomobject]@{ ProcessId = 555; Name = 'node.exe'; CommandLine = 'node "C:\other\node_modules\@deepseek-ai\dsh\lib\bin.js" web' }
+    )
+    $coreProblems = @(Get-AutoUpgradeCoreTargetProcessProblems -Record ([pscustomobject]@{ targetKind = 'core'; livePath = 'C:\npm\node_modules\@deepseek-ai\dsh' }) -Processes $coreProcesses)
+    Assert-Equal 1 $coreProblems.Count 'live-host: a core host with doubled separators is detected'
+    Assert-Match ($coreProblems -join ';') '444' 'live-host: the blocking core PID is named'
 } finally {
     Remove-Module AutoUpgrade.Transaction -Force -ErrorAction SilentlyContinue
 }

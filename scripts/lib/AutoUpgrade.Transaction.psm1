@@ -1165,18 +1165,31 @@ function Get-AutoUpgradeCoreTargetProcessProblems {
                   already loaded its modules. A core packageRoot is the executable itself:
                   replacing it under a live process leaves that process running against
                   deleted files and makes the next restart ambiguous.
+
+                  Command lines are not canonical paths: npm shims commonly emit doubled
+                  separators (`npm\\node_modules`), so the match normalizes both sides
+                  before comparing. A raw IndexOf lets a live host through.
     #>
-    param([Parameter(Mandatory = $true)]$Record)
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()][object[]]$Processes
+    )
 
     $problems = [System.Collections.Generic.List[string]]::new()
     if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -ne 'core') { return $problems.ToArray() }
-    $target = [System.IO.Path]::GetFullPath([string]$Record.livePath).TrimEnd('\')
+    $target = [System.IO.Path]::GetFullPath([string]$Record.livePath).TrimEnd('\').Replace('/', '\')
+    $needle = [System.Text.RegularExpressions.Regex]::Replace($target, '\\{2,}', '\').ToLowerInvariant()
     try {
-        $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+        $inventory = if ($PSBoundParameters.ContainsKey('Processes')) {
+            @($Processes)
+        } else {
+            @(Get-CimInstance Win32_Process -ErrorAction Stop)
+        }
+        $processes = @($inventory | Where-Object {
                 $_.ProcessId -ne $PID -and
                 $_.Name -in @('node.exe', 'cmd.exe', 'DeepSeek Harness.exe') -and
                 -not [string]::IsNullOrWhiteSpace([string]$_.CommandLine) -and
-                ([string]$_.CommandLine).IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+                ([System.Text.RegularExpressions.Regex]::Replace(([string]$_.CommandLine).Replace('/', '\'), '\\{2,}', '\')).ToLowerInvariant().Contains($needle)
             })
     } catch {
         $problems.Add("cannot prove the core packageRoot is idle: $($_.Exception.Message)")
