@@ -193,7 +193,7 @@ try {
         '功能缺失: Test-AutoUpgradePostcheckEvidence 缺少 -HostDescriptor 参数'
 
     $suiteVersion = & (Get-Module AutoUpgrade.Evidence) { $script:PostcheckSuiteVersion }
-    Assert-Equal 3 $suiteVersion 'evidence-suite: R12.3 postcheck suite 必须升级为 v3'
+    Assert-Equal 4 $suiteVersion 'evidence-suite: T3 postcheck suite 必须升级为 v4'
 
     $resolverReady = $null -ne $resolverCommand
     foreach ($parameterName in @('DshHome', 'DshCommand', 'PnpmCommand')) {

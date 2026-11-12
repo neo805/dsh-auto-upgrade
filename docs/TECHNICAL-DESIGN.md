@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文描述 `0.1.2-rc.10` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 本文描述 `0.1.2-rc.11` 的现行实现契约与有意约束，不记录逐轮施工历史。
 > 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -57,7 +57,7 @@
 ```text
 scan（只读）
   → plan（Skill / 模型判断）
-  → Verify（shadow 候选 + dump/boot + 证据 finalize）
+  → Verify（profile/core 候选 + dump/boot + 证据 finalize）
   → DryRun / 用户 apply
   → Promote（durable intent + 两次 rename）
   → Postcheck（live-candidate attestation）
@@ -70,7 +70,7 @@ scan（只读）
 | `lib/index.js` | provider、两个 candidate、执行器部署 readiness |
 | `skills/` | 判断 runbook、用户专用 apply runbook、失败族与报告格式 |
 | `Invoke-AutoUpgradeScan.ps1` | 扫描、快照、报告、保留与入口状态 |
-| `Invoke-AutoUpgradeVerify.ps1` | 候选构建、形状检查、安装、dump/boot、报告与 finalize |
+| `Invoke-AutoUpgradeVerify.ps1` | 插件或 DSH-core 候选构建、形状检查、安装、dump/boot、报告与 finalize |
 | `Invoke-AutoUpgradeSwitch.ps1` | Promote、Postcheck、Commit、Rollback |
 | `Invoke-AutoUpgradeRevert.ps1` | committed T1 → 独立 T2 |
 | `Restore-AutoUpgrade.ps1` | recovery preview / execute、CloseFailed、live-base 健康收尾 |
@@ -120,6 +120,32 @@ scan（只读）
 事务生命周期所有权。v4/v5 reader 有显式迁移语义，未来或不可解析 schema 在任何 rename、
 probe 或证据写入前 fail closed。
 
+### 5.1.1 targetKind 与宿主身份
+
+`targetKind` 只有 `profile`（缺省，兼容全部旧记录）与 `core`。profile 的路径、manifest、
+ownership 和内容指纹算法不变；core 显式记录 `targetPackageRoot`：
+
+| 目标 | live | upgrade candidate | revert candidate | manifest / ownership |
+|---|---|---|---|---|
+| profile | `home/profiles/<profile>` | `shadow/<txn>/home/profiles/<profile>` | `quarantine/<source>/original` | 既有 profile 算法 |
+| core | `targetPackageRoot` | `shadow/<txn>/core/packageRoot` | `quarantine/<source>/original` | `core-package-v1` / `core-ownership-v1` |
+
+core manifest 只哈希 `package.json` 原始字节；ownership 哈希 `package.json`、`lib/bin.js` 和
+`node_modules/.package-lock.json`（缺省记为 missing），避免身份检查反复遍历整个闭包。候选
+内容仍用 `candidate-content-v2` 全树哈希，只在候选冻结/提升边界计算。
+
+Verify 报告写经 `ConvertTo-AutoUpgradeSafeValue` 投影的 `hostIdentity` 与
+`hostIdentityDigest`；事务写同值 `verificationHostIdentity` / digest。Promote、Postcheck 和
+Commit 用当前 descriptor 重算并比较。core 提升后写入 `promotionHostIdentity` / digest：
+提升前用 verification 身份，提升后用 promotion 身份；revert 没有 promotion 身份，由
+Postcheck attestation 绑定。旧记录没有身份字段时保持可读，但有身份字段就必须 fail-closed
+地匹配。
+
+core 候选只接受 global-npm `packageRoot` 闭包和精确 semver；Node 要求不再写死，而是读取
+候选自身 `engines.node` 后用同一 SemVer 判定，缺失或不可解析均 fail closed。任何已部署
+bundle 被 dump skip 都是硬失败。core 安装使用 npm 官方 global 布局（保留 hoisting），因为
+`dsh-web` 的 `typert.host.js` 依赖未在自身 manifest 声明的 hoisted `zod`。
+
 ### 5.2 Promote 与补偿
 
 ```text
@@ -165,18 +191,27 @@ Postcheck 与 Commit；T1 历史保持不变。恢复不依赖网络、snapshot 
 | boot | 隔离 Home、`--port 0`、整门 deadline、有界流式 capture 与进程树清理 |
 | HTTP | 带 token URL 必须 200 + `__DSH_BOOT__`；只有无 token 探针允许 401-alive 降级 |
 | candidate shape | dump/boot 前后均检查 exact target 与声明依赖，门后漂移不得冻结为 verified |
+| profile copy | 复制 profile 除顶层 `node_modules` 外的全部状态，保留隐藏目录、空目录、ledger 与嵌套依赖；其它 reparse point 一律拒绝且不跟随 |
 | 内容身份 | 候选整树（含 `node_modules`）以 `candidate-content-v2` 绑定；reparse point 记录而不跟随 |
 
-候选环境禁用 telemetry。证据 URL 去 query，完整 token URL 只在内存中使用。
+候选环境禁用 telemetry。证据 URL 去 query，完整 token URL 只在内存中使用。静音 overlay 只
+用于 BootGate（`--dump-default-config` 不接受 `--patch`），写到事务目录，不进入候选或生产
+`cordis.patch.yml`。
 
 ### 6.2 Postcheck attestation
 
-当前 schema v1、suite `boot-web-v1` version 3。证据至少绑定：
+当前 schema v1、suite `boot-web-v1`。`live-candidate` 为 version 4：除下列通用绑定外，还要求
+宿主在进程存活时回答一次 `pluginInventory/list`，并把归一化的 `{entryId,moduleName,enabled,
+fiberPhase}`、计数与耗时写入门证据。`live-base` 保持 version 3；validator 同时接受 3 和 4，
+但 v4 缺 hostProbe 必须拒绝。
+
+证据至少绑定：
 
 - txn/profile/scene、attemptId、raw/main/tx reference；
 - live path 与当前 ownership；
 - host executable/version/source/packageRoot 及实际 Gate executable；
-- probe suite、planHash、状态、HTTP/marker、raw evidence 路径与 SHA-256。
+- probe suite、planHash、状态、HTTP/marker、raw evidence 路径与 SHA-256；
+- v4：host RPC 的 endpoint、entryCount、activeCount、排序后的 entries。
 
 `live-candidate` 的 passed 是首次 Commit 的必要条件而非充分条件；Commit 还共用 activated
 shape、live=candidate、quarantine=base 的身份 preflight。already-committed retry 是独立的元数据
@@ -188,9 +223,10 @@ shape、live=candidate、quarantine=base 的身份 preflight。already-committed
 
 ### 6.3 有限保证
 
-A/A₀/B₀/B 是目标证据链：复制保真、候选对照、提升物理连续性与生产健康。当前只完整落地部分
-B₀→B 与 boot-level B 健康；工具级 A₀/B₀ A/B 尚未实现。任何报告不得把 dump+boot 或 Postcheck
-写成工具级 A/B passed。有限采样也不解决 candidate→foreign→candidate 的完整 ABA。
+A/A₀/B₀/B 是目标证据链：复制保真、候选对照、提升物理连续性与生产健康。当前已把复制保真
+和提升后的宿主 inventory 纳入证据，但 inventory 只证明 bundle 已挂载，不证明工具可调用；
+真实工具级 A₀/B₀ A/B 仍未实现。任何报告不得把 dump+boot、宿主 inventory 或 Postcheck 写成
+工具级 A/B passed。有限采样也不解决 candidate→foreign→candidate 的完整 ABA。
 
 ## 7. AutoUpgradeReady(action)
 
@@ -237,13 +273,13 @@ pwsh -File test/ps/Run-All.ps1
 - PowerShell 使用零依赖断言 harness，覆盖纯函数、事务、证据、CLI、故障注入与删守卫变异。
 - 真实 kill 测试只使用临时 Home；恢复测试保留第二次 planner 与 CLI 进程隔离，不用纯内存 mock
   冒充真实子进程验证。
-- 当前基线为 transaction v5、verification report v3、attestation v1 / suite v3、
+- 当前基线为 transaction v5、verification report v3、attestation v1、suite v3/v4、
   `candidate-content-v2`。兼容细节与已接受限制以 [ROADMAP.md](../ROADMAP.md) 为准。
 - 完整交付仍须按协作规范完成打包、`plugin_check`、Web/Desktop 阶梯；单元测试不能替代实机证据。
 
 ## 10. R15 终态与宿主证据契约
 
-本节描述 `0.1.2-rc.10` 已具备的行为；第 1–9 节仍是总体契约。
+本节描述 `0.1.2-rc.11` 已具备的行为；第 1–9 节仍是总体契约。
 
 ### 10.1 判定层次与持久事实
 

@@ -19,6 +19,7 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.HostProbe.psm1')
 
 $script:DefaultTimeoutMs = 30000
 $script:MaxCaptureLineChars = 1048576
@@ -46,6 +47,7 @@ function New-GateReport {
         targetStatus = $null
         skippedBundles = @()
         startupLogs = @()
+        hostProbe  = $null
     }
 }
 
@@ -148,6 +150,27 @@ function ConvertTo-GateEvidence {
                 }
             })
     }
+}
+
+function Resolve-GatePatchPaths {
+    <#
+    .SYNOPSIS  Validate an ordered overlay list before the host process starts.
+    .DESCRIPTION  DSH applies repeated `--patch` layers in argument order. A missing or
+                  reparse-point overlay is refused here so a gate can never run with a
+                  silently different composition than the one the caller intended.
+    #>
+    param([AllowEmptyCollection()][string[]]$PatchPaths = @())
+    $resolved = [System.Collections.Generic.List[string]]::new()
+    foreach ($raw in @($PatchPaths)) {
+        if ([string]::IsNullOrWhiteSpace([string]$raw)) { throw 'patch overlay path is empty' }
+        if (-not (Test-Path -LiteralPath $raw -PathType Leaf)) { throw "patch overlay not found: $raw" }
+        $item = Get-Item -LiteralPath $raw -Force
+        if (($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+            throw "patch overlay is a reparse point: $raw"
+        }
+        $resolved.Add($item.FullName)
+    }
+    return @($resolved)
 }
 
 function Resolve-DshCommand {
@@ -629,9 +652,12 @@ function Invoke-DumpGate {
         [Parameter(Mandatory = $true)][string]$Profile,
         [Parameter(Mandatory = $true)][string]$DshHome,
         [string]$TargetBundle,
+        [switch]$RequireNoSkippedBundles,
         [int]$TimeoutMs = $script:DefaultTimeoutMs
     )
     $report = New-GateReport -Gate 'dump-default'
+    # --dump-default-config prints the bundle layers and takes no --patch.
+    # Silent overlays are boot-time only.
     try {
         $exe = Resolve-DshCommand -DshCommand $DshCommand
         $report.hostExecutable = $exe
@@ -640,8 +666,9 @@ function Invoke-DumpGate {
         $report.note = $report.error
         return $report
     }
+    $arguments = @('--profile', $Profile, '--dump-default-config')
     try {
-        $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments @('--profile', $Profile, '--dump-default-config') `
+        $run = Invoke-ProcessWithTimeout -FilePath $exe -Arguments $arguments `
             -TimeoutMs $TimeoutMs -Environment @{ DSH_HOME = $DshHome } -CaptureMode 'dump'
     } catch {
         $report.error = "dump gate could not start: $($_.Exception.Message)"
@@ -667,6 +694,12 @@ function Invoke-DumpGate {
         $report.error = "dump skipped target bundle '$TargetBundle'"
         $report.note = $report.error
         $report.ok = $false
+    } elseif ($RequireNoSkippedBundles -and @($report.skippedBundles).Count -gt 0) {
+        $names = @($report.skippedBundles | ForEach-Object { [string]$_.name }) -join ', '
+        $report.reasonCode = 'CORE_BUNDLE_SKIPPED'
+        $report.error = "dump skipped deployed bundle(s) under the candidate core: $names"
+        $report.note = $report.error
+        $report.ok = $false
     } elseif (@($report.skippedBundles).Count -gt 0) {
         $report.reasonCode = 'NON_TARGET_BUNDLE_SKIPPED'
         $report.degraded = $true
@@ -686,7 +719,7 @@ function Invoke-DumpGate {
         $report.note = [string]$run.yamlReason
         return $report
     }
-    if ($report.targetStatus -ne 'skipped') { $report.ok = $true }
+    if ($report.targetStatus -ne 'skipped' -and [string]$report.reasonCode -ne 'CORE_BUNDLE_SKIPPED') { $report.ok = $true }
     return $report
 }
 
@@ -714,12 +747,11 @@ function Test-TokenBearingStartupUrl {
     return [regex]::IsMatch($query, '(?:^\?|&)token=', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
 }
 
-function Get-AutoUpgradeStartupLogEvidence {
+function Get-AutoUpgradeStartupLogCursor {
     <#
-    .SYNOPSIS  Summarize host startup logs without retaining their contents or paths.
-    .DESCRIPTION  Only basename, classification and counters leave this function. Warning
-                  lines are non-fatal; a startup failure fails the gate. A fatal error that
-                  was explicitly recovered is a warning, not a failure.
+    .SYNOPSIS  Snapshot log lengths and leading bytes before a boot.
+    .DESCRIPTION  The cursor is in-memory only. A leading-byte hash distinguishes a rotated
+                  file from an append, without reading or retaining the historical body.
     #>
     param([Parameter(Mandatory = $true)][string]$DshHome)
     $result = [System.Collections.Generic.List[object]]::new()
@@ -727,23 +759,126 @@ function Get-AutoUpgradeStartupLogEvidence {
     if (-not (Test-Path -LiteralPath $logDir -PathType Container)) { return @() }
     $files = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)
     foreach ($file in $files) {
+        $prefixLength = 0
+        $prefixHash = $null
+        try {
+            $prefixLength = [int][Math]::Min(64L, [long]$file.Length)
+            $stream = [System.IO.File]::Open($file.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+                if ($prefixLength -gt 0) {
+                    $buffer = [byte[]]::new($prefixLength)
+                    $read = 0
+                    while ($read -lt $prefixLength) {
+                        $count = $stream.Read($buffer, $read, $prefixLength - $read)
+                        if ($count -le 0) { break }
+                        $read += $count
+                    }
+                    if ($read -ne $prefixLength) { $prefixLength = -1; $prefixHash = $null }
+                    else { $prefixHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($buffer)) }
+                }
+            } finally {
+                $stream.Dispose()
+            }
+        } catch {
+            $prefixLength = -1
+            $prefixHash = $null
+        }
+        $result.Add([pscustomobject]@{
+                file          = [System.IO.Path]::GetFileName($file.Name)
+                length        = [long]$file.Length
+                prefixLength  = $prefixLength
+                prefixSha256  = $prefixHash
+            })
+    }
+    return @($result)
+}
+
+function Test-AutoUpgradeStartupLogPrefix {
+    <# .SYNOPSIS True only when the current file still starts with the cursor's bytes. #>
+    param([Parameter(Mandatory = $true)]$File, [Parameter(Mandatory = $true)]$Cursor)
+    if ([int]$Cursor.prefixLength -lt 0) { return $false }
+    if ([long]$File.Length -lt [long]$Cursor.length) { return $false }
+    $prefixLength = [int]$Cursor.prefixLength
+    if ($prefixLength -eq 0) { return $true }
+    try {
+        $stream = [System.IO.File]::Open($File.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+        try {
+            $buffer = [byte[]]::new($prefixLength)
+            $read = 0
+            while ($read -lt $prefixLength) {
+                $count = $stream.Read($buffer, $read, $prefixLength - $read)
+                if ($count -le 0) { break }
+                $read += $count
+            }
+            if ($read -ne $prefixLength) { return $false }
+            $hash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData($buffer))
+            return [string]::Equals($hash, [string]$Cursor.prefixSha256, [System.StringComparison]::OrdinalIgnoreCase)
+        } finally {
+            $stream.Dispose()
+        }
+    } catch {
+        return $false
+    }
+}
+
+function Get-AutoUpgradeStartupLogEvidence {
+    <#
+    .SYNOPSIS  Summarize only the startup-log bytes written by this boot.
+    .DESCRIPTION  Only basename, classification and counters leave this function. A cursor
+                  captured before boot makes historical failures and warnings invisible; new,
+                  truncated and rotated files are read from byte zero so current evidence is
+                  never skipped. Warning lines are non-fatal; a startup failure fails the gate.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [AllowNull()][object[]]$Cursor = @()
+    )
+    $result = [System.Collections.Generic.List[object]]::new()
+    $baseline = @{}
+    foreach ($entry in @($Cursor)) {
+        if ($null -ne $entry -and -not [string]::IsNullOrWhiteSpace([string]$entry.file)) {
+            $baseline[[string]$entry.file] = $entry
+        }
+    }
+    $logDir = Join-Path $DshHome 'logs'
+    if (-not (Test-Path -LiteralPath $logDir -PathType Container)) { return @() }
+    $files = @(Get-ChildItem -LiteralPath $logDir -Filter '*.log' -File -ErrorAction SilentlyContinue | Sort-Object Name)
+    foreach ($file in $files) {
+        $name = [System.IO.Path]::GetFileName($file.Name)
+        $start = 0L
+        $cursorEntry = $baseline[$name]
+        if ($null -ne $cursorEntry -and (Test-AutoUpgradeStartupLogPrefix -File $file -Cursor $cursorEntry)) {
+            $start = [long]$cursorEntry.length
+        }
+        if ($start -ge [long]$file.Length) { continue }
         $warnings = 0
         $failures = 0
         try {
-            foreach ($line in @(Get-Content -LiteralPath $file.FullName -ErrorAction Stop)) {
-                $text = [string]$line
-                if ($text -match '(?i)\b(startup failed|fatal load failure)\b') {
-                    $failures++
-                } elseif ($text -match '(?i)\b(startup warning|did not activate|warning:)\b') {
-                    $warnings++
+            $stream = [System.IO.File]::Open($file.FullName, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+            try {
+                $null = $stream.Seek($start, [System.IO.SeekOrigin]::Begin)
+                $reader = [System.IO.StreamReader]::new($stream, [System.Text.Encoding]::UTF8, $true, 4096, $true)
+                try {
+                    while ($null -ne ($line = $reader.ReadLine())) {
+                        $text = [string]$line
+                        if ($text -match '(?i)\b(startup failed|fatal load failure)\b') {
+                            $failures++
+                        } elseif ($text -match '(?i)\b(startup warning|did not activate|warning:)\b') {
+                            $warnings++
+                        }
+                    }
+                } finally {
+                    $reader.Dispose()
                 }
+            } finally {
+                if ($null -ne $stream) { $stream.Dispose() }
             }
         } catch {
             continue
         }
         $status = if ($failures -gt 0) { 'failed' } elseif ($warnings -gt 0) { 'warning' } else { 'info' }
         $result.Add([pscustomobject]@{
-                file         = [System.IO.Path]::GetFileName($file.Name)
+                file         = $name
                 status       = $status
                 warningCount = $warnings
                 failureCount = $failures
@@ -766,7 +901,9 @@ function Invoke-BootGate {
         [int]$TimeoutMs = 60000,
         [int]$ProbeTimeoutSeconds = 10,
         [ValidateRange(0, 120)][int]$SettleSeconds = 15,
-        [int]$CleanupBudgetMs = 2000
+        [int]$CleanupBudgetMs = 2000,
+        [AllowEmptyCollection()][string[]]$PatchPaths = @(),
+        [switch]$HostProbe
     )
     $report = New-GateReport -Gate 'start'
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -774,14 +911,25 @@ function Invoke-BootGate {
     $stoppedAndDrained = $false
     try {
         try {
+            $resolvedPatches = @(Resolve-GatePatchPaths -PatchPaths $PatchPaths)
+        } catch {
+            $report.error = $_.Exception.Message
+            return $report
+        }
+        try {
             $exe = Resolve-DshCommand -DshCommand $DshCommand
             $report.hostExecutable = $exe
         } catch {
             $report.error = $_.Exception.Message
             return $report
         }
+        $arguments = @('--profile', $Profile)
+        foreach ($patchPath in $resolvedPatches) { $arguments += @('--patch', $patchPath) }
+        $arguments += @('--port', '0', '--no-open')
+        # Snapshot before the side effect. Historical log lines must never decide this boot.
+        $logCursor = @(Get-AutoUpgradeStartupLogCursor -DshHome $DshHome)
         try {
-            $managed = Start-ManagedProcess -FilePath $exe -Arguments @('--profile', $Profile, '--port', '0', '--no-open') `
+            $managed = Start-ManagedProcess -FilePath $exe -Arguments $arguments `
                 -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' } -CaptureMode 'boot'
         } catch {
             $report.error = "boot process could not start: $($_.Exception.Message)"
@@ -868,6 +1016,24 @@ function Invoke-BootGate {
             return $report
         }
 
+        if ($HostProbe) {
+            # The token URL is the only handle to the live peer. Attach to the same process
+            # before cleanup so inventory describes the candidate that actually booted.
+            $probeAllowanceMs = [int][Math]::Max(1, ($TimeoutMs - $watch.ElapsedMilliseconds))
+            $probe = Invoke-AutoUpgradeHostRpcProbe -Url $fullUrl `
+                -TimeoutSeconds ([Math]::Max(1, [Math]::Min($ProbeTimeoutSeconds, [int][Math]::Ceiling($probeAllowanceMs / 1000.0))))
+            $report.hostProbe = $probe
+            if (-not [bool]$probe.ok) {
+                $report.error = "host RPC probe failed: $($probe.error)"
+                return $report
+            }
+            if ($watch.ElapsedMilliseconds -ge $TimeoutMs) {
+                $report.timedOut = $true
+                $report.error = "boot budget of $TimeoutMs ms was exhausted during the host RPC probe"
+                return $report
+            }
+        }
+
         Stop-ManagedProcess -Managed $managed
         $drained = Complete-ManagedCapture -Managed $managed -BudgetMs $CleanupBudgetMs
         $stoppedAndDrained = $true
@@ -883,7 +1049,7 @@ function Invoke-BootGate {
             $report.error = "boot capture failed: $($state.CaptureError)"
             return $report
         }
-        $report.startupLogs = @(Get-AutoUpgradeStartupLogEvidence -DshHome $DshHome)
+        $report.startupLogs = @(Get-AutoUpgradeStartupLogEvidence -DshHome $DshHome -Cursor $logCursor)
         $startupFailures = @($report.startupLogs | Where-Object { [int]$_.failureCount -gt 0 })
         if ($startupFailures.Count -gt 0) {
             $report.error = 'host startup log recorded a failure'

@@ -2,15 +2,15 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.10`（DSH 基线 `0.2.1-rc.2`；R15 终态与宿主证据收束：`closed-unverified` 持久化重试、owner 感知的终态恢复、两个 Postcheck 的 Preview-or-Apply、DSH 0.2.2 bundle skip 与启动证据、registry 回退与显式选择策略、reparse/retention/TEMP 边界；安装与实机证据见变更日志）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.11`（T0–T4 已交付，T7 的 Web 验收已通过；DSH 基线 `0.2.1-rc.2`；插件候选完整状态复制、core 路径与证据绑定、启动日志增量证据、宿主 RPC Postcheck 证据、生产 `dsh-markitdown` 真实升级、DSH 0.2.2-rc.2 隔离验证，以及 Web RPC 扫描实机验收；T5-B/T6 与 core 生产切换仍被三个不兼容 bundle 阻塞）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
 隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
 也不需要重装。
 
-> **开发中。** 当前是 `0.1.x`：只读扫描、候选流水线、可逆切换今天就能用；其余部分
-> （M1 的工具级功能探针矩阵、双端编排、定时自更新）是计划，**还没实现**。
-> 下表是诚实的现状，不是愿景。
+> **开发中。** 当前是 `0.1.x`：只读扫描、插件与隔离的 DSH 本体候选流水线、可逆切换今天
+> 就能用；M1 的工具级探针矩阵、bundle 不兼容 profile 的生产本体升级、双端编排与定时
+> 自更新仍是计划。下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -18,13 +18,15 @@
 |---|---|
 | 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
 | 候选构建（隔离 home，自带 `node_modules`）、门禁前后结构复验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
+| DSH 本体候选验证（global-npm `packageRoot`）：精确版本安装到隔离 prefix、Node 要求读取候选自身 `engines.node`、嵌套闭包/reparse 检查、完整 profile 克隆、候选 shim；任何已部署 bundle 被 skip 即硬失败 | ✅ 仅隔离 canary |
 | 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
 | 切换（两次 rename）、回滚（反向 rename）、提交；每次 rename 前重新证明 base/候选/quarantine 身份，补偿只恢复已证明的原版 | ✅ |
 | transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
-| 切换后复验：`-Postcheck` 启动 live 宿主并写出绑定持久 attempt、单一宿主 descriptor 与 suite v3 的机器 attestation；失败或写后漂移停在 ATTENTION，Commit 必须有匹配的 passed 证据 | ✅ |
+| 切换后复验：`-Postcheck` 启动 live 宿主、要求 `pluginInventory/list` RPC 应答，并写出绑定持久 attempt、单一宿主 descriptor 与 suite v4 的机器 attestation；失败或写后漂移停在 ATTENTION，Commit 必须有匹配的 passed 证据 | ✅ |
 | 逐动作 readiness：`Get-AutoUpgradeReadiness` 对 9 个标准动作返回封闭的 `ready / deny / model-required` envelope；表外动作、不支持 schema、缺失事实或求值异常均不 ready | ✅ |
 | 回滚后复验：Restore、Switch Rollback 与自动回滚把恢复后的原版作为 `scene=live-base` 探活，返回物理/健康/总耗时；健康失败时写 ATTENTION，不宣称生产可用 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
+| DSH 本体经同一两次 rename 事务切换/回退：只移动 `packageRoot`，全局 shim 不动；提升后按 promotion 身份比对宿主；进程闸拒绝替换正在被 live 宿主执行的 `packageRoot` | ✅ 仅隔离 canary |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
 | 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
@@ -34,26 +36,29 @@
 | 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
 
 早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
-`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。
-`0.1.2-rc.10` 由 **2,826 条 PowerShell 断言（36 个文件）+ 24 个 Node 测试**覆盖，包含
-R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
+`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。本版本还完成了生产
+`web` 上 `dsh-markitdown` 0.2.0 → 0.2.2 的真实升级，包括 Postcheck inventory 证据与 Commit。
+T0–T7 工作由 **2,737 条 PowerShell 断言（41 个文件）+ 24 个 Node 测试**覆盖，
+在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
-校验与 TEMP 脱敏；并保留 R14/R13 的恢复、证据、脱敏与保留覆盖，以及既有的候选漂移、恢复、
-超时与部署测试。Desktop 尚未执行真实事务。
+校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC
+Postcheck 证据与 runbook 契约覆盖；并保留 R14/R13 的恢复、证据、脱敏与保留覆盖，以及既有的
+候选漂移、恢复、超时与部署测试。Desktop 尚未执行真实事务。
 
 ## 前置条件
 
 - Windows 10/11 + PowerShell 7。
-- 一个你想维护的 DSH profile（开发与实测基于 `0.2.1-rc.2`；0.2.2 的 bundle skip
-  与启动日志由夹具覆盖；`engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`）。
-- `PATH` 上有 `pnpm`——候选构建会往隔离 profile 里装依赖。
+- 一个你想维护的 DSH profile（开发与实测基于 `0.2.1-rc.2`；真实的 0.2.2-rc.2 本体候选已在
+  隔离 canary 中完成验证与切换；`engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`）。
+- `PATH` 上有 `pnpm`——插件候选构建会往隔离 profile 里装依赖。
+- 本体候选还需要满足候选自身 `engines.node` 的 Node，以及能跟解析出的 node 配套使用的 `npm`。
 - 目标版本没进过本地 store 时需要网络。
 
 ## 快速上手
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.10.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.11.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -76,6 +81,26 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 # 6) Committed 后想回退：创建独立反向事务，再走 DryRun/Confirm/Postcheck/Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
+
+DSH 本体候选走同一条流水线，只需 `-TargetType Core`；当前只接受已证明的 global-npm
+`packageRoot` 闭包。在生产 profile 的 bundle 兼容前，请只在**隔离** prefix/home 中演练：
+
+```powershell
+$prefix = "$env:TEMP\au-core-runtime"
+$home   = "$env:TEMP\au-core-home"
+# 先把 0.2.1-rc.2 装进 $prefix，并建一个包含待测 bundle 的一次性 profile
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 -DshHome $home `
+  -DshCommand "$prefix\dsh.cmd" -Profile <canary-profile> -TargetType Core `
+  -Plugin '@deepseek-ai/dsh' -Spec 0.2.2-rc.2
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
+  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Confirm -Postcheck
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
+  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Commit
+```
+
+本体验证器会拒绝任何跳过已部署 bundle 的候选。因此当前生产 `web` profile 还不是
+0.2.2 的合法目标：`dsh-lit-search`、`dsh-secret-scrub`、`dsh-agent-teams-concourse`
+与 0.2.2-rc.2 不兼容。
 
 切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它。`-Postcheck` 会在新的
 现役 profile 上临时启动宿主、探活后杀掉整棵进程树，并写出与 txn/live 身份绑定的机器
@@ -113,7 +138,13 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 - 在 `--port 0` 上做隔离启动：用启动行打印的**完整 URL**（含一次性 token）在内存中探活；
   带 token 时要求 HTTP 200 且出现 `__DSH_BOOT__`，无 token 的降级探针才保留 `401` 存活
   语义。证据 URL 不保留 query token。日志增量读取、内存有界，整门有时间上限和清理预算。
-  Postcheck suite 当前为 version 3：suite v1/v2 证据必须按当前宿主与计划绑定重跑。
+  `live-candidate` Postcheck 当前为 suite v4，还要求仍存活的宿主回答 `pluginInventory/list`；
+  `live-base` 保持 v3。suite v1/v2 证据必须按当前宿主与计划绑定重跑。
+- 每份 Verify 报告与事务都记录规范化的宿主身份摘要。Promote、Postcheck、Commit 会拒绝
+  不同宿主，因此“第二台宿主静默 skip 目标、但 HTTP 200”不足以授权提交。本体事务还会
+  分别记录验证时的 base 宿主与提升后的 promotion 宿主。
+- 事务记录 `targetKind=profile|core`。profile 的路径与指纹不变；core 路径指向 global-npm
+  的 `packageRoot`，其小型 manifest/ownership 向量避免每次身份检查都重算 12 万文件闭包。
 - 门禁前后各做一次候选形状复验；boot 期间改写 exact 目标或删除声明依赖的候选不能进入
   verified/promote。
 - **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
@@ -142,8 +173,15 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 
 ## 已知边界
 
-- `0.1.x` 一次只处理一个插件；DSH 本体升级与 Desktop 半边尚未自动化（M2/M3）。
-- Postcheck 当前是 `boot-web-v1`（suite version 3）级健康证据，不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
+- 插件一次只处理一个。DSH 本体升级/回退已实现，并在隔离的 global-npm canary 中完成实证；
+  但本机生产 `web` profile 的三个 bundle 与 0.2.2-rc.2 不兼容，尚不能作为生产升级目标。
+  Desktop 应用更新与共享 Home 的混合版本运行仍不在范围内（M3）。
+- 本体提升只接受已证明的 global-npm `packageRoot` 闭包；portable-runtime/Desktop 形态在
+  闭包被证明前一律 fail-closed。Commit 在提升前使用 Verify 的 base 宿主身份，提升后使用
+  记录的 promotion 宿主身份；revert 没有 promotion 身份，由 Postcheck 绑定。
+- Postcheck 当前是 `boot-web-v1` 级健康证据——suite v4 增加宿主 `pluginInventory/list` 应答，
+  仍不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。
+  rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
   **M1 未完成范围**，不是 M2；当前已决定暂缓开工。

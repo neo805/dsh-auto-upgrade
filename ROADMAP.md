@@ -8,9 +8,20 @@ or explicitly retired; it must not be silently dropped from a release report.
 - **Tool-level A/B probe matrix (M1, outstanding; implementation paused).** Producer decision
   (2026-10-25): tool-level A/B belongs to **M1**, as the requirements state; M2 is the body
   single-end route, not A/B. `0.1.x` verifies a candidate with shape checks,
-  `--dump-default-config`, an isolated boot and evidence finalisation, but does not yet compare
-  tool/slot/config behaviour against the live profile. Implementation is intentionally paused
-  in rc.6. Until it lands, reports must say “dump+boot”, not “A/B passed”.
+  `--dump-default-config`, an isolated boot, a host `pluginInventory/list` answer on
+  `live-candidate`, and evidence finalisation, but does not compare tool/slot/config behaviour
+  against the live profile. Inventory visibility proves a bundle mounted, not that a tool can be
+  called. Implementation is intentionally paused. Until it lands, reports must say
+  “dump+boot+inventory”, not “A/B passed”.
+- **DSH-core production rollout (M2 mechanism complete, production blocked).** The same
+  transaction now supports `targetKind=core`, and a real `0.2.1-rc.2 → 0.2.2-rc.2` upgrade,
+  Commit, independent Revert and Revert Commit completed in an isolated global-npm
+  prefix/home. Production `web` is not promotable: `dsh-lit-search`, `dsh-secret-scrub` and
+  `dsh-agent-teams-concourse` are incompatible with 0.2.2-rc.2, and a single skipped bundle
+  remains a hard failure. Remaining work: T5-B enumerate every profile sharing the same
+  packageRoot; T5-C decide the fate of the three bundles; T6 stop-all/staged `--patch`
+  activation; a proven shared-Home Desktop/CLI mixed-version policy; and an on-machine
+  process-guard exercise. Do not report “production DSH upgraded”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and
@@ -99,9 +110,10 @@ The ordinary scan/ATTENTION-clearing rule remains outside this round.
   mount sees the current tree and matching stamp as ready and performs no further cleanup. Keep the
   residue for inspection until a bounded cleanup design exists; do not turn this into a NOT_READY
   publication or delete an unverified backup automatically.
-- **Postcheck is boot-level health.** `boot-web-v1` proves a temporary live-profile CLI Web
-  host starts and answers; it does not prove the normal host restarted, tool-level function,
-  A/B equivalence or Desktop/Electron health. The `live-base` rollback probe has the same limit.
+- **Postcheck is boot-level health plus inventory.** `boot-web-v1` suite v4 proves a temporary
+  live-profile CLI Web host starts, answers HTTP and returns `pluginInventory/list`; it does not
+  prove the normal host restarted, tool-level function, A/B equivalence or Desktop/Electron
+  health. The `live-base` rollback probe keeps suite v3 and has the same limit.
 - **Readiness is a finite projection, not continuous monitoring.** `Get-AutoUpgradeReadiness`
   evaluates one action against the on-disk site at one moment; the executors re-read at the
   declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
@@ -259,8 +271,8 @@ The ordinary scan/ATTENTION-clearing rule remains outside this round.
 - Candidate verification report schema: v3 (pending → final publication bound to
   txnId/profile; revert reports must carry `mode=revert`, `sourceTxnId` and `revertOf` matching
   the transaction's `revertOf` and `revertSource.sourceTxnId`).
-- Postcheck attestations: schema v1, suite `boot-web-v1` version 3, scene `live-candidate` for
-  Commit eligibility and `live-base` for post-rollback health. A startup URL containing `token=`
+- Postcheck attestations: schema v1, suite `boot-web-v1` v4 for `live-candidate` (requires a
+  passed host `pluginInventory/list` probe) and v3 for `live-base` post-rollback health. A startup URL containing `token=`
   requires HTTP 200 plus `__DSH_BOOT__`; only a token-less probe may use the 401-alive fallback.
   Suite-v1/v2 evidence predating the current host-installation binding must be regenerated. Authorization
   flags (`gatePassed`, `finalized`, `evidenceComplete`, `readyToPromote`, `result.gateOk`, raw

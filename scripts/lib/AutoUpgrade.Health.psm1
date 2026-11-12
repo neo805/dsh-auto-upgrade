@@ -37,7 +37,16 @@ function Invoke-AutoUpgradeLiveBaseHealth {
     # restore them, then bind the attestation to the restored runtime state.
     $runtimeNames = @('settings.yaml', 'compatibility.json')
     $runtimeBefore = @{}
-    $profilePath = [string]$Record.livePath
+    # `livePath` is the renamed artifact: a profile directory for profile transactions,
+    # the packageRoot for core. A host boot always writes runtime state into
+    # `$DSH_HOME/profiles/<profile>`, so binding the preservation path to livePath would
+    # write the packageRoot for core and leave the real profile modified.
+    $profilePath = if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core') {
+        $profilesRoot = Join-Path $DshHome 'profiles'
+        Assert-AutoUpgradePathWithin -Path (Join-Path $profilesRoot ([string]$Record.profile)) -Root $profilesRoot
+    } else {
+        [string]$Record.livePath
+    }
     foreach ($name in $runtimeNames) {
         $path = Join-Path $profilePath $name
         $runtimeBefore[$name] = if (Test-Path -LiteralPath $path -PathType Leaf) {

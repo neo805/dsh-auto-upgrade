@@ -389,6 +389,60 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.json'))) 'retention-revert: older revert JSON is bounded'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $revertReports '20250101-000000-revert.md'))) 'retention-revert: older revert Markdown is bounded'
 
+    # ------------------------------------------------------------ complete profile-state materialization
+    $stateSource = Join-Path $tmp 'state-source'
+    $null = New-Item -ItemType Directory -Force -Path $stateSource
+    Set-Content -LiteralPath (Join-Path $stateSource 'package.json') -Value '{"name":"demo"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $stateSource 'compatibility.json') -Value '{"ok":true}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $stateSource 'concourse-ledger.jsonl') -Value '{"event":"kept"}' -Encoding utf8
+    $managerDir = Join-Path $stateSource '.plugin-manager'
+    $null = New-Item -ItemType Directory -Force -Path $managerDir
+    Set-Content -LiteralPath (Join-Path $managerDir 'state.json') -Value '{"hidden":true}' -Encoding utf8
+    $emptyDir = Join-Path $stateSource 'empty-state-dir'
+    $null = New-Item -ItemType Directory -Force -Path $emptyDir
+    $nestedNodeModules = Join-Path $stateSource 'plugin\node_modules\nested-pkg'
+    $null = New-Item -ItemType Directory -Force -Path $nestedNodeModules
+    Set-Content -LiteralPath (Join-Path $nestedNodeModules 'index.js') -Value 'nested' -Encoding utf8
+    $topNodeModules = Join-Path $stateSource 'node_modules'
+    $null = New-Item -ItemType Directory -Force -Path $topNodeModules
+    Set-Content -LiteralPath (Join-Path $topNodeModules 'reinstall-me.txt') -Value 'top-level dependency tree' -Encoding utf8
+
+    $stateDest = Join-Path $tmp 'state-dest'
+    $null = Copy-AutoUpgradeProfileState -SourceProfile $stateSource -DestinationProfile $stateDest
+    Assert-True (Test-Path -LiteralPath (Join-Path $stateDest 'compatibility.json')) 'profile-copy: manifest-adjacent state is copied'
+    Assert-True (Test-Path -LiteralPath (Join-Path $stateDest 'concourse-ledger.jsonl')) 'profile-copy: runtime ledger is copied'
+    Assert-True (Test-Path -LiteralPath (Join-Path $stateDest '.plugin-manager\state.json')) 'profile-copy: hidden state is copied'
+    Assert-True (Test-Path -LiteralPath (Join-Path $stateDest 'empty-state-dir') -PathType Container) 'profile-copy: empty directories are preserved'
+    Assert-True (Test-Path -LiteralPath (Join-Path $stateDest 'plugin\node_modules\nested-pkg\index.js')) 'profile-copy: nested node_modules belongs to state'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $stateDest 'node_modules'))) 'profile-copy: top-level node_modules is rebuilt, never copied'
+
+    $outside = Join-Path $tmp 'outside-state'
+    $null = New-Item -ItemType Directory -Force -Path $outside
+    Set-Content -LiteralPath (Join-Path $outside 'secret.txt') -Value 'must not follow' -Encoding utf8
+    $junction = Join-Path $stateSource 'escape-link'
+    $null = New-Item -ItemType Junction -Path $junction -Target $outside
+    $junctionDest = Join-Path $tmp 'state-dest-junction'
+    $junctionError = $null
+    try {
+        $null = Copy-AutoUpgradeProfileState -SourceProfile $stateSource -DestinationProfile $junctionDest
+    } catch { $junctionError = $_.Exception.Message }
+    Assert-Match $junctionError 'reparse' 'profile-copy: a junction fails closed'
+    Assert-True (-not (Test-Path -LiteralPath $junctionDest)) 'profile-copy: failed staging never publishes a destination'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $junctionDest 'secret.txt'))) 'profile-copy: junction target content is never followed'
+    Remove-Item -LiteralPath $junction -Force
+
+    # ------------------------------------------------------------ silent verification overlay
+    $overlayPath = Join-Path $tmp 'silent-overlay.yml'
+    $overlay = New-AutoUpgradeSilentOverlay -Path $overlayPath -EntryIds @('dsh-notification', 'schedule')
+    Assert-Equal $overlayPath ([string]$overlay) 'overlay: path returned unchanged'
+    $overlayText = Get-Content -LiteralPath $overlayPath -Raw
+    Assert-Match $overlayText '(?m)^- id: dsh-notification\r?\n  disabled: true$' 'overlay: notification row is disabled natively'
+    Assert-Match $overlayText '(?m)^- id: schedule\r?\n  disabled: true$' 'overlay: schedule row is disabled natively'
+    $overlayError = $null
+    try { $null = New-AutoUpgradeSilentOverlay -Path $overlayPath -EntryIds @('bad; id') } catch { $overlayError = $_.Exception.Message }
+    Assert-Match $overlayError 'invalid' 'overlay: unsafe entry id is refused'
+    Assert-Match (Get-Content -LiteralPath $overlayPath -Raw) 'dsh-notification' 'overlay: rejected rewrite leaves the prior overlay intact'
+
     # ------------------------------------------------------------ recovery command quoting
     $commandHome = Join-Path $tmp 'home with space'
     $commandScripts = Join-Path $commandHome 'auto-upgrade\scripts'

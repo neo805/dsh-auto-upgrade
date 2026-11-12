@@ -12,15 +12,23 @@
     `-NoBoot` is rehearsal-only: it produces phase `rehearsed`, which Switch refuses to
     promote. A real candidate must include boot evidence.
 
+.PARAMETER TargetType
+    `Plugin` (default) stages one profile dependency. `Core` stages the DSH runtime itself:
+    npm installs an exact `@deepseek-ai/dsh` closure into `shadow/<txn>/core`, the live
+    profile is cloned into that candidate home, and every deployed bundle must survive the
+    dump gate without a skip.
+
 .PARAMETER Plugin
-    Package name to stage, e.g. `dsh-lit-search`.
+    Package name to stage, e.g. `dsh-lit-search`. `Core` accepts only `@deepseek-ai/dsh`.
 
 .PARAMETER Spec
     Version or source spec to install, e.g. `0.1.4`, `file:C:/x/y.tgz`, `github:a/b#sha`.
+    `Core` requires an exact semver, e.g. `0.2.2-rc.2`.
 
 .PARAMETER SkipInstall
-    Rehearsal mode: use `-CandidatePath` as-is instead of running the plugin install.
-    The candidate must still have a parseable manifest and all declared dependencies.
+    Rehearsal mode: use `-CandidatePath` as-is instead of running the install.
+    For core it must be an existing `@deepseek-ai/dsh` package root. The candidate must
+    still have a parseable manifest and all declared dependencies.
 
 .PARAMETER InstallTimeoutMs
     Hard ceiling for the candidate install. On timeout the whole process tree is killed,
@@ -30,6 +38,7 @@
 param(
     [string]$DshHome,
     [string]$Profile = 'web',
+    [ValidateSet('Plugin', 'Core')][string]$TargetType = 'Plugin',
     [string]$Plugin,
     [string]$Spec,
     [switch]$SkipInstall,
@@ -38,7 +47,7 @@ param(
     [string]$DshCommand,
     [string]$PnpmCommand,
     [ValidateRange(100, 1800000)][int]$InstallTimeoutMs = 900000,
-    [ValidateRange(100, 600000)][int]$BootTimeoutMs = 60000,
+    [ValidateRange(100, 600000)][int]$BootTimeoutMs = 120000,
     [ValidateRange(1, 120)][int]$BootProbeTimeoutSeconds = 10,
     [ValidateRange(0, 120)][int]$BootSettleSeconds = 15,
     [string]$OutputPath
@@ -73,6 +82,14 @@ $verificationFinalized = $false
 $expectedFailureCode = 1
 $report = $null
 $jsonPath = $null
+$isCore = $TargetType -eq 'Core'
+$candidateHome = $null
+$candidateProfile = $null
+$coreDir = $null
+$corePackageRoot = $null
+$gateCommand = $DshCommand
+$coreNode = $null
+$promotionHostDescriptor = $null
 
 function Write-Result {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -162,6 +179,120 @@ function Resolve-PnpmInvocation {
     return [pscustomobject]@{ FilePath = $command; Arguments = @('install', '--ignore-scripts', '--prefer-offline') }
 }
 
+function Resolve-NpmInvocation {
+    param([AllowNull()][string]$NodePath)
+    $candidates = @()
+    if (-not [string]::IsNullOrWhiteSpace($NodePath)) {
+        $nodeDir = Split-Path -Parent $NodePath
+        $candidates += (Join-Path $nodeDir 'npm.cmd')
+        $candidates += (Join-Path $nodeDir 'npm')
+    }
+    $found = Get-Command npm.cmd -ErrorAction SilentlyContinue
+    if ($found -and $found.Source) { $candidates += $found.Source }
+    foreach ($candidate in $candidates) {
+        if (Test-Path -LiteralPath $candidate -PathType Leaf) { return (Resolve-Path -LiteralPath $candidate).Path }
+    }
+    throw 'core candidate build needs npm (npm.cmd was not found next to node or on PATH)'
+}
+
+function Assert-CoreSpec {
+    param([string]$CoreSpec)
+    if ($CoreSpec -notmatch '^\d+\.\d+\.\d+(?:-[0-9A-Za-z.-]+)?$') {
+        throw "core verification accepts an exact semver only, got '$CoreSpec'"
+    }
+}
+
+function Assert-CorePackageRoot {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)][string]$ExpectedVersion
+    )
+    $manifestPath = Join-Path $PackageRoot 'package.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { throw 'core candidate package.json is missing' }
+    if (-not (Test-Path -LiteralPath (Join-Path $PackageRoot 'lib\bin.js') -PathType Leaf)) { throw 'core candidate lib/bin.js is missing' }
+    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable
+    if ([string]$manifest['name'] -cne '@deepseek-ai/dsh') { throw "core candidate package is '$($manifest['name'])', expected @deepseek-ai/dsh" }
+    if ([string]$manifest['version'] -cne $ExpectedVersion) {
+        throw "core candidate version '$($manifest['version'])' does not match '$ExpectedVersion'"
+    }
+    $rootFull = [System.IO.Path]::GetFullPath($PackageRoot).TrimEnd('\') + '\'
+    $reparse = @(Get-ChildItem -LiteralPath $PackageRoot -Recurse -Force -ErrorAction Stop |
+            Where-Object { ($_.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0 })
+    foreach ($item in $reparse) {
+        $targets = @($item.Target)
+        if ($targets.Count -eq 0) { throw "core candidate has an unresolved reparse point: $($item.FullName)" }
+        foreach ($target in $targets) {
+            $resolved = if ([System.IO.Path]::IsPathRooted([string]$target)) {
+                [System.IO.Path]::GetFullPath([string]$target)
+            } else {
+                [System.IO.Path]::GetFullPath((Join-Path (Split-Path -Parent $item.FullName) ([string]$target)))
+            }
+            if (-not $resolved.StartsWith($rootFull, [System.StringComparison]::OrdinalIgnoreCase)) {
+                throw "core candidate reparse point escapes the package root: $($item.FullName) -> $resolved"
+            }
+        }
+    }
+    return $manifest
+}
+
+function Assert-CoreClosure {
+    param(
+        [Parameter(Mandatory = $true)][string]$PackageRoot,
+        [Parameter(Mandatory = $true)]$Manifest
+    )
+    $dependencies = if ($Manifest.Contains('dependencies') -and $null -ne $Manifest['dependencies']) { $Manifest['dependencies'] } else { @{} }
+    $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($dependency in @($dependencies.Keys)) {
+        $dependencyManifest = Join-Path $PackageRoot (Join-Path 'node_modules' (Join-Path ([string]$dependency) 'package.json'))
+        if (-not (Test-Path -LiteralPath $dependencyManifest -PathType Leaf)) { $missing.Add([string]$dependency) }
+    }
+    if ($missing.Count -gt 0) {
+        throw "core candidate is missing nested direct dependencies: $($missing -join ', ')"
+    }
+    $cordis = Join-Path $PackageRoot 'node_modules\@deepseek-ai\cordis\package.json'
+    if (-not (Test-Path -LiteralPath $cordis -PathType Leaf)) {
+        throw 'core candidate has no nested @deepseek-ai/cordis dependency'
+    }
+}
+
+function Assert-CoreNodeRequirement {
+    param(
+        [Parameter(Mandatory = $true)]$Manifest,
+        [Parameter(Mandatory = $true)][string]$NodeVersion
+    )
+    $engines = if ($Manifest.Contains('engines')) { $Manifest['engines'] } else { $null }
+    if ($null -eq $engines) { return }
+    $range = $null
+    if ($engines -is [System.Collections.IDictionary]) {
+        if ($engines.Contains('node')) { $range = [string]$engines['node'] }
+    } elseif ($null -ne $engines.node) {
+        $range = [string]$engines.node
+    }
+    if ([string]::IsNullOrWhiteSpace($range)) { return }
+    try {
+        $satisfied = Test-SemVerRange -Version $NodeVersion -Range $range
+    } catch {
+        throw "core candidate declares unparsable engines.node '$range': $($_.Exception.Message)"
+    }
+    if (-not $satisfied) {
+        throw "core candidate requires node '$range', resolved node reports '$NodeVersion'"
+    }
+}
+
+function New-CoreCandidateShim {
+    param(
+        [Parameter(Mandatory = $true)][string]$CoreDir,
+        [Parameter(Mandatory = $true)][string]$NodePath,
+        [Parameter(Mandatory = $true)][string]$PackageRoot
+    )
+    $shimDir = Join-Path $CoreDir 'bin'
+    New-Item -ItemType Directory -Force -Path $shimDir | Out-Null
+    $shim = Join-Path $shimDir 'dsh.cmd'
+    $line = "@echo off`r`n`"$NodePath`" `"$(Join-Path $PackageRoot 'lib\bin.js')`" %*`r`n"
+    Write-TextAtomic -Path $shim -Text $line
+    return $shim
+}
+
 function Assert-CandidateShape {
     param(
         [Parameter(Mandatory = $true)][string]$CandidateHome,
@@ -249,6 +380,14 @@ if ([string]::IsNullOrWhiteSpace($Plugin) -or [string]::IsNullOrWhiteSpace($Spec
 try { $null = Assert-AutoUpgradePackageName -Package $Plugin } catch {
     Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
 }
+if ($isCore) {
+    if ($Plugin -cne '@deepseek-ai/dsh') {
+        Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = 'core verification only accepts Plugin @deepseek-ai/dsh' }) 1
+    }
+    try { Assert-CoreSpec -CoreSpec $Spec } catch {
+        Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; error = $_.Exception.Message }) 1
+    }
+}
 
 # Resolve an explicit host before acquiring the lock or creating a transaction. A command
 # without its own installation must fail closed, never borrow the ambient DSH identity.
@@ -260,6 +399,23 @@ try {
         Write-Result ([ordered]@{
                 ok = $false; phase = 'VERIFY'; status = 'host-descriptor-invalid'
                 reasonCode = 'HOST_BINDING_INVALID'; error = $_.Exception.Message
+            }) 2
+    }
+}
+if ($isCore) {
+    $coreNode = if ($null -ne $hostDescriptor) { [string]$hostDescriptor.node } else { $null }
+    if ([string]::IsNullOrWhiteSpace($coreNode)) {
+        $foundNode = Get-Command node -ErrorAction SilentlyContinue
+        if ($foundNode -and $foundNode.Source) { $coreNode = $foundNode.Source }
+    }
+    if ([string]::IsNullOrWhiteSpace($coreNode)) {
+        Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'core-prerequisite'; error = 'core verification needs a node executable' }) 2
+    }
+    $nodeVersion = (& $coreNode '--version' 2>&1 | Out-String).Trim()
+    if ($nodeVersion -notmatch '^v(\d+)\.(\d+)\.(\d+)') {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'VERIFY'; status = 'core-prerequisite'
+                error = "core verification cannot parse the resolved node version '$nodeVersion'"
             }) 2
     }
 }
@@ -292,85 +448,171 @@ try {
     $hostVersion = if ($null -ne $hostDescriptor) { $hostDescriptor.version } else { (Get-DshVersion -DshHome $resolvedHome).version }
     $snapshot = New-ProfileSnapshot -DshHome $resolvedHome -Profile $Profile -SnapshotRoot (Join-Path $dataDir 'snapshots') -Now $now -DshVersion $hostVersion
 
-    $txnId = "$Profile-" + $started.ToString('yyyyMMddHHmmss') + '-' + (Get-ShortHash -Text "$Profile|$Plugin|$Spec|$now" -Length 6)
-    $candidateHome = Join-Path $dataDir "shadow\$txnId\home"
-    $candidateProfile = Join-Path $candidateHome (Join-Path 'profiles' $Profile)
-    $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $Profile -LivePath $liveProfile -CandidatePath $candidateProfile -Now $now -TxnId $txnId
+    if ($isCore) {
+        $txnId = 'core-' + $started.ToString('yyyyMMddHHmmss') + '-' + (Get-ShortHash -Text "core|$Plugin|$Spec|$now" -Length 6)
+        $coreDir = Join-Path $dataDir "shadow\$txnId\core"
+        $corePackageRoot = Join-Path $coreDir 'packageRoot'
+        $candidateHome = Join-Path $coreDir 'home'
+        $candidateProfile = Join-Path $candidateHome (Join-Path 'profiles' $Profile)
+        $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $Profile -LivePath ([string]$hostDescriptor.packageRoot) `
+            -CandidatePath $corePackageRoot -Now $now -TxnId $txnId -TargetKind 'core' -TargetPackageRoot ([string]$hostDescriptor.packageRoot)
+    } else {
+        $txnId = "$Profile-" + $started.ToString('yyyyMMddHHmmss') + '-' + (Get-ShortHash -Text "$Profile|$Plugin|$Spec|$now" -Length 6)
+        $candidateHome = Join-Path $dataDir "shadow\$txnId\home"
+        $candidateProfile = Join-Path $candidateHome (Join-Path 'profiles' $Profile)
+        $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $Profile -LivePath $liveProfile -CandidatePath $candidateProfile -Now $now -TxnId $txnId
+    }
+    # Verification boots the candidate's own code. Disable externally visible
+    # schedulers/notifiers through an ordered native overlay that lives beside the
+    # candidate, never in the live profile, so promotion cannot carry it over.
+    $silentOverlay = New-AutoUpgradeSilentOverlay `
+        -Path (Join-Path $dataDir "shadow\$txnId\silent-overlay.yml") `
+        -EntryIds @('schedule')
+
     $null = Set-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $txnId
 
     $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "CANDIDATE（$txnId）" `
-        -Summary '正在隔离 home 中构建并验证候选；生产 profile 未改动。' `
+        -Summary '正在隔离区域中构建并验证候选；生产未改动。' `
         -ProductionState '未动。候选安装只发生在 shadow/ 下。' `
         -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
         -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now $now
 
-    if ($SkipInstall) {
-        if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Container)) {
-            throw '-SkipInstall requires an existing -CandidatePath directory'
-        }
-        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $candidateProfile) | Out-Null
-        Copy-Item -LiteralPath $CandidatePath -Destination $candidateProfile -Recurse -Force
-    } else {
-        # Candidate profile starts as a copy of the live manifest files only.
-        New-Item -ItemType Directory -Force -Path $candidateProfile | Out-Null
-        foreach ($name in (Get-ProfileManifestFileNames)) {
-            $src = Join-Path $liveProfile $name
-            if (Test-Path -LiteralPath $src -PathType Leaf) { Copy-Item -LiteralPath $src -Destination (Join-Path $candidateProfile $name) -Force }
+    if ($isCore) {
+        if ($SkipInstall) {
+            if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Container)) {
+                throw '-SkipInstall requires an existing core -CandidatePath directory'
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $corePackageRoot) | Out-Null
+            Copy-Item -LiteralPath $CandidatePath -Destination $corePackageRoot -Recurse -Force
+        } else {
+            $installRoot = Join-Path $coreDir 'install'
+            New-Item -ItemType Directory -Force -Path $installRoot | Out-Null
+            $installManifest = [ordered]@{
+                private      = $true
+                dependencies = [ordered]@{ '@deepseek-ai/dsh' = $Spec }
+            }
+            Write-TextAtomic -Path (Join-Path $installRoot 'package.json') -Text ((ConvertTo-Json -InputObject $installManifest -Depth 10) + "`n")
+            $npm = Resolve-NpmInvocation -NodePath $coreNode
+            # Install into an isolated global prefix so npm treats dsh as the
+            # package root and hoists its whole runtime closure inside
+            # node_modules\@deepseek-ai\dsh. Installing it as a project
+            # dependency hoists deps beside the package instead, and a fully
+            # nested install leaves undeclared-but-hoisted imports (dsh-web
+            # imports zod) unresolvable.
+            $installArgs = @('install', '--global', '--prefix', $installRoot, '--ignore-scripts', '--no-audit', '--no-fund', '--prefer-online', ('@deepseek-ai/dsh@' + $Spec))
+            try {
+                $installRun = Invoke-ProcessWithTimeout -FilePath $npm `
+                    -Arguments $installArgs `
+                    -TimeoutMs $InstallTimeoutMs -WorkingDirectory $installRoot
+            } catch {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.core-install-failed' -Ok $false -Detail @{ error = $_.Exception.Message }
+                throw "core candidate install could not start: $($_.Exception.Message)"
+            }
+            $installOutput = ([string]$installRun.stdout + "`n" + [string]$installRun.stderr).Trim()
+            if ($installRun.timedOut) { throw "core candidate install timed out after $InstallTimeoutMs ms" }
+            if ($installRun.captureError) { throw "core candidate install capture failed: $($installRun.captureError)" }
+            if ($installRun.cleanupTimedOut) { throw 'core candidate install output cleanup timed out' }
+            if ($installRun.exitCode -ne 0) {
+                $tail = ($installOutput -split "`n" | Select-Object -Last 5) -join ' '
+                throw "core candidate install failed (exit $($installRun.exitCode)): $tail"
+            }
+            $installed = Join-Path $installRoot 'node_modules\@deepseek-ai\dsh'
+            if (-not (Test-Path -LiteralPath $installed -PathType Container)) { throw 'core candidate install did not produce @deepseek-ai/dsh' }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $corePackageRoot) | Out-Null
+            Move-Item -LiteralPath $installed -Destination $corePackageRoot
+            Remove-Item -LiteralPath $installRoot -Recurse -Force -ErrorAction SilentlyContinue
         }
 
-        # Install with pnpm directly instead of `dsh plugin add`: the plugin command
-        # enforces the host compatibility gate and refuses the whole install when an
-        # unrelated dependency is incompatible. The candidate is judged by gates afterwards.
-        $manifest = Join-Path $candidateProfile 'package.json'
-        $manifestObj = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
-        if (-not $manifestObj.Contains('dependencies') -or $null -eq $manifestObj['dependencies']) {
-            $manifestObj['dependencies'] = @{}
+        try {
+            $coreManifest = Assert-CorePackageRoot -PackageRoot $corePackageRoot -ExpectedVersion $Spec
+            Assert-CoreClosure -PackageRoot $corePackageRoot -Manifest $coreManifest
+            Assert-CoreNodeRequirement -Manifest $coreManifest -NodeVersion $nodeVersion
+            $expectedFailureCode = 2
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $candidateProfile) | Out-Null
+            Copy-Item -LiteralPath $liveProfile -Destination $candidateProfile -Recurse -Force
+            $gateCommand = New-CoreCandidateShim -CoreDir $coreDir -NodePath $coreNode -PackageRoot $corePackageRoot
+            $txn.target = [ordered]@{ kind = 'core'; name = '@deepseek-ai/dsh'; spec = $Spec; version = [string]$coreManifest['version'] }
+            $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
+            $expectedFailureCode = 1
+            $dumpGate = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
+            $bootGate = $null
+            if (-not $NoBoot -and $dumpGate.ok) {
+                $bootGate = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
+                    -PatchPaths @($silentOverlay) `
+                    -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+            }
+        } catch {
+            $expectedFailureCode = 2
+            throw
         }
-        $manifestObj['dependencies'][$Plugin] = $Spec
-        Write-TextAtomic -Path $manifest -Text ((ConvertTo-Json -InputObject $manifestObj -Depth 20) + "`n")
+    } else {
+        if ($SkipInstall) {
+            if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Container)) {
+                throw '-SkipInstall requires an existing -CandidatePath directory'
+            }
+            New-Item -ItemType Directory -Force -Path (Split-Path -Parent $candidateProfile) | Out-Null
+            Copy-Item -LiteralPath $CandidatePath -Destination $candidateProfile -Recurse -Force
+        } else {
+            # Candidate starts from the complete live profile state, minus the
+            # dependency tree that pnpm is about to rebuild. Hidden state, ledgers
+            # and nested dependency trees must survive; reparse points are refused.
+            $null = Copy-AutoUpgradeProfileState -SourceProfile $liveProfile -DestinationProfile $candidateProfile
+
+            # Install with pnpm directly instead of `dsh plugin add`: the plugin command
+            # enforces the host compatibility gate and refuses the whole install when an
+            # unrelated dependency is incompatible. The candidate is judged by gates afterwards.
+            $manifest = Join-Path $candidateProfile 'package.json'
+            $manifestObj = Get-Content -LiteralPath $manifest -Raw | ConvertFrom-Json -AsHashtable
+            if (-not $manifestObj.Contains('dependencies') -or $null -eq $manifestObj['dependencies']) {
+                $manifestObj['dependencies'] = @{}
+            }
+            $manifestObj['dependencies'][$Plugin] = $Spec
+            Write-TextAtomic -Path $manifest -Text ((ConvertTo-Json -InputObject $manifestObj -Depth 20) + "`n")
+
+            $expectedFailureCode = 2
+            $pnpm = Resolve-PnpmInvocation -Override $PnpmCommand
+            try {
+                $installRun = Invoke-ProcessWithTimeout -FilePath $pnpm.FilePath -Arguments $pnpm.Arguments `
+                    -TimeoutMs $InstallTimeoutMs -WorkingDirectory $candidateProfile
+            } catch {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ error = $_.Exception.Message }
+                throw "candidate install could not start: $($_.Exception.Message)"
+            }
+            $installOutput = ([string]$installRun.stdout + "`n" + [string]$installRun.stderr).Trim()
+            if ($installRun.timedOut) {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-timeout' -Ok $false -Detail @{ timeoutMs = $InstallTimeoutMs }
+                throw "candidate install timed out after $InstallTimeoutMs ms"
+            }
+            if ($installRun.captureError) {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-capture-failed' -Ok $false -Detail @{ error = [string]$installRun.captureError }
+                throw "candidate install capture failed: $($installRun.captureError)"
+            }
+            if ($installRun.cleanupTimedOut) {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-cleanup-failed' -Ok $false
+                throw 'candidate install output cleanup timed out'
+            }
+            if ($installRun.exitCode -ne 0) {
+                Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ code = $installRun.exitCode }
+                $tail = ($installOutput -split "`n" | Select-Object -Last 3) -join ' '
+                throw "candidate install failed (exit $($installRun.exitCode)): $tail"
+            }
+        }
 
         $expectedFailureCode = 2
-        $pnpm = Resolve-PnpmInvocation -Override $PnpmCommand
-        try {
-            $installRun = Invoke-ProcessWithTimeout -FilePath $pnpm.FilePath -Arguments $pnpm.Arguments `
-                -TimeoutMs $InstallTimeoutMs -WorkingDirectory $candidateProfile
-        } catch {
-            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ error = $_.Exception.Message }
-            throw "candidate install could not start: $($_.Exception.Message)"
-        }
-        $installOutput = ([string]$installRun.stdout + "`n" + [string]$installRun.stderr).Trim()
-        if ($installRun.timedOut) {
-            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-timeout' -Ok $false -Detail @{ timeoutMs = $InstallTimeoutMs }
-            throw "candidate install timed out after $InstallTimeoutMs ms"
-        }
-        if ($installRun.captureError) {
-            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-capture-failed' -Ok $false -Detail @{ error = [string]$installRun.captureError }
-            throw "candidate install capture failed: $($installRun.captureError)"
-        }
-        if ($installRun.cleanupTimedOut) {
-            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-cleanup-failed' -Ok $false
-            throw 'candidate install output cleanup timed out'
-        }
-        if ($installRun.exitCode -ne 0) {
-            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $txnId -Op 'verify.install-failed' -Ok $false -Detail @{ code = $installRun.exitCode }
-            $tail = ($installOutput -split "`n" | Select-Object -Last 3) -join ' '
-            throw "candidate install failed (exit $($installRun.exitCode)): $tail"
-        }
-    }
+        $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
+            -ExpectedPlugin $Plugin -ExpectedSpec $Spec
+        $txn.target = $shape.target
+        $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
+        $expectedFailureCode = 1
 
-    $expectedFailureCode = 2
-    $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
-        -ExpectedPlugin $Plugin -ExpectedSpec $Spec
-    $txn.target = $shape.target
-    $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
-    $expectedFailureCode = 1
-
-    $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome -TargetBundle $Plugin
-    $bootGate = $null
-    if (-not $NoBoot -and $dumpGate.ok) {
-        $bootGate = Invoke-BootGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome `
-            -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+        $dumpGate = Invoke-DumpGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome -TargetBundle $Plugin
+        $bootGate = $null
+        if (-not $NoBoot -and $dumpGate.ok) {
+            $bootGate = Invoke-BootGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome `
+                -PatchPaths @($silentOverlay) `
+                -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+        }
     }
 
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok))
@@ -383,9 +625,15 @@ try {
     # the pre-gate target metadata and be frozen as a valid candidate.
     if ($gatePassed) {
         $expectedFailureCode = 2
-        $postGateShape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
-            -ExpectedPlugin $Plugin -ExpectedSpec $Spec
-        $txn.target = $postGateShape.target
+        if ($isCore) {
+            $postCore = Assert-CorePackageRoot -PackageRoot $corePackageRoot -ExpectedVersion $Spec
+            Assert-CoreClosure -PackageRoot $corePackageRoot -Manifest $postCore
+            $txn.target = [ordered]@{ kind = 'core'; name = '@deepseek-ai/dsh'; spec = $Spec; version = [string]$postCore['version'] }
+        } else {
+            $postGateShape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
+                -ExpectedPlugin $Plugin -ExpectedSpec $Spec
+            $txn.target = $postGateShape.target
+        }
         $expectedFailureCode = 1
     }
 
@@ -403,15 +651,36 @@ try {
         Add-JournalEntry -Path $journalPath -Phase 'failed' -Target $txnId -Op 'verify.failed' -Ok $false -Detail @{ error = $txn.error }
     }
 
+    if ($isCore) {
+        $liveRoot = [string]$hostDescriptor.packageRoot
+        $promotionHostDescriptor = [ordered]@{
+            executable      = [string]$hostDescriptor.executable
+            version         = $Spec
+            source          = [string]$hostDescriptor.source
+            packageJson     = Join-Path $liveRoot 'package.json'
+            packageRoot     = $liveRoot
+            # The promoted packageRoot stays in the same prefix, so the resolved
+            # node/pnpm/nodeModulesRoot must be inherited from the base host,
+            # not copied from the candidate build directory.
+            nodeModulesRoot = [string]$hostDescriptor.nodeModulesRoot
+            node            = [string]$hostDescriptor.node
+            pnpm            = [string]$hostDescriptor.pnpm
+        }
+    }
+    $safeHostIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $hostDescriptor) -DshHome $resolvedHome
     $report = [ordered]@{
         schemaVersion     = 3
         generatedAt       = $now
         mode              = 'verify'
         txnId             = $txnId
         profile           = $Profile
+        targetKind        = if ($isCore) { 'core' } else { 'profile' }
+        targetPackageRoot = if ($isCore) { [string]$hostDescriptor.packageRoot } else { $null }
         plugin            = $Plugin
         spec              = $Spec
         target            = $txn.target
+        hostIdentity      = $safeHostIdentity
+        hostIdentityDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $safeHostIdentity
         ok                = $gatePassed
         gatePassed        = $gatePassed
         finalized         = $false
@@ -420,7 +689,7 @@ try {
         evidenceComplete  = $false
         snapshot          = [ordered]@{ id = $snapshot.id; path = $snapshot.path }
         candidate         = [ordered]@{
-            path              = $candidateProfile
+            path              = if ($isCore) { $corePackageRoot } else { $candidateProfile }
             contentFingerprint = [string]$txn.candidateContentFingerprint
             fileCount         = [int]$txn.candidateContentFileCount
             totalBytes        = [long]$txn.candidateContentBytes
@@ -465,7 +734,8 @@ try {
     if ($gatePassed) {
         $pendingHash = Get-FileHashHex -Path $jsonPath
         $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journalPath -ReadyToPromote $readyToPromote `
-            -ReportPath $jsonPath -ReportHash $pendingHash -VerificationLevel $achievedLevel
+            -ReportPath $jsonPath -ReportHash $pendingHash -VerificationLevel $achievedLevel -HostDescriptor $hostDescriptor `
+            -PromotionHostDescriptor $promotionHostDescriptor
 
         $report['finalized'] = $true
         $report['verificationLevel'] = $achievedLevel

@@ -18,6 +18,9 @@ function New-InstallHome {
     New-Item -ItemType Directory -Force -Path $profile | Out-Null
     Set-Content -LiteralPath (Join-Path $profile 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $profile 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    New-Item -ItemType Directory -Force -Path (Join-Path $profile '.plugin-manager') | Out-Null
+    Set-Content -LiteralPath (Join-Path $profile '.plugin-manager\state.json') -Value '{"kept":true}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $profile 'concourse-ledger.jsonl') -Value '{"event":"kept"}' -Encoding utf8
     return $homeDir
 }
 
@@ -62,6 +65,22 @@ try {
     $cleanupRecord = Get-InstallRecord -HomeDir $cleanupHome -Json $cleanupJson
     Assert-Equal 'failed' ([string]$cleanupRecord.phase) 'install-cleanup: persisted phase is failed'
     Assert-True (-not [bool]$cleanupRecord.readyToPromote) 'install-cleanup: candidate is not promotable'
+
+    # ------------------------------------------------------------ candidate keeps non-manifest profile state
+    $stateHome = New-InstallHome -Name 'state-home'
+    $stateRun = Invoke-Script @($verifyScript, '-DshHome', $stateHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-PnpmCommand', $fakePnpm, '-DshCommand', $stub, '-NoBoot')
+    Assert-Equal 0 $stateRun.code 'state-copy: rehearsal succeeds'
+    $stateJson = $stateRun.json | ConvertFrom-Json
+    $stateRecord = Get-InstallRecord -HomeDir $stateHome -Json $stateJson
+    $candidateProfile = [string]$stateRecord.candidatePath
+    $hiddenState = Join-Path $candidateProfile '.plugin-manager\state.json'
+    Assert-True (Test-Path -LiteralPath $hiddenState -PathType Leaf) 'state-copy: hidden state directory and file survive'
+    Assert-Equal '{"kept":true}' ((Get-Content -LiteralPath $hiddenState -Raw).Trim()) 'state-copy: hidden state bytes survive'
+    Assert-Equal '{"event":"kept"}' ((Get-Content -LiteralPath (Join-Path $candidateProfile 'concourse-ledger.jsonl') -Raw).Trim()) 'state-copy: runtime ledger survives'
+    $shadowRoot = Split-Path (Split-Path (Split-Path $candidateProfile -Parent) -Parent) -Parent
+    $overlay = Join-Path $shadowRoot 'silent-overlay.yml'
+    Assert-True (Test-Path -LiteralPath $overlay -PathType Leaf) 'state-copy: silent overlay lives beside the candidate'
+    Assert-Match (Get-Content -LiteralPath $overlay -Raw) '- id: schedule[\s\S]*disabled: true' 'state-copy: silent overlay disables the external scheduler'
 } finally {
     Remove-Item Env:FAKE_PNPM_OVERLONG_LINE -ErrorAction SilentlyContinue
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

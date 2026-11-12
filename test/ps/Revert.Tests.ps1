@@ -121,7 +121,7 @@ try {
 
     $t2Dry = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-DryRun')
     Assert-Equal 0 $t2Dry.code 'revert: T2 promotion preview succeeds'
-    $t2Confirm = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm')
+    $t2Confirm = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $t2Confirm.code 'revert: T2 promotion succeeds'
     Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.0\.0' 'revert: live returns to the old version'
     Assert-True (-not (Test-Path -LiteralPath $upgrade.Record.quarantinePath)) 'revert: T1 original is consumed by T2'
@@ -160,7 +160,7 @@ try {
     if ($problems.Count -gt 0) {
         throw "revert source is not valid: $($problems -join '; ')"
     }
-    $record = New-AutoUpgradeTransaction
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $SourceRecord
 '@
     $candidateFreezeAnchor = @'
         $record = Set-AutoUpgradeCandidateFingerprint -Record $record
@@ -176,7 +176,7 @@ try {
         Set-Content -LiteralPath (Join-Path ([string]$SourceRecord.livePath) 'package.json') -Value $env:AU_TEST_REVERT_MUTATE_LIVE -Encoding utf8
         Remove-Item Env:AU_TEST_REVERT_MUTATE_LIVE -ErrorAction SilentlyContinue
     }
-    $record = New-AutoUpgradeTransaction
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $SourceRecord
 '@
     $candidateHook = @'
         if ($env:AU_TEST_REVERT_MUTATE_CANDIDATE) {

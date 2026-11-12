@@ -112,6 +112,7 @@ function New-ReadinessFacts {
     }
 
     if ($null -ne $Record) {
+        $targetKind = try { Get-AutoUpgradeTargetKind -TargetKind ([string](Get-ReadinessField -Record $Record -Name 'targetKind')) } catch { $null }
         $livePath = [string](Get-ReadinessField -Record $Record -Name 'livePath')
         $candidatePath = [string](Get-ReadinessField -Record $Record -Name 'candidatePath')
         $baseOwnership = [string](Get-ReadinessField -Record $Record -Name 'baseOwnershipFingerprint')
@@ -124,7 +125,7 @@ function New-ReadinessFacts {
                 $liveIdentity = 'missing'
             } else {
                 try {
-                    $snapshot = Get-ProfileIdentitySnapshot -ProfilePath $livePath
+                    $snapshot = Get-AutoUpgradeArtifactIdentitySnapshot -Path $livePath -TargetKind $targetKind
                     $matchesCandidate = -not [string]::IsNullOrWhiteSpace($candidateOwnership) -and
                         [string]$snapshot.ownership -eq $candidateOwnership
                     $matchesBase = -not [string]::IsNullOrWhiteSpace($baseOwnership) -and
@@ -155,7 +156,7 @@ function New-ReadinessFacts {
                 $candidateIdentity = 'missing'
             } else {
                 try {
-                    $snapshot = Get-ProfileIdentitySnapshot -ProfilePath $candidatePath
+                    $snapshot = Get-AutoUpgradeArtifactIdentitySnapshot -Path $candidatePath -TargetKind $targetKind
                     $manifestMatches = [string]::IsNullOrWhiteSpace($candidateManifest) -or
                         [string]$snapshot.manifest -eq $candidateManifest
                     $ownershipMatches = [string]::IsNullOrWhiteSpace($candidateOwnership) -or

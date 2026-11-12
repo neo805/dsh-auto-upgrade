@@ -8,6 +8,8 @@ $root = Join-Path $PSScriptRoot '..\..'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
 $artifactModule = Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1'
 $transactionModule = Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1'
+$healthModule = Join-Path $root 'scripts\lib\AutoUpgrade.Health.psm1'
+$evidenceModule = Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1'
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
@@ -15,6 +17,8 @@ $stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force
+Import-Module $healthModule -Force
+Import-Module $evidenceModule -Force
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-rollback-health-' + [guid]::NewGuid().ToString('n'))
 
@@ -61,10 +65,64 @@ function Get-LiveBaseReferences {
 }
 
 try {
+    # ------------------------------------------------------------ core live-base health uses the profile, not the packageRoot
+    $coreBase = Join-Path $tmp 'core-health'
+    $coreHome = Join-Path $coreBase 'home'
+    $coreHost = Join-Path $coreBase 'host'
+    $coreRoot = Join-Path $coreHost 'node_modules\@deepseek-ai\dsh'
+    $coreProfile = Join-Path $coreHome 'profiles\demo'
+    New-Item -ItemType Directory -Force -Path (Join-Path $coreHost 'bin'), (Join-Path $coreRoot 'lib'), (Join-Path $coreRoot 'node_modules'), $coreProfile | Out-Null
+    Set-Content -LiteralPath (Join-Path $coreRoot 'package.json') -NoNewline -Encoding utf8 `
+        -Value '{"name":"@deepseek-ai/dsh","version":"0.2.1-rc.2"}'
+    Set-Content -LiteralPath (Join-Path $coreRoot 'lib\bin.js') -Value "console.log('core')" -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $coreRoot 'node_modules\.package-lock.json') -NoNewline -Encoding utf8 -Value '{"lockfileVersion":3}'
+    Set-Content -LiteralPath (Join-Path $coreProfile 'package.json') -Value '{"name":"demo"}' -Encoding utf8
+    Set-Content -LiteralPath (Join-Path $coreProfile 'settings.yaml') -Value 'runtime: original' -Encoding utf8
+    $fakeDsh = (Resolve-Path (Join-Path $PSScriptRoot '..\fixtures\fake-dsh.ps1')).Path
+    $coreShim = Join-Path $coreHost 'bin\dsh.cmd'
+    Set-Content -LiteralPath $coreShim -Value "@echo off`r`npwsh -NoProfile -File `"$fakeDsh`" %*" -Encoding ascii
+    $coreData = Join-Path $coreHome 'auto-upgrade'
+    $coreTxn = New-AutoUpgradeTransaction -DataDir $coreData -Profile 'demo' -LivePath $coreRoot `
+        -CandidatePath (Join-Path $coreData 'shadow\core-health\core\packageRoot') `
+        -Now '2026-11-12T19:00:00+08:00' -TxnId 'core-health-1' -TargetKind 'core' -TargetPackageRoot $coreRoot
+    $savedCoreSettings = $env:FAKE_BOOT_WRITE_SETTINGS
+    $env:FAKE_BOOT_WRITE_SETTINGS = 'core-probe'
+    try {
+        $coreHealth = Invoke-AutoUpgradeLiveBaseHealth -Record $coreTxn -DshHome $coreHome `
+            -JournalPath (Join-Path $coreData 'journal.jsonl') -DshCommand $coreShim `
+            -TimeoutMs 20000 -ProbeTimeoutSeconds 5 -SettleSeconds 0
+    } finally {
+        if ($null -eq $savedCoreSettings) { Remove-Item Env:FAKE_BOOT_WRITE_SETTINGS -ErrorAction SilentlyContinue } else { $env:FAKE_BOOT_WRITE_SETTINGS = $savedCoreSettings }
+    }
+    Assert-Equal 'passed' ([string]$coreHealth.Status) "core health: probe and binding pass ($(@($coreHealth.Problems) -join '; '))"
+    Assert-Equal 'runtime: original' ((Get-Content -LiteralPath (Join-Path $coreProfile 'settings.yaml') -Raw).Trim()) `
+        'core health: the live profile runtime state is restored byte-for-byte'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $coreRoot 'settings.yaml'))) `
+        'core health: the packageRoot never receives profile runtime files'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $coreRoot 'compatibility.json'))) `
+        'core health: the packageRoot never receives profile compatibility state'
+
+    # Core evidence is only meaningful when the descriptor that produced it points at the
+    # renamed packageRoot. An ambient executable that happens to be reachable must not be
+    # able to attest another prefix.
+    $coreDescriptor = Resolve-AutoUpgradeHostDescriptor -DshHome $coreHome -DshCommand $coreShim
+    $otherDescriptor = [ordered]@{}
+    foreach ($property in $coreDescriptor.PSObject.Properties) { $otherDescriptor[$property.Name] = $property.Value }
+    $otherDescriptor.packageRoot = $coreProfile
+    $mismatchError = $null
+    try {
+        $null = Write-AutoUpgradePostcheckAttestation -Record $coreHealth.Record -DshHome $coreHome `
+            -Gate $coreHealth.Gate -HostDescriptor $otherDescriptor -Scene 'live-base'
+    } catch { $mismatchError = $_.Exception.Message }
+    Assert-Match $mismatchError 'packageRoot|livePath' 'core evidence: a descriptor for another packageRoot cannot write evidence'
+    $unbound = Test-AutoUpgradePostcheckEvidence -Record $coreHealth.Record -Scene 'live-base' -HostDescriptor $null
+    Assert-True (-not [bool]$unbound.ok) 'core evidence: validation without a fresh descriptor fails closed'
+    Assert-Match (@($unbound.problems) -join '; ') 'descriptor|packageRoot' 'core evidence: the missing host binding is named'
+
     # ------------------------------------------------------------ Switch -Rollback writes passed live-base evidence
     $switchScenario = New-HealthScenario -Name 'switch-rollback'
     $switchVerify = Invoke-HealthVerify -Scenario $switchScenario
-    $switchConfirm = Invoke-Script @($switchScript, '-DshHome', $switchScenario.home, '-TxnId', $switchVerify.txnId, '-Confirm')
+    $switchConfirm = Invoke-Script @($switchScript, '-DshHome', $switchScenario.home, '-TxnId', $switchVerify.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $switchConfirm.code 'rollback-health/switch: promotion succeeds'
     $switchRollback = Invoke-Script @($switchScript, '-DshHome', $switchScenario.home, '-TxnId', $switchVerify.txnId, '-Rollback', '-DshCommand', $stub)
     $switchJson = Convert-JsonSafe $switchRollback.json
@@ -106,7 +164,7 @@ try {
     $restoreScenario = New-HealthScenario -Name 'restore'
     Set-Content -LiteralPath (Join-Path $restoreScenario.live 'settings.yaml') -Value 'runtime: original' -Encoding utf8
     $restoreVerify = Invoke-HealthVerify -Scenario $restoreScenario
-    $null = Invoke-Script @($switchScript, '-DshHome', $restoreScenario.home, '-TxnId', $restoreVerify.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $restoreScenario.home, '-TxnId', $restoreVerify.txnId, '-Confirm', '-DshCommand', $stub)
     $savedProbeSettings = $env:FAKE_BOOT_WRITE_SETTINGS
     $env:FAKE_BOOT_WRITE_SETTINGS = 'rollback-health-probe'
     try {
@@ -128,7 +186,7 @@ try {
     # ------------------------------------------------------------ failed base health is explicit, not a second rollback
     $failedScenario = New-HealthScenario -Name 'health-failed'
     $failedVerify = Invoke-HealthVerify -Scenario $failedScenario
-    $null = Invoke-Script @($switchScript, '-DshHome', $failedScenario.home, '-TxnId', $failedVerify.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $failedScenario.home, '-TxnId', $failedVerify.txnId, '-Confirm', '-DshCommand', $stub)
     $savedNoMarker = $env:FAKE_BOOT_NO_MARKER
     $env:FAKE_BOOT_NO_MARKER = '1'
     try {

@@ -100,7 +100,7 @@ try {
     # ------------------------------------------------------------ missing health evidence blocks Commit
     $missing = New-Scenario -Name 'missing' -CandidateVersion '1.1.0'
     $mj = Invoke-VerifyScenario -Scenario $missing
-    $missingConfirm = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Confirm')
+    $missingConfirm = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $missingConfirm.code 'evidence: candidate promotion succeeds before health gate'
     $missingCommit = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Commit')
     Assert-Equal 2 $missingCommit.code 'evidence: Commit without Postcheck is refused'
@@ -117,7 +117,7 @@ try {
     # ------------------------------------------------------------ standalone Postcheck creates a bound attestation
     $pass = New-Scenario -Name 'pass' -CandidateVersion '1.1.0'
     $pj = Invoke-VerifyScenario -Scenario $pass
-    $passConfirm = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Confirm')
+    $passConfirm = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $passConfirm.code 'evidence: pass scenario promotion succeeds'
     $post = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $post.code 'evidence: standalone Postcheck passes'
@@ -134,7 +134,8 @@ try {
     Assert-True (Test-Path -LiteralPath $att.path) 'evidence: attestation file exists'
     Assert-Equal (Get-FileHashHex -Path $att.path) $att.sha256 'evidence: attestation hash matches the file'
     $attDoc = Get-JsonFile -Path $att.path
-    Assert-Equal 3 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current boot probe suite version'
+    Assert-Equal 4 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current host-RPC probe suite version'
+    Assert-Equal 'passed' ([string]$attDoc.result.hostProbeStatus) 'evidence: attestation binds the host RPC probe'
     Assert-Equal $pj.txnId ([string]$attDoc.txnId) 'evidence: attestation is bound to the transaction'
     Assert-Equal 'demo' ([string]$attDoc.profile) 'evidence: attestation is bound to the profile'
     Assert-Equal 'live-candidate' ([string]$attDoc.scene) 'evidence: attestation document scene matches'
@@ -151,7 +152,7 @@ try {
     # ------------------------------------------------------------ semantic scene mismatch and tampering both block
     $semantic = New-Scenario -Name 'semantic' -CandidateVersion '1.1.0'
     $sj = Invoke-VerifyScenario -Scenario $semantic
-    $null = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Confirm', '-DshCommand', $stub)
     $null = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Postcheck', '-DshCommand', $stub)
     $semanticRecord = Get-ScenarioRecord -Scenario $semantic -TxnId $sj.txnId
     $semanticRef = @($semanticRecord.attestations)[0]
@@ -182,7 +183,7 @@ try {
     # ------------------------------------------------------------ attestation booleans and raw evidence are not decorative
     $contractScenario = New-Scenario -Name 'contract' -CandidateVersion '1.1.0'
     $cj = Invoke-VerifyScenario -Scenario $contractScenario
-    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Confirm', '-DshCommand', $stub)
     $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -267,7 +268,7 @@ try {
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
     $contractDoc = Get-JsonFile -Path $contractRef.path
-    $contractDoc['probeSuite']['version'] = 4
+    $contractDoc['probeSuite']['version'] = 99
     $contractRecord = Update-ScenarioAttestationDocument -Record $contractRecord -Reference $contractRef -Document $contractDoc
     $suiteHealth = Test-AutoUpgradePostcheckEvidence -Record $contractRecord
     Assert-True (-not $suiteHealth.ok) 'evidence-suite: an unknown suite version is refused'
@@ -333,7 +334,7 @@ try {
     # ------------------------------------------------------------ v4 promoted records can attach new health evidence
     $legacy = New-Scenario -Name 'legacy' -CandidateVersion '1.1.0'
     $lj = Invoke-VerifyScenario -Scenario $legacy
-    $null = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Confirm')
+    $null = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Confirm', '-DshCommand', $stub)
     $legacyRecord = Get-ScenarioRecord -Scenario $legacy -TxnId $lj.txnId
     $legacyRecord.schemaVersion = 4
     $legacyRecord.attestations = @()

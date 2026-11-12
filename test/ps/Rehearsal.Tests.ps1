@@ -43,7 +43,7 @@ try {
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'switch: refused leaves live intact'
 
     # ------------------------------------------------------------ switch
-    $s = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId, '-Confirm')
+    $s = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId, '-Confirm', '-DshCommand', $stub)
     $sj = $s.json | ConvertFrom-Json
     Assert-Equal 0 $s.code 'switch: exit 0'
     Assert-Equal 'promoted' $sj.phase 'switch: phase promoted'

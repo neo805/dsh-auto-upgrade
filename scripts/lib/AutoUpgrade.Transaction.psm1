@@ -137,6 +137,11 @@ function Get-AutoUpgradeRecoverySchemaProblems {
     if ($script:SupportedRecoverySchemas -notcontains $schema) {
         return @("transaction schemaVersion '$schema' is not supported for recovery (expected v4 or v5)")
     }
+    try {
+        $null = Get-AutoUpgradeTargetKind -TargetKind ([string](Get-RecordField -Record $Record -Name 'targetKind'))
+    } catch {
+        return @($_.Exception.Message)
+    }
     return @()
 }
 
@@ -168,11 +173,66 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
             $problems.Add("verification report $field '$actual' does not match transaction '$expected'")
         }
     }
+    try {
+        $recordTargetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+        $reportTargetKind = Get-AutoUpgradeTargetKind -TargetKind ([string](Get-RecordField -Record $Report -Name 'targetKind'))
+        if ($reportTargetKind -cne $recordTargetKind) {
+            $problems.Add("verification report targetKind '$reportTargetKind' does not match transaction '$recordTargetKind'")
+        }
+        if ($recordTargetKind -eq 'core') {
+            $reportRoot = [string](Get-RecordField -Record $Report -Name 'targetPackageRoot')
+            $recordRoot = [string](Get-RecordField -Record $Record -Name 'targetPackageRoot')
+            $recordDataRoot = Get-AutoUpgradeRecordDataRoot -Record $Record
+            $recordHome = Split-Path -Parent $recordDataRoot
+            $safeRecordRoot = [string](ConvertTo-AutoUpgradeSafeValue -Value $recordRoot -DshHome $recordHome)
+            if ([string]::IsNullOrWhiteSpace($reportRoot) -or
+                ($reportRoot -ne $recordRoot -and $reportRoot -ne $safeRecordRoot)) {
+                $problems.Add('verification report targetPackageRoot does not match the core transaction')
+            }
+        }
+    } catch {
+        $problems.Add($_.Exception.Message)
+    }
     $gatePassed = Get-RecordField -Record $Report -Name 'gatePassed'
     if (-not (Test-AutoUpgradeJsonBoolean -Value $gatePassed)) {
         $problems.Add('verification report gatePassed is not a JSON boolean')
     } elseif (-not [bool]$gatePassed) {
         $problems.Add('verification report gatePassed is not true')
+    }
+    $recordHostIdentity = Get-RecordField -Record $Record -Name 'verificationHostIdentity'
+    $recordHostDigest = [string](Get-RecordField -Record $Record -Name 'verificationHostIdentityDigest')
+    $reportHostIdentity = Get-RecordField -Record $Report -Name 'hostIdentity'
+    $reportHostDigest = [string](Get-RecordField -Record $Report -Name 'hostIdentityDigest')
+    $recordHostBinding = $null -ne $recordHostIdentity -or -not [string]::IsNullOrWhiteSpace($recordHostDigest)
+    $reportHostBinding = $null -ne $reportHostIdentity -or -not [string]::IsNullOrWhiteSpace($reportHostDigest)
+    if ($reportHostBinding) {
+        if ($null -eq $reportHostIdentity -or $reportHostDigest -notmatch '^[0-9a-f]{64}$') {
+            $problems.Add('verification report host identity is missing or malformed')
+        } elseif ((Get-AutoUpgradeHostIdentityDigest -HostDescriptor $reportHostIdentity) -cne $reportHostDigest) {
+            $problems.Add('verification report host identity does not match its digest')
+        }
+    }
+    if (-not $BindOnly) {
+        if ($recordHostBinding -ne $reportHostBinding) {
+            $problems.Add('verification host identity is present on only one of report/transaction')
+        } elseif ($recordHostBinding) {
+            if ($null -eq $recordHostIdentity -or $recordHostDigest -notmatch '^[0-9a-f]{64}$') {
+                $problems.Add('transaction host identity is missing or malformed')
+            } elseif ((Get-AutoUpgradeHostIdentityDigest -HostDescriptor $recordHostIdentity) -cne $recordHostDigest) {
+                $problems.Add('transaction host identity does not match its digest')
+            } elseif ($recordHostDigest -cne $reportHostDigest) {
+                $problems.Add('verification report host identity does not match the transaction')
+            }
+        }
+    }
+    $promotionIdentity = Get-RecordField -Record $Record -Name 'promotionHostIdentity'
+    $promotionDigest = [string](Get-RecordField -Record $Record -Name 'promotionHostIdentityDigest')
+    if ($null -ne $promotionIdentity -or -not [string]::IsNullOrWhiteSpace($promotionDigest)) {
+        if ($null -eq $promotionIdentity -or $promotionDigest -notmatch '^[0-9a-f]{64}$') {
+            $problems.Add('transaction promotion host identity is missing or malformed')
+        } elseif ((Get-AutoUpgradeHostIdentityDigest -HostDescriptor $promotionIdentity) -cne $promotionDigest) {
+            $problems.Add('transaction promotion host identity does not match its digest')
+        }
     }
     if ($BindOnly) {
         # The initial finalizer binds identity and integrity; Update-... verifies the final
@@ -250,35 +310,31 @@ function Get-AutoUpgradeTransactionContextProblems {
     $txnId = [string](Get-RecordField -Record $Record -Name 'txnId')
     try { $null = Assert-AutoUpgradeProfileName -Profile $profile } catch { return @($_.Exception.Message) }
     try { $null = Assert-AutoUpgradeTransactionId -Value $txnId } catch { return @($_.Exception.Message) }
-    $homeFull = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
-    $dataFull = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\', '/')
     $kind = [string](Get-RecordField -Record $Record -Name 'kind')
     if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
     if ($kind -notin @('upgrade', 'revert')) {
         return @("invalid transaction kind '$kind'")
     }
-    $candidateExpected = Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
+    $targetKind = $null
+    try { $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record } catch { return @($_.Exception.Message) }
+    if ($targetKind -eq 'core') {
+        $targetRoot = [string](Get-RecordField -Record $Record -Name 'targetPackageRoot')
+        if ([string]::IsNullOrWhiteSpace($targetRoot)) { return @('core transaction targetPackageRoot is missing') }
+    }
     if ($kind -eq 'revert') {
         $revertOf = [string](Get-RecordField -Record $Record -Name 'revertOf')
         try { $null = Assert-AutoUpgradeTransactionId -Value $revertOf } catch { return @("revert transaction source id: $($_.Exception.Message)") }
-        $candidateExpected = Join-Path $dataFull "quarantine\$revertOf\original"
     }
-    $expected = [ordered]@{
-        livePath       = Join-Path $homeFull (Join-Path 'profiles' $profile)
-        candidatePath  = $candidateExpected
-        quarantinePath = Join-Path $dataFull "quarantine\$txnId\original"
-        discardedPath  = Join-Path $dataFull "quarantine\$txnId\discarded"
-        recordPath     = Join-Path $dataFull "tx\$txnId.json"
-    }
+    $expected = Get-AutoUpgradeExpectedArtifactPaths -Record $Record -DshHome $DshHome -DataDir $DataDir
     $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
-    foreach ($key in $expected.Keys) {
+    foreach ($key in @('livePath', 'candidatePath', 'quarantinePath', 'discardedPath', 'recordPath')) {
         $actual = [string](Get-RecordField -Record $Record -Name $key)
         if ([string]::IsNullOrWhiteSpace($actual)) {
             $problems.Add("transaction $key is missing")
             continue
         }
         $actualFull = [System.IO.Path]::GetFullPath($actual).TrimEnd('\', '/')
-        $expectedFull = [System.IO.Path]::GetFullPath($expected[$key]).TrimEnd('\', '/')
+        $expectedFull = [System.IO.Path]::GetFullPath([string]$expected.$key).TrimEnd('\', '/')
         if (-not [string]::Equals($actualFull, $expectedFull, $comparison)) {
             $problems.Add("transaction $key belongs to another home: $actualFull")
         }
@@ -368,6 +424,54 @@ function Get-DiscardedEvidence {
     return [pscustomobject]@{ exists = $false; ambiguous = $false; path = $null }
 }
 
+function Get-AutoUpgradeRecordTargetKind {
+    <# .SYNOPSIS Read and validate the target kind; legacy records are profiles. #>
+    param([Parameter(Mandatory = $true)]$Record)
+    return Get-AutoUpgradeTargetKind -TargetKind ([string](Get-RecordField -Record $Record -Name 'targetKind'))
+}
+
+function Get-AutoUpgradeExpectedArtifactPaths {
+    <#
+    .SYNOPSIS  Lexical path policy shared by context validation and new records.
+    .DESCRIPTION  Profile transactions keep their historical profile-root layout. Core
+                  transactions move the DSH packageRoot itself into a fixed shadow slot, so
+                  the surviving global shim and the npm prefix are never renamed.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$DataDir
+    )
+    $profile = [string](Get-RecordField -Record $Record -Name 'profile')
+    $txnId = [string](Get-RecordField -Record $Record -Name 'txnId')
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+    $kind = [string](Get-RecordField -Record $Record -Name 'kind')
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
+    $homeFull = [System.IO.Path]::GetFullPath($DshHome).TrimEnd('\', '/')
+    $dataFull = [System.IO.Path]::GetFullPath($DataDir).TrimEnd('\', '/')
+    $live = if ($targetKind -eq 'core') {
+        [string](Get-RecordField -Record $Record -Name 'targetPackageRoot')
+    } else {
+        Join-Path $homeFull (Join-Path 'profiles' $profile)
+    }
+    $candidate = if ($kind -eq 'revert') {
+        $revertOf = [string](Get-RecordField -Record $Record -Name 'revertOf')
+        Join-Path $dataFull "quarantine\$revertOf\original"
+    } elseif ($targetKind -eq 'core') {
+        Join-Path $dataFull "shadow\$txnId\core\packageRoot"
+    } else {
+        Join-Path $dataFull "shadow\$txnId\home\profiles\$profile"
+    }
+    return [pscustomobject][ordered]@{
+        targetKind     = $targetKind
+        livePath       = $live
+        candidatePath  = $candidate
+        quarantinePath = Join-Path $dataFull "quarantine\$txnId\original"
+        discardedPath  = Join-Path $dataFull "quarantine\$txnId\discarded"
+        recordPath     = Join-Path $dataFull "tx\$txnId.json"
+    }
+}
+
 function Test-ActivatedShape {
     <# .SYNOPSIS True only when the candidate is live and the original is quarantined. #>
     param([Parameter(Mandatory = $true)]$Record)
@@ -412,13 +516,14 @@ function Get-AutoUpgradeFingerprintOwnership {
     $candidateContentFp = $null
     $candidateContentFileCount = $null
     $candidateContentBytes = $null
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
     if (Test-Path -LiteralPath $Record.livePath -PathType Container) {
-        $liveIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.livePath
+        $liveIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.livePath -TargetKind $targetKind
         $liveFp = $liveIdentity.manifest
         $liveOwnership = $liveIdentity.ownership
     }
     if (Test-Path -LiteralPath $Record.candidatePath -PathType Container) {
-        $candidateIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+        $candidateIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.candidatePath -TargetKind $targetKind
         $candidateFp = $candidateIdentity.manifest
         $candidateOwnershipFp = $candidateIdentity.ownership
         if ($IncludeCandidateContent) {
@@ -429,7 +534,7 @@ function Get-AutoUpgradeFingerprintOwnership {
         }
     }
     if (Test-Path -LiteralPath $Record.quarantinePath -PathType Container) {
-        $quarantineIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.quarantinePath
+        $quarantineIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.quarantinePath -TargetKind $targetKind
         $quarantineFp = $quarantineIdentity.manifest
         $quarantineOwnership = $quarantineIdentity.ownership
     }
@@ -475,10 +580,13 @@ function New-AutoUpgradeTransaction {
         [Parameter(Mandatory = $true)][string]$Now,
         [string]$TxnId,
         [ValidateSet('upgrade', 'revert')][string]$Kind = 'upgrade',
-        [string]$RevertOf
+        [string]$RevertOf,
+        [ValidateSet('profile', 'core')][string]$TargetKind = 'profile',
+        [AllowNull()][string]$TargetPackageRoot
     )
 
     $null = Assert-AutoUpgradeProfileName -Profile $Profile
+    $targetKind = Get-AutoUpgradeTargetKind -TargetKind $TargetKind
     if ([string]::IsNullOrWhiteSpace($TxnId)) {
         $TxnId = New-AutoUpgradeTransactionId -Profile $Profile -LivePath $LivePath -Now $Now
     }
@@ -489,15 +597,25 @@ function New-AutoUpgradeTransaction {
     if (-not [string]::IsNullOrWhiteSpace($RevertOf)) {
         $null = Assert-AutoUpgradeTransactionId -Value $RevertOf
     }
+    if ($targetKind -eq 'core') {
+        if ([string]::IsNullOrWhiteSpace($TargetPackageRoot)) { throw 'core transaction requires TargetPackageRoot' }
+        if ([System.IO.Path]::GetFullPath($LivePath) -ne [System.IO.Path]::GetFullPath($TargetPackageRoot)) {
+            throw 'core transaction LivePath must equal TargetPackageRoot'
+        }
+    } elseif (-not [string]::IsNullOrWhiteSpace($TargetPackageRoot)) {
+        throw 'profile transaction cannot declare TargetPackageRoot'
+    }
 
     $txDir = [System.IO.Path]::GetFullPath((Join-Path $DataDir 'tx'))
     $recordPath = Assert-AutoUpgradePathWithin -Path (Join-Path $txDir "$TxnId.json") -Root $txDir
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
-    $baseIdentity = Get-ProfileIdentitySnapshot -ProfilePath $LivePath
+    $baseIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $LivePath -TargetKind $targetKind
 
     $record = [ordered]@{
         schemaVersion              = $script:CurrentSchemaVersion
-        fingerprintVersion         = 'manifest-v1+ownership-v1+candidate-content-v2'
+        fingerprintVersion         = if ($targetKind -eq 'core') { 'core-package-v1+core-ownership-v1+candidate-content-v2' } else { 'manifest-v1+ownership-v1+candidate-content-v2' }
+        targetKind                 = $targetKind
+        targetPackageRoot          = if ($targetKind -eq 'core') { [System.IO.Path]::GetFullPath($TargetPackageRoot) } else { $null }
         txnId                      = $TxnId
         kind                       = $Kind
         revertOf                   = if ([string]::IsNullOrWhiteSpace($RevertOf)) { $null } else { $RevertOf }
@@ -594,9 +712,11 @@ function New-AutoUpgradeRevertTransaction {
     if ($problems.Count -gt 0) {
         throw "revert source is not valid: $($problems -join '; ')"
     }
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $SourceRecord
     $record = New-AutoUpgradeTransaction -DataDir $DataDir -Profile ([string]$SourceRecord.profile) `
         -LivePath ([string]$SourceRecord.livePath) -CandidatePath ([string]$SourceRecord.quarantinePath) `
-        -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId) -TxnId $TxnId
+        -Now $Now -Kind 'revert' -RevertOf ([string]$SourceRecord.txnId) -TxnId $TxnId `
+        -TargetKind $targetKind -TargetPackageRoot ([string](Get-RecordField -Record $SourceRecord -Name 'targetPackageRoot'))
     try {
         $sourceCandidateOwnership = [string](Get-RecordField -Record $SourceRecord -Name 'candidateOwnershipFingerprint')
         $sourceBaseOwnership = [string](Get-RecordField -Record $SourceRecord -Name 'baseOwnershipFingerprint')
@@ -657,7 +777,8 @@ function Set-AutoUpgradePhase {
 function Set-AutoUpgradeCandidateFingerprint {
     <# .SYNOPSIS Freeze the staged candidate identity after installation finishes. #>
     param([Parameter(Mandatory = $true)]$Record)
-    $candidateIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+    $candidateIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.candidatePath -TargetKind $targetKind
     $Record.candidateManifestFingerprint = $candidateIdentity.manifest
     $Record.candidateOwnershipFingerprint = $candidateIdentity.ownership
     $content = Get-ProfileContentFingerprint -ProfilePath $Record.candidatePath
@@ -679,7 +800,9 @@ function Complete-AutoUpgradeVerification {
         [Parameter(Mandatory = $true)][bool]$ReadyToPromote,
         [Parameter(Mandatory = $true)][string]$ReportPath,
         [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash,
-        [ValidateSet('verified', 'rehearsed', 'degraded')][string]$VerificationLevel = 'verified'
+        [ValidateSet('verified', 'rehearsed', 'degraded')][string]$VerificationLevel = 'verified',
+        [AllowNull()]$HostDescriptor,
+        [AllowNull()]$PromotionHostDescriptor
     )
     if ([int](Get-RecordField -Record $Record -Name 'schemaVersion') -ne $script:CurrentSchemaVersion) {
         throw 'verification: transaction schema is not current'
@@ -696,7 +819,8 @@ function Complete-AutoUpgradeVerification {
     if ($fingerprintVersion -notmatch '(^|\+)candidate-content-v2($|\+)') {
         throw 'verification: legacy candidate-content-v1 fingerprint cannot be finalized; re-run Verify to create a v2 candidate'
     }
-    $currentIdentity = Get-ProfileIdentitySnapshot -ProfilePath $Record.candidatePath
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+    $currentIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.candidatePath -TargetKind $targetKind
     if ($currentIdentity.manifest -cne [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
         throw 'verification: candidate manifest changed after its fingerprint was frozen'
     }
@@ -721,6 +845,32 @@ function Complete-AutoUpgradeVerification {
     $reportProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report -BindOnly)
     if ($reportProblems.Count -gt 0) {
         throw "verification: evidence report is not valid for this transaction: $($reportProblems -join '; ')"
+    }
+    $reportHostIdentity = Get-RecordField -Record $report -Name 'hostIdentity'
+    $dataRoot = Get-AutoUpgradeRecordDataRoot -Record $Record
+    $dshHome = Split-Path -Parent $dataRoot
+    if ($null -ne $HostDescriptor) {
+        if ($null -eq $reportHostIdentity) {
+            throw 'verification: report does not bind the host that ran dump/boot'
+        }
+        $safeIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $HostDescriptor) -DshHome $dshHome
+        $safeDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $safeIdentity
+        $reportDigest = [string](Get-RecordField -Record $report -Name 'hostIdentityDigest')
+        if ($safeDigest -cne $reportDigest) {
+            throw 'verification: host identity changed between dump/boot and evidence finalization'
+        }
+        $Record.verificationHostIdentity = $safeIdentity
+        $Record.verificationHostIdentityDigest = $safeDigest
+    } elseif ($null -ne $reportHostIdentity) {
+        throw 'verification: host descriptor is required to finalize a host-bound report'
+    }
+    if ($null -ne $PromotionHostDescriptor) {
+        if ($targetKind -ne 'core') {
+            throw 'verification: only core transactions bind a distinct promotion host identity'
+        }
+        $safePromotionIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $PromotionHostDescriptor) -DshHome $dshHome
+        $Record.promotionHostIdentity = $safePromotionIdentity
+        $Record.promotionHostIdentityDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $safePromotionIdentity
     }
     if ($ReadyToPromote -and [string](Get-RecordField -Record $Record -Name 'kind') -ne 'revert' -and
         [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint') -eq [string](Get-RecordField -Record $Record -Name 'candidateManifestFingerprint')) {
@@ -895,11 +1045,157 @@ function Get-AutoUpgradeLifecycleProblems {
     }
 }
 
+function Get-AutoUpgradeVerificationHostProblems {
+    <#
+    .SYNOPSIS  Compare the live host with the host identity bound into verification.
+    .DESCRIPTION  Legacy records carry no identity and remain promotable. A host-bound record
+                  fails closed when the current descriptor is unavailable or different.
+                  After a core promotion the live packageRoot is the candidate, so Commit must
+                  compare against the promotion identity rather than the base-verify identity.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$HostDescriptor,
+        [switch]$UsePromotionIdentity
+    )
+    $digestName = 'verificationHostIdentityDigest'
+    if ($UsePromotionIdentity -and (Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core') {
+        $digestName = 'promotionHostIdentityDigest'
+    }
+    $verifiedDigest = [string](Get-RecordField -Record $Record -Name $digestName)
+    if ([string]::IsNullOrWhiteSpace($verifiedDigest)) {
+        if ($UsePromotionIdentity -and (Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core') {
+            return @('transaction has no promotion host identity; re-run Verify before Commit')
+        }
+        return @()
+    }
+    if ($null -eq $HostDescriptor) {
+        return @('current host descriptor is required to continue a host-bound verification')
+    }
+    try {
+        $dataRoot = Get-AutoUpgradeRecordDataRoot -Record $Record
+        $dshHome = Split-Path -Parent $dataRoot
+        $currentIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $HostDescriptor) -DshHome $dshHome
+        if ((Get-AutoUpgradeHostIdentityDigest -HostDescriptor $currentIdentity) -cne $verifiedDigest) {
+            return @('current host does not match the host that verified the candidate; re-run Verify on this host')
+        }
+    } catch {
+        return @("host identity could not be evaluated: $($_.Exception.Message)")
+    }
+    return @()
+}
+
+function Get-AutoUpgradeProfileNamesFromCommandLine {
+    <#
+    .SYNOPSIS  Extract every DSH profile a process command line names.
+    .DESCRIPTION  `dsh web` expands to `--profile web` inside the CLI, so the original
+                  command line often has no `--profile` token. Accept both, plus the
+                  Desktop layout `<profiles>/<name>/...`; ignore package-manager commands.
+    #>
+    param([AllowNull()][string]$CommandLine)
+    if ([string]::IsNullOrWhiteSpace($CommandLine)) { return @() }
+    $line = [string]$CommandLine
+    $isDsh = $line -match '(?i)(@deepseek-ai[\\/]dsh|(?:^|[\\/\s"])dsh(?:\.cmd|\.ps1|\.exe)?(?:\s|"|$)|[\\/]bin\.js(?:\s|"|$)|DeepSeek Harness\.exe)'
+    if (-not $isDsh) { return @() }
+    if ($line -match '(?i)(?:[\\/]bin\.js|(?:^|\s)dsh(?:\.cmd|\.ps1)?)"?\s+plugin(?:\s|$)') { return @() }
+    $names = [System.Collections.Generic.List[string]]::new()
+    foreach ($match in [regex]::Matches($line, '(?i)--profile(?:=|\s+)(?:"([^"]+)"|''([^'']+)''|(\S+))')) {
+        $value = @($match.Groups[1].Value, $match.Groups[2].Value, $match.Groups[3].Value) |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Select-Object -First 1
+        if (-not [string]::IsNullOrWhiteSpace([string]$value)) { $names.Add([string]$value) }
+    }
+    if ($names.Count -eq 0) {
+        foreach ($match in [regex]::Matches($line, '(?i)(?:[\\/]bin\.js|[\\/]dsh(?:\.cmd|\.ps1)?|(?:^|\s)dsh(?:\.cmd|\.ps1)?)"?\s+"?([A-Za-z0-9_.-]+)"?')) {
+            $candidate = [string]$match.Groups[1].Value
+            if ($candidate -notin @('plugin', '--help', '--version') -and -not $candidate.StartsWith('-')) {
+                $names.Add($candidate)
+                break
+            }
+        }
+    }
+    foreach ($match in [regex]::Matches($line, '(?i)[\\/]profiles[\\/]([^\\/"\s]+)')) {
+        $names.Add([string]$match.Groups[1].Value)
+    }
+    return @($names | Select-Object -Unique)
+}
+
+function Get-AutoUpgradeProfileTargetProcessProblems {
+    <#
+    .SYNOPSIS  Refuse a profile swap while a host is still using that profile.
+    .DESCRIPTION  The postcheck boots a separate port-0 host, which cannot prove that a
+                  normally running host picked up the renamed tree. Stop the production
+                  host for the rename window, then start it again for live evidence.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()][object[]]$Processes
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -ne 'profile') { return $problems.ToArray() }
+    $profileName = [string]$Record.profile
+    if ([string]::IsNullOrWhiteSpace($profileName)) { return $problems.ToArray() }
+    if ($null -eq $Processes) {
+        try {
+            $Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+                    $_.ProcessId -ne $PID -and
+                    $_.Name -in @('node.exe', 'cmd.exe', 'DeepSeek Harness.exe') -and
+                    -not [string]::IsNullOrWhiteSpace([string]$_.CommandLine)
+                })
+        } catch {
+            $problems.Add("cannot prove the profile '$profileName' is idle: $($_.Exception.Message)")
+            return $problems.ToArray()
+        }
+    }
+    foreach ($process in @($Processes)) {
+        $processId = [int](Get-RecordField -Record $process -Name 'ProcessId')
+        if ($processId -eq $PID) { continue }
+        $commandLine = [string](Get-RecordField -Record $process -Name 'CommandLine')
+        $names = @(Get-AutoUpgradeProfileNamesFromCommandLine -CommandLine $commandLine)
+        if ($names -contains $profileName) {
+            $problems.Add("profile '$profileName' is in use by PID $processId; stop that host before promoting the profile")
+        }
+    }
+    return $problems.ToArray()
+}
+
+function Get-AutoUpgradeCoreTargetProcessProblems {
+    <#
+    .SYNOPSIS  Refuse a core swap while a host is still executing that packageRoot.
+    .DESCRIPTION  Plugin profiles can be swapped while a host runs because the host has
+                  already loaded its modules. A core packageRoot is the executable itself:
+                  replacing it under a live process leaves that process running against
+                  deleted files and makes the next restart ambiguous.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -ne 'core') { return $problems.ToArray() }
+    $target = [System.IO.Path]::GetFullPath([string]$Record.livePath).TrimEnd('\')
+    try {
+        $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
+                $_.ProcessId -ne $PID -and
+                $_.Name -in @('node.exe', 'cmd.exe', 'DeepSeek Harness.exe') -and
+                -not [string]::IsNullOrWhiteSpace([string]$_.CommandLine) -and
+                ([string]$_.CommandLine).IndexOf($target, [System.StringComparison]::OrdinalIgnoreCase) -ge 0
+            })
+    } catch {
+        $problems.Add("cannot prove the core packageRoot is idle: $($_.Exception.Message)")
+        return $problems.ToArray()
+    }
+    foreach ($process in $processes) {
+        $problems.Add("core packageRoot is in use by PID $($process.ProcessId) ($($process.Name)); stop that host before promoting core")
+    }
+    return $problems.ToArray()
+}
+
 function Get-AutoUpgradePromotePlan {
     <#
     .SYNOPSIS  Pure preflight shared by DryRun and the real promotion.
     #>
-    param([Parameter(Mandatory = $true)]$Record)
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$HostDescriptor
+    )
 
     $errors = [System.Collections.Generic.List[string]]::new()
     $phase = [string]$Record.phase
@@ -950,6 +1246,17 @@ function Get-AutoUpgradePromotePlan {
         }
     }
     if (-not $liveExists) { $errors.Add("live profile directory is missing at $($Record.livePath)") }
+    foreach ($hostProblem in @(Get-AutoUpgradeVerificationHostProblems -Record $Record -HostDescriptor $HostDescriptor)) {
+        $errors.Add([string]$hostProblem)
+    }
+    if ($phaseOk) {
+        foreach ($processProblem in @(Get-AutoUpgradeCoreTargetProcessProblems -Record $Record)) {
+            $errors.Add([string]$processProblem)
+        }
+        foreach ($processProblem in @(Get-AutoUpgradeProfileTargetProcessProblems -Record $Record)) {
+            $errors.Add([string]$processProblem)
+        }
+    }
     if (-not $candidateExists) { $errors.Add("candidate directory is missing at $($Record.candidatePath)") }
     if ($quarantineExists) { $errors.Add("quarantine target already exists at $($Record.quarantinePath)") }
     if ($liveExists -and $candidateExists -and $phaseOk) {
@@ -1105,7 +1412,7 @@ function Test-AutoUpgradeQuarantineMatchesBase {
         return $false
     }
     try {
-        $identity = Get-ProfileIdentitySnapshot -ProfilePath $Record.quarantinePath
+        $identity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.quarantinePath -TargetKind (Get-AutoUpgradeRecordTargetKind -Record $Record)
         return [bool](
             [string]$identity.manifest -eq $baseManifest -and
             [string]$identity.ownership -eq $baseOwnership
@@ -1121,10 +1428,11 @@ function Invoke-Promote {
     #>
     param(
         [Parameter(Mandatory = $true)]$Record,
-        [Parameter(Mandatory = $true)][string]$JournalPath
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [AllowNull()]$HostDescriptor
     )
 
-    $plan = Get-AutoUpgradePromotePlan -Record $Record
+    $plan = Get-AutoUpgradePromotePlan -Record $Record -HostDescriptor $HostDescriptor
     if (-not $plan.canExecute) {
         $planError = ($plan.errors -join '; ')
         if ($plan.phase -eq 'verified' -and -not $plan.candidateExists) {
@@ -1620,6 +1928,13 @@ function Get-AutoUpgradeCommitPreflight {
 
     if ($identityOk) {
         try {
+            $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+            $usePromotionIdentity = $targetKind -eq 'core' -and [string]$Record.kind -ne 'revert'
+            $hostProblems = @(Get-AutoUpgradeVerificationHostProblems -Record $Record -HostDescriptor $HostDescriptor -UsePromotionIdentity:$usePromotionIdentity)
+            if ($hostProblems.Count -gt 0) {
+                $evidenceOk = $false
+                foreach ($problem in $hostProblems) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
+            }
             $health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
             if (-not $health.ok) {
                 $evidenceOk = $false
@@ -1709,6 +2024,8 @@ function Read-TransactionRecord {
 
 Export-ModuleMember -Function @(
     'Test-SameVolume'
+    'Get-AutoUpgradeRecordTargetKind'
+    'Get-AutoUpgradeExpectedArtifactPaths'
     'New-AutoUpgradeTransaction'
     'Get-AutoUpgradeRevertSourceProblems'
     'New-AutoUpgradeRevertTransaction'
@@ -1725,6 +2042,9 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeVerificationEvidenceProblems'
     'Get-AutoUpgradeTransactionContextProblems'
     'Get-AutoUpgradePromotePlan'
+    'Get-AutoUpgradeProfileNamesFromCommandLine'
+    'Get-AutoUpgradeProfileTargetProcessProblems'
+    'Get-AutoUpgradeCoreTargetProcessProblems'
     'Invoke-Promote'
     'Get-AutoUpgradeRecoveryPlan'
     'Get-AutoUpgradeRecoverySchemaProblems'

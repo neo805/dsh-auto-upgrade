@@ -89,7 +89,7 @@ try {
     $record1Path = Join-Path $fixtureHome "auto-upgrade\tx\$($vj1.txnId).json"
     $record1Hash = (Get-FileHash -LiteralPath $record1Path -Algorithm SHA256).Hash
     $journal1Hash = (Get-FileHash -LiteralPath (Join-Path $fixtureHome 'auto-upgrade\journal.jsonl') -Algorithm SHA256).Hash
-    $dry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-DryRun')
+    $dry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-DryRun', '-DshCommand', $stub)
     $dryj = $dry.json | ConvertFrom-Json
     Assert-Equal 0 $dry.code 'dry-run: verified transaction is previewable'
     Assert-True $dryj.canExecute 'dry-run: shared planner says executable'
@@ -108,7 +108,7 @@ try {
     # ------------------------------------------------------------ every mutation is blocked by the lock
     $lock = Enter-AutoUpgradeLock -Path $lockPath
     Assert-True ($null -ne $lock) 'lock: acquired by test'
-    $blockedConfirm = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm')
+    $blockedConfirm = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 3 $blockedConfirm.code 'lock: confirm blocked'
     $blockedConfirmJson = $blockedConfirm.json | ConvertFrom-Json
     Assert-Equal 'locked' $blockedConfirmJson.status 'lock: confirm reports structured locked status'
@@ -125,7 +125,7 @@ try {
     $lock = $null
 
     # ------------------------------------------------------------ confirm -> commit -> entry
-    $s1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm')
+    $s1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $s1.code 'workflow: switch exit 0'
     $s1j = $s1.json | ConvertFrom-Json
     Assert-Match $s1j.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Postcheck' 'switch-next: promoted candidate points to standalone Postcheck'
@@ -177,7 +177,7 @@ try {
     $v2 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.2.0', '-SkipInstall', '-CandidatePath', $candidate2, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj2 = $v2.json | ConvertFrom-Json
     Assert-Equal 0 $v2.code 'workflow: second verify exit 0'
-    $s2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Confirm')
+    $s2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $s2.code 'workflow: second switch exit 0'
     $oldCommitRetry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit')
     Assert-Equal 0 $oldCommitRetry.code 'old-commit: committed retry remains idempotent beside newer txn'
@@ -231,7 +231,7 @@ try {
     $v4 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.4.0', '-SkipInstall', '-CandidatePath', $candidate4, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj4 = $v4.json | ConvertFrom-Json
     Assert-Equal 0 $v4.code 'entry-current: fourth verify succeeds'
-    $s4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Confirm')
+    $s4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $s4.code 'entry-current: fourth transaction promoted'
     $oldNoop = Invoke-Script @($restoreScript, '-DshHome', $fixtureHome, '-DshCommand', $stub, '-TxnId', $vj3.txnId)
     $oldNoopj = $oldNoop.json | ConvertFrom-Json
@@ -316,7 +316,7 @@ try {
     $v5 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.5.0', '-SkipInstall', '-CandidatePath', $candidate5, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj5 = $v5.json | ConvertFrom-Json
     Assert-Equal 0 $v5.code 'restore-truth: fifth verify succeeds'
-    $s5 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj5.txnId, '-Confirm')
+    $s5 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj5.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $s5.code 'restore-truth: fifth transaction promoted'
     $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     try {
@@ -368,7 +368,7 @@ try {
     $vj7 = $v7.json | ConvertFrom-Json
     Assert-Equal 0 $v7.code 'boot-write: verify succeeds when gate writes a candidate manifest'
     Assert-True (Test-Path -LiteralPath (Join-Path $fixtureHome "auto-upgrade\shadow\$($vj7.txnId)\home\profiles\demo\settings.yaml")) 'boot-write: settings were written inside the candidate'
-    $dry7 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj7.txnId, '-DryRun')
+    $dry7 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj7.txnId, '-DryRun', '-DshCommand', $stub)
     $dryj7 = $dry7.json | ConvertFrom-Json
     Assert-Equal 0 $dry7.code 'boot-write: dry-run accepts the final candidate fingerprint'
     Assert-True $dryj7.canExecute 'boot-write: candidate remains promotable after gate writes'
@@ -449,7 +449,7 @@ try {
         $v10 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.10.0', '-SkipInstall', '-CandidatePath', $candidate10, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
         $vj10 = $v10.json | ConvertFrom-Json
         Assert-Equal 0 $v10.code 'commit-repair: verification succeeds'
-        $s10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Confirm')
+        $s10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Confirm', '-DshCommand', $stub)
         Assert-Equal 0 $s10.code 'commit-repair: promotion succeeds'
         $p10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Postcheck', '-DshCommand', $stub)
         Assert-Equal 0 $p10.code 'commit-repair: health evidence is recorded before entry failure'
@@ -500,7 +500,7 @@ try {
         Assert-Match $copiedRestore.text 'another home' 'context: copied home refusal names the foreign path'
         Assert-File (Join-Path $copiedHome 'profiles\demo\package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'context: copied live is untouched'
 
-        $s11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Confirm')
+        $s11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Confirm', '-DshCommand', $stub)
         Assert-Equal 0 $s11.code 'rollback-repair: switch succeeds'
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
@@ -525,7 +525,7 @@ try {
         $v12 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.12.0', '-SkipInstall', '-CandidatePath', $candidate12, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
         $vj12 = $v12.json | ConvertFrom-Json
         Assert-Equal 0 $v12.code 'postcheck-entry: verify succeeds'
-        $s12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Confirm')
+        $s12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Confirm', '-DshCommand', $stub)
         Assert-Equal 0 $s12.code 'postcheck-entry: promotion succeeds'
         $postcheckEntryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {

@@ -131,14 +131,14 @@ function Invoke-PostcheckEvidence {
     $Record = Add-SwitchStep -Record $Record -Name 'postcheck-intent' -Fields @{
         attemptId = $attemptId; scene = 'live-candidate'
     }
-    $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome
+    $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs 120000 -SettleSeconds 20 -HostProbe
     if ($null -ne $descriptor -and -not [string]::IsNullOrWhiteSpace([string]$descriptor.executable)) {
         $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
-            -Gate $gate -HostDescriptor $descriptor -AttemptId $attemptId -Scene 'live-candidate'
+            -Gate $gate -HostDescriptor $descriptor -AttemptId $attemptId -Scene 'live-candidate' -RequireHostProbe
     } else {
         $dshInfo = Get-DshVersion -DshHome $resolvedHome
         $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
-            -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -AttemptId $attemptId -Scene 'live-candidate'
+            -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -AttemptId $attemptId -Scene 'live-candidate' -RequireHostProbe
     }
     $updated = Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $JournalPath
     # Raw + main + tx reference + fresh validator all describe one attempt. The probe result
@@ -356,8 +356,13 @@ try {
         }
     }
 
+    $switchHostDescriptor = $null
+    if ($mode -in @('DryRun', 'Confirm')) {
+        $switchHostDescriptor = Resolve-SwitchHostDescriptor
+    }
+
     if ($mode -eq 'DryRun') {
-        $plan = Get-AutoUpgradePromotePlan -Record $record
+        $plan = Get-AutoUpgradePromotePlan -Record $record -HostDescriptor $switchHostDescriptor
         $result = [ordered]@{
             ok         = [bool]$plan.canExecute
             dryRun     = $true
@@ -525,7 +530,7 @@ try {
     $stateChanged = $true
 
     $expectedFailureCode = 2
-    Invoke-Promote -Record $record -JournalPath $journalPath
+    Invoke-Promote -Record $record -JournalPath $journalPath -HostDescriptor $switchHostDescriptor
     $expectedFailureCode = 1
     $stateChanged = $true
 

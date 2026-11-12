@@ -4,6 +4,65 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.11] - 2026-11-13
+
+Plugin-upgrade delivery and the T0–T7 convergence work. This artifact is submitted for
+producer acceptance; core production rollout remains blocked on the three bundles named below.
+
+### Added
+
+- Plugin candidates now copy the complete live profile except the top-level `node_modules`:
+  hidden state, `.plugin-manager`, `.effort-router`, ledgers, backups, empty directories and
+  nested dependencies survive promotion. Any other reparse point fails closed instead of being
+  followed.
+- A boot-only silent overlay (`- id: <entry>` plus `disabled: true`) is written under the
+  transaction shadow directory and passed to
+  `Invoke-BootGate` as ordered `--patch` arguments. Dump no longer accepts patches because
+  `--dump-default-config` rejects them.
+- `AutoUpgrade.HostProbe.psm1` calls `pluginInventory/list` with a plain-object `args` payload,
+  normalises `{entryId,moduleName,enabled,fiberPhase}` and fails closed on transport/auth/RPC
+  errors. `live-candidate` Postcheck evidence is suite v4 and requires this probe; `live-base`
+  remains v3, and the validator accepts both.
+- Core live-base health now resolves the real profile path (`$DSH_HOME/profiles/<profile>`)
+  instead of the packageRoot, so rollback probes no longer rewrite and fail to restore the
+  production profile's `settings.yaml`/`compatibility.json`.
+- Core Postcheck attestation and validation require the fresh `HostDescriptor.packageRoot` to
+  equal the transaction `livePath` after normalisation. Legacy profile records and core revert
+  records keep their existing contract.
+- Boot log evidence is incremental: the gate records each log's length and 64-byte prefix hash
+  before launch, then reads only appended bytes or new files. Rotation/truncation explicitly
+  restarts from zero rather than silently accepting a stale failure.
+- Core Node compatibility is read from the candidate's own `engines.node`; the fixed
+  `>=24.9`/“core 0.2.2” text is gone.
+- Promote preflight rejects a profile while a DSH process for the same profile is running.
+  Shorthand (`dsh web`), `--profile <name>`, `--profile=<name>`, `bin.js` shorthand and
+  `profiles\<name>` command lines are recognised; `dsh plugin` is not a host.
+
+### Verified
+
+- Real production `web` upgrade: `dsh-markitdown` 0.2.0 → 0.2.2 through Verify, Promote,
+  Postcheck (host RPC inventory 217 entries / 190 active) and Commit. The restarted host reports
+  `include:markitdown` active. Transaction `web-20261113003623-7c03cc`.
+- `clearai-dsh` 0.6.0 correctly failed at dump with `TARGET_BUNDLE_SKIPPED` and was aborted
+  without touching live. `dsh-tool-ocr` 0.1.3 remains the known `did-not-activate` negative;
+  GenUI 0.16.0 remains held for missing client evidence.
+- A real 0.2.2-rc.2 core candidate still verifies in an isolated global-npm prefix/home.
+  Production `web` core upgrade remains blocked by `dsh-lit-search`, `dsh-secret-scrub` and
+  `dsh-agent-teams-concourse`; no skip was waived.
+
+### Tests
+
+- Node: 24/24.
+- PowerShell: 2,737 assertions across 41 files, 41/41 files passing; AST parsing is clean
+  (13 scripts/modules).
+- The packed surface now includes `AutoUpgrade.HostProbe.psm1`; the deliberate file-count
+  baseline is 27.
+- `0.1.2-rc.11` was installed into the independent `webaccept` profile and booted with a host
+  inventory probe (194 entries / 166 active); a real Web RPC session created via
+  `session/create`, listed both skills, and ran a read-only scan prompt that produced
+  `20261112-183134-311-scan.json`. Desktop install was refused by the CLI because the profile
+  is Electron-managed; its existing `auto-upgrade-skill` patch already disables the row.
+
 ## [0.1.2-rc.10] - 2026-11-12
 
 R15 terminal and host-evidence release. It closes the repeated recovery-patch hotspot by making

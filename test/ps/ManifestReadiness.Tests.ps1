@@ -18,7 +18,6 @@ Import-Module $transactionModule -Force
 Import-Module (Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1') -Force
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-manifest-ready-' + [guid]::NewGuid().ToString('n'))
-$driftStub = $null
 
 function New-ManifestScenario {
     param([Parameter(Mandatory = $true)][string]$Name)
@@ -59,7 +58,7 @@ function Save-ManifestRecord {
 
 function Invoke-ManifestPromote {
     param($Scenario, [string]$TxnId)
-    $run = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $TxnId, '-Confirm')
+    $run = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $TxnId, '-Confirm', '-DshCommand', $stub)
     if ($run.code -ne 0) { throw "scenario promotion failed: $($run.text)" }
 }
 
@@ -71,30 +70,13 @@ function Get-EntryText {
 
 try {
     New-Item -ItemType Directory -Force -Path $tmp | Out-Null
-    # A fake host that changes live ownership after the probe starts but before attestation identity is read.
-    $driftScript = Join-Path $tmp 'fake-dsh-drift.ps1'
-    $driftStub = Join-Path $tmp 'fake-dsh-drift.cmd'
-    $fakeSource = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\fixtures\fake-dsh.ps1') -Raw
-    $driftInsert = @'
-if ($Rest -contains '--port') {
-    $liveManifest = Join-Path $env:DSH_HOME 'profiles\demo\package.json'
-    if (Test-Path -LiteralPath $liveManifest) {
-        Set-Content -LiteralPath $liveManifest -Value '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}' -Encoding utf8
+
+    function Invoke-DriftScript {
+        param([string[]]$Arguments)
+        $env:FAKE_BOOT_DRIFT_LIVE = '1'
+        try { return Invoke-Script $Arguments }
+        finally { Remove-Item Env:\FAKE_BOOT_DRIFT_LIVE -ErrorAction SilentlyContinue }
     }
-'@
-    $driftSource = $fakeSource.Replace("if (`$Rest -contains '--port') {", $driftInsert)
-    if ($driftSource -eq $fakeSource) { throw 'could not create drift fixture' }
-    Set-Content -LiteralPath $driftScript -Value $driftSource -Encoding utf8
-    # The drift launcher must itself belong to an installation: R12.3 refuses an explicit
-    # host command without an owning package.json instead of falling back to ambient.
-    $driftHost = Join-Path $tmp 'fake-host-drift'
-    Copy-Item -LiteralPath (Join-Path $PSScriptRoot '..\fixtures\fake-host') -Destination $driftHost -Recurse
-    $driftStub = Join-Path $driftHost 'bin\dsh-drift.cmd'
-    $driftCmd = @"
-@echo off
-pwsh -NoProfile -File "$driftScript" %*
-"@
-    Set-Content -LiteralPath $driftStub -Value $driftCmd -Encoding ascii
 
     # Future schema must be rejected independently by Postcheck with zero new business effects.
     $futurePost = New-ManifestScenario -Name 'future-postcheck'
@@ -138,9 +120,9 @@ pwsh -NoProfile -File "$driftScript" %*
         $driftVerify = Invoke-ManifestVerify -Scenario $drift
         if ($mode -eq 'standalone') {
             Invoke-ManifestPromote -Scenario $drift -TxnId $driftVerify.txnId
-            $run = Invoke-Script @($switchScript, '-DshHome', $drift.home, '-TxnId', $driftVerify.txnId, '-Postcheck', '-DshCommand', $driftStub)
+            $run = Invoke-DriftScript @($switchScript, '-DshHome', $drift.home, '-TxnId', $driftVerify.txnId, '-Postcheck', '-DshCommand', $stub)
         } else {
-            $run = Invoke-Script @($switchScript, '-DshHome', $drift.home, '-TxnId', $driftVerify.txnId, '-Confirm', '-Postcheck', '-DshCommand', $driftStub)
+            $run = Invoke-DriftScript @($switchScript, '-DshHome', $drift.home, '-TxnId', $driftVerify.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
         }
         $json = Convert-JsonSafe $run.json
         Assert-True ($run.code -ne 0) "candidate-drift/$mode`: Gate=true with invalid fresh evidence cannot succeed"
@@ -158,9 +140,9 @@ pwsh -NoProfile -File "$driftScript" %*
         $baseVerify = Invoke-ManifestVerify -Scenario $baseDrift
         Invoke-ManifestPromote -Scenario $baseDrift -TxnId $baseVerify.txnId
         if ($mode -eq 'restore') {
-            $run = Invoke-Script @($restoreScript, '-DshHome', $baseDrift.home, '-TxnId', $baseVerify.txnId, '-DshCommand', $driftStub)
+            $run = Invoke-DriftScript @($restoreScript, '-DshHome', $baseDrift.home, '-TxnId', $baseVerify.txnId, '-DshCommand', $stub)
         } else {
-            $run = Invoke-Script @($switchScript, '-DshHome', $baseDrift.home, '-TxnId', $baseVerify.txnId, '-Rollback', '-DshCommand', $driftStub)
+            $run = Invoke-DriftScript @($switchScript, '-DshHome', $baseDrift.home, '-TxnId', $baseVerify.txnId, '-Rollback', '-DshCommand', $stub)
         }
         $json = Convert-JsonSafe $run.json
         Assert-True ($run.code -ne 0) "base-drift/$mode`: Gate=true cannot pass an invalid live-base attestation"

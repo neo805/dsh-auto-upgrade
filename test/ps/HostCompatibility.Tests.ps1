@@ -352,6 +352,67 @@ try {
     Assert-Equal 1 $priorityLog.failureCount 'boot-priority: failure is still counted'
     Assert-EvidenceDoesNotContain $priorityEvidence @($startupSecret, $startupAbsolute, $warningLine, $failureLine) 'boot-priority'
 
+    Write-Host '--- Boot: only this boot increment is startup evidence ---'
+    $historyHome = Join-Path $tmp 'boot-history-home'
+    $historyLogDir = Join-Path $historyHome 'logs'
+    New-Item -ItemType Directory -Force -Path (Join-Path $historyHome 'profiles\demo'), $historyLogDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $historyLogDir 'old.log') -Value @('startup failed: stale failure from an earlier boot') -Encoding utf8
+    $healthyAppend = ConvertTo-Json -InputObject @(@{ name = 'old.log'; lines = @('startup info: current boot healthy') }) -Depth 5 -Compress
+    $history = Invoke-Probe {
+        With-Env @{ FAKE_BOOT_APPEND_LOGS = $healthyAppend } {
+            Invoke-BootGate -DshHome $historyHome -Profile demo -DshCommand $stub -SettleSeconds 0
+        }
+    }
+    Assert-True ($null -eq $history.Error) "boot-history: probe completes ($($history.Error))"
+    $historyEvidence = if ($null -ne $history.Value) { ConvertTo-GateEvidence $history.Value } else { $null }
+    Assert-Truthy $historyEvidence.ok 'boot-history: a stale failure does not fail a healthy boot'
+    Assert-Equal 0 ([int](Get-ItemAt $historyEvidence.startupLogs).failureCount) 'boot-history: stale failures are not counted'
+    Assert-Equal 1 (Get-ItemCount $historyEvidence.startupLogs) 'boot-history: only touched logs are reported'
+
+    $incrementalFailureHome = Join-Path $tmp 'boot-incremental-failure-home'
+    $incrementalLogDir = Join-Path $incrementalFailureHome 'logs'
+    New-Item -ItemType Directory -Force -Path (Join-Path $incrementalFailureHome 'profiles\demo'), $incrementalLogDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $incrementalLogDir 'old.log') -Value @('startup info: previous boot was healthy') -Encoding utf8
+    $failureAppend = ConvertTo-Json -InputObject @(@{ name = 'old.log'; lines = @('startup failed: current boot failed') }) -Depth 5 -Compress
+    $incrementalFailure = Invoke-Probe {
+        With-Env @{ FAKE_BOOT_APPEND_LOGS = $failureAppend } {
+            Invoke-BootGate -DshHome $incrementalFailureHome -Profile demo -DshCommand $stub -SettleSeconds 0
+        }
+    }
+    $incrementalFailureEvidence = if ($null -ne $incrementalFailure.Value) { ConvertTo-GateEvidence $incrementalFailure.Value } else { $null }
+    Assert-True (-not $incrementalFailureEvidence.ok) 'boot-increment: a new failure still fails the gate'
+    Assert-Equal 'STARTUP_FAILED' $incrementalFailureEvidence.reasonCode 'boot-increment: new failure reason is stable'
+    Assert-Equal 1 ([int](Get-ItemAt $incrementalFailureEvidence.startupLogs).failureCount) 'boot-increment: only the new failure is counted'
+
+    $truncatedHome = Join-Path $tmp 'boot-truncated-home'
+    $truncatedLogDir = Join-Path $truncatedHome 'logs'
+    New-Item -ItemType Directory -Force -Path (Join-Path $truncatedHome 'profiles\demo'), $truncatedLogDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $truncatedLogDir 'old.log') -Value @('startup failed: stale long line that is longer than the replacement') -Encoding utf8
+    $truncatedReplace = ConvertTo-Json -InputObject @(@{ name = 'old.log'; lines = @('startup warning: current boot degraded') }) -Depth 5 -Compress
+    $truncated = Invoke-Probe {
+        With-Env @{ FAKE_BOOT_REPLACE_LOGS = $truncatedReplace } {
+            Invoke-BootGate -DshHome $truncatedHome -Profile demo -DshCommand $stub -SettleSeconds 0
+        }
+    }
+    $truncatedEvidence = if ($null -ne $truncated.Value) { ConvertTo-GateEvidence $truncated.Value } else { $null }
+    Assert-Truthy $truncatedEvidence.ok 'boot-truncate: replacement content is read from the start'
+    Assert-Equal 1 ([int](Get-ItemAt $truncatedEvidence.startupLogs).warningCount) 'boot-truncate: current warning is counted'
+    Assert-Equal 0 ([int](Get-ItemAt $truncatedEvidence.startupLogs).failureCount) 'boot-truncate: truncated-away failures are gone'
+
+    $rotatedHome = Join-Path $tmp 'boot-rotated-home'
+    $rotatedLogDir = Join-Path $rotatedHome 'logs'
+    New-Item -ItemType Directory -Force -Path (Join-Path $rotatedHome 'profiles\demo'), $rotatedLogDir | Out-Null
+    Set-Content -LiteralPath (Join-Path $rotatedLogDir 'old.log') -Value @('startup warning: previous file') -Encoding utf8
+    $rotatedReplace = ConvertTo-Json -InputObject @(@{ name = 'old.log'; lines = @('startup failed: rotated file is current') }) -Depth 5 -Compress
+    $rotated = Invoke-Probe {
+        With-Env @{ FAKE_BOOT_REPLACE_LOGS = $rotatedReplace } {
+            Invoke-BootGate -DshHome $rotatedHome -Profile demo -DshCommand $stub -SettleSeconds 0
+        }
+    }
+    $rotatedEvidence = if ($null -ne $rotated.Value) { ConvertTo-GateEvidence $rotated.Value } else { $null }
+    Assert-True (-not $rotatedEvidence.ok) 'boot-rotate: a rotated-in failure fails the gate'
+    Assert-Equal 1 ([int](Get-ItemAt $rotatedEvidence.startupLogs).failureCount) 'boot-rotate: rotated content is classified once'
+
     Write-Host '--- Registry: fallback, attempts, successful-only cache, highest-tag core ---'
     $tokens = $null
     $parseErrors = $null
@@ -520,7 +581,7 @@ function Invoke-RestMethod {
     Assert-Equal 'next' $prereleaseCore.pickedTag 'online-prerelease-only: highest rc tag is picked'
     Assert-Match $prereleaseCore.why '0\.4\.0-rc\.1' 'online-prerelease-only: highest rc version is selected without a stable candidate'
 } finally {
-    foreach ($name in @('FAKE_DUMP_SKIP_BUNDLES', 'FAKE_DUMP_SKIP_STREAM', 'FAKE_DUMP_SKIP_SUFFIX', 'FAKE_DUMP_SKIP_LOOKALIKES', 'FAKE_DUMP_MODE', 'FAKE_BOOT_RECORD_HOME', 'FAKE_BOOT_STARTUP_LOGS', 'FAKE_BOOT_STARTUP_LOG_ROOT')) {
+    foreach ($name in @('FAKE_DUMP_SKIP_BUNDLES', 'FAKE_DUMP_SKIP_STREAM', 'FAKE_DUMP_SKIP_SUFFIX', 'FAKE_DUMP_SKIP_LOOKALIKES', 'FAKE_DUMP_MODE', 'FAKE_BOOT_RECORD_HOME', 'FAKE_BOOT_STARTUP_LOGS', 'FAKE_BOOT_STARTUP_LOG_ROOT', 'FAKE_BOOT_APPEND_LOGS', 'FAKE_BOOT_REPLACE_LOGS')) {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
     }
 }

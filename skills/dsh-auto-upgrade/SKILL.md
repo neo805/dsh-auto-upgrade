@@ -26,15 +26,47 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 ## 1. 跑扫描
 
 ```powershell
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web -Online
 ```
+
+`-Online` 才会查询 npm dist-tags 并填 `latest/updateAvailable`；不带它时扫描只做本地
+清单与兼容性判断，报告会明确显示“未检查更新”，不要据此说“已经是最新版”。
 
 脚本输出一行 JSON（`ok / status / gatesOk / phase / generatedAt / dsh / profiles /
 pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**零模型调用**：
 只读文件、只跑 `dsh --dump-default-config` 这类静态闸门。报告中机器路径与凭据值
 已经过持久化脱敏；原始路径只保留在事务记录中供恢复使用。
 
-## 2. 逐目标过六道门
+## 2. 构造候选并真实 Verify
+
+扫描只给判断，不会产生可提升候选。选一个来源为普通 npm semver、扫描结论为可升级的插件，
+把**精确版本**写入 `-Spec`；不要对 `file:` / git 来源或 `dsh-auto-upgrade` 自更新做本阶段的
+生产验收。
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
+  -Profile web -Plugin <package> -Spec <exact-version>
+```
+
+Verify 在隔离候选 Home 中安装、检查形状、跑 dump 与隔离 boot，并把完整宿主身份写进报告和
+事务记录。只有 `phase=verified`、`readyToPromote=true` 才可进入 apply；`-NoBoot` 只产生
+`rehearsed`，不能提升。后续 Switch/Postcheck/Commit 必须在同一宿主身份下执行，换宿主会被
+拒绝，不能凭 HTTP 200 越过该门。
+
+DSH 本体（core）也走同一个 Verify，只是把 `-TargetType Core` 指向完整 packageRoot：
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
+  -DshHome <isolated-home> -DshCommand <isolated-prefix>\dsh.cmd `
+  -Profile canaryweb -TargetType Core -Plugin '@deepseek-ai/dsh' -Spec 0.2.2-rc.2
+```
+
+core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖闭包），Node 要求读取
+候选自身 `engines.node`；dump 时**任何** bundle skip 都硬失败。当前生产 Web profile 仍被
+`dsh-lit-search`、`dsh-secret-scrub`、`dsh-agent-teams-concourse` 三个不兼容 bundle 阻塞，
+所以本阶段只允许在隔离 Home/prefix 做 canary，不能用共享 Desktop Home 做生产 core 切换。
+
+## 3. 逐目标过六道门
 
 判定顺序固定，前一道不过就不要进入下一道（详见 references/decision-table.md）：
 
@@ -46,15 +78,16 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 5. **G4 本地修改** —— 三方差分：本地基线、本地现状、上游新版。
 6. **G5 候选验证 / G6 生产健康** —— 当前实装候选形状检查**在门禁前后各一次** + 候选内容指纹
    + dump 闸门 + 隔离 boot 闸门；门禁后目标偏离必须失败。提升后还必须写
-   `live-candidate` Postcheck attestation（`boot-web-v1` suite version 3；token URL 必须
-   200+marker，401 只用于无 token 探针），Commit 会拒绝缺失、失败、过期或身份不符的健康证据。
+   `live-candidate` Postcheck attestation（`boot-web-v1` suite v4；token URL 必须 200+marker，
+   还要有宿主 `pluginInventory/list` inventory；401 只用于无 token 探针），Commit 会拒绝
+   缺失、失败、过期或身份不符的健康证据。
    回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
    ATTENTION。工具级 A/B 探针矩阵仍属 **M1 未完成范围，出品人已决定暂停**。报告不得把现有
    闸门或 Postcheck 写成“已通过工具级 A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 
-## 3. 硬约束
+## 4. 硬约束
 
 - **没有探针证据，不许自动停用任何插件。** 自动禁用是这套系统最危险的权力。
 - **任何生产变更之前，必须存在一个 `verified`、`readyToPromote=true` 的候选目录；
@@ -67,7 +100,7 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 - 任何一项不确定 → 按最保守处置（不动），把「缺什么信息、谁能补」写进报告。
 - 覆盖与淘汰只产出建议，不执行卸载、不删插件数据。
 
-## 4. 报告怎么说话
+## 5. 报告怎么说话
 
 三段式，缺一不可：
 
@@ -77,7 +110,7 @@ pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**�
 
 结论必须带证据：文件路径、版本号、哈希、闸门输出。**不确定就说不确定**。
 
-## 5. 无 git 环境
+## 6. 无 git 环境
 
 git 是**可选**的。没有安装 git 时：
 

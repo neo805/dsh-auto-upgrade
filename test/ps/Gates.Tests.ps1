@@ -65,6 +65,35 @@ try {
     Assert-True (-not $missing.ok) 'dump: missing executable is a structured gate failure'
     Assert-Match $missing.error 'not found' 'dump: missing executable explained'
 
+    # ------------------------------------------------------------ ordered patch overlays
+    $patchOne = Join-Path $tmp 'patch-one.yml'
+    $patchTwo = Join-Path $tmp 'patch-two.yml'
+    Set-Content -LiteralPath $patchOne -Value "- id: one`n  disabled: true" -Encoding utf8
+    Set-Content -LiteralPath $patchTwo -Value "- id: two`n  disabled: true" -Encoding utf8
+    $bootPatchRecord = Join-Path $tmp 'boot-patches.txt'
+    $bootPatched = With-Env @{ FAKE_BOOT_RECORD_PATCHES = $bootPatchRecord } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 -PatchPaths @($patchOne, $patchTwo)
+    }
+    Assert-True $bootPatched.ok "boot-patch: overlay-bearing boot passes ($($bootPatched.error))"
+    Assert-Equal (@($patchOne, $patchTwo) -join "`n") ((Get-Content -LiteralPath $bootPatchRecord -Raw).Trim()) 'boot-patch: overlays are passed in order, one argument each'
+
+    # ------------------------------------------------------------ authenticated host probe
+    $bootRpc = Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 -HostProbe
+    Assert-True $bootRpc.ok "boot-rpc: inventory-bearing boot passes ($($bootRpc.error))"
+    Assert-Equal 'host-rpc' ([string]$bootRpc.hostProbe.kind) 'boot-rpc: probe kind is recorded'
+    Assert-Equal 'passed' ([string]$bootRpc.hostProbe.status) 'boot-rpc: probe status is passed'
+    Assert-Equal 2 ([int]$bootRpc.hostProbe.entryCount) 'boot-rpc: both inventory entries are captured'
+    Assert-Equal 1 ([int]$bootRpc.hostProbe.activeCount) 'boot-rpc: active entries are counted'
+    Assert-Equal 'fake-idle' ([string]$bootRpc.hostProbe.entries[0].entryId) 'boot-rpc: entries are sorted by entry id'
+    $rpcSerialized = $bootRpc.hostProbe | ConvertTo-Json -Depth 10 -Compress
+    Assert-True ($rpcSerialized -notmatch 'token|fake-rpc') 'boot-rpc: probe evidence carries no token or rpc id'
+
+    $bootRpcRejected = With-Env @{ FAKE_BOOT_RPC_FAIL = '1' } {
+        Invoke-BootGate -DshCommand $stub -Profile demo -DshHome $tmp -TimeoutMs 20000 -SettleSeconds 0 -HostProbe
+    }
+    Assert-True (-not $bootRpcRejected.ok) 'boot-rpc: a rejected inventory fails the gate'
+    Assert-Match $bootRpcRejected.error 'host RPC probe|inventory' 'boot-rpc: inventory failure is named'
+
     $empty = With-Env @{ FAKE_DUMP_OUTPUT = 'empty' } { Invoke-DumpGate -DshCommand $stub -Profile demo -DshHome $tmp }
     Assert-True (-not $empty.ok) 'dump: empty yaml is refused'
     Assert-Match $empty.error 'no YAML' 'dump: empty output is named'

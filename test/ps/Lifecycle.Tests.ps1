@@ -178,7 +178,7 @@ try {
     Assert-Equal $dryJournalHash (Get-FileHash -LiteralPath $journalDry -Algorithm SHA256).Hash 'dry-authority: Switch DryRun leaves journal unchanged'
     Assert-Equal $dryRecordHash (Get-FileHash -LiteralPath (Join-Path $dataDry 'tx\T-DRY-A.json') -Algorithm SHA256).Hash 'dry-authority: Switch DryRun leaves record unchanged'
 
-    $switchConfirm = Invoke-Script @($switchScript, '-DshHome', $homeDry, '-TxnId', 'T-DRY-A', '-Confirm')
+    $switchConfirm = Invoke-Script @($switchScript, '-DshHome', $homeDry, '-TxnId', 'T-DRY-A', '-Confirm', '-DshCommand', $stub)
     $switchConfirmJson = $switchConfirm.json | ConvertFrom-Json
     Assert-Equal 3 $switchConfirm.code 'dry-authority: Confirm keeps the lifecycle rejection'
     Assert-Equal $switchDryJson.status $switchConfirmJson.status 'dry-authority: DryRun and Confirm share the status'

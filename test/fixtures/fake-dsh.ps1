@@ -5,14 +5,29 @@ param(
 # Deterministic stand-in for `dsh`, used by the gate tests.
 # Behaviour is driven by environment variables so tests stay hermetic.
 
+function Record-FakePatches {
+    param([string]$Path)
+    if ([string]::IsNullOrWhiteSpace($Path)) { return }
+    $values = [System.Collections.Generic.List[string]]::new()
+    for ($i = 0; $i -lt $Rest.Count - 1; $i++) {
+        if ($Rest[$i] -eq '--patch') {
+            $values.Add([string]$Rest[$i + 1])
+            $i++
+        }
+    }
+    Set-Content -LiteralPath $Path -Value ($values -join "`n") -Encoding utf8
+}
+
 function Send-FakeBootResponse {
     param($Client)
     $stream = $Client.GetStream()
     $reader = [System.IO.StreamReader]::new($stream)
     $requestLine = $reader.ReadLine()
+    $contentLength = 0
     while ($true) {
         $line = $reader.ReadLine()
         if ($null -eq $line -or $line -eq '') { break }
+        if ($line -match '^(?i)Content-Length:\s*(\d+)\s*$') { $contentLength = [int]$Matches[1] }
     }
     if ($env:FAKE_BOOT_PROBE_HANG) {
         Start-Sleep -Seconds 600
@@ -27,9 +42,61 @@ function Send-FakeBootResponse {
         Set-Content -LiteralPath $env:FAKE_BOOT_FAIL_ONCE_FILE -Value 'failed-once' -Encoding utf8
         $failOnce = $true
     }
+    $isRpc = $requestLine -match '^POST\s+/api/pluginInventory/list\s'
     $status = if ($unauthorized) { '401 Unauthorized' } else { '200 OK' }
+    $contentType = 'text/html'
     $body = if ($env:FAKE_BOOT_NO_MARKER -or $unauthorized -or $failOnce) { '<!doctype html><html><body>no marker</body></html>' } else { '<!doctype html><html><body>__DSH_BOOT__</body></html>' }
-    $response = "HTTP/1.1 $status`r`nContent-Type: text/html`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+    if ($isRpc) {
+        $requestBody = ''
+        if ($contentLength -gt 0) {
+            $buffer = [char[]]::new($contentLength)
+            $read = 0
+            while ($read -lt $contentLength) {
+                $count = $reader.Read($buffer, $read, $contentLength - $read)
+                if ($count -le 0) { break }
+                $read += $count
+            }
+            $requestBody = -join $buffer[0..([Math]::Max(0, $read - 1))]
+        }
+        $rpcId = 'fake-rpc'
+        $argsValid = $false
+        try {
+            $requestDocument = $requestBody | ConvertFrom-Json
+            $rpcId = [string]$requestDocument.rpcId
+            $argsValid = $null -ne $requestDocument.payload -and
+                $requestDocument.payload.PSObject.Properties.Name -contains 'args' -and
+                $null -ne $requestDocument.payload.args -and
+                $requestDocument.payload.args -isnot [System.Array]
+        } catch { }
+        if (-not $argsValid) {
+            $body = '{"error":"payload.args must be one plain object"}'
+            $contentType = 'application/json'
+            $status = '400 Bad Request'
+            $response = "HTTP/1.1 $status`r`nContent-Type: $contentType`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
+            $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
+            $stream.Write($bytes, 0, $bytes.Length)
+            $stream.Flush()
+            return [bool]$env:FAKE_BOOT_EXIT_AFTER_PROBE
+        }
+        $entries = @(
+            [ordered]@{ entryId = 'fake-row'; moduleName = 'fake-bundle'; enabled = $true; fiberPhase = 'active' }
+            [ordered]@{ entryId = 'fake-idle'; moduleName = 'idle-bundle'; enabled = $false; fiberPhase = 'idle' }
+        )
+        if ($env:FAKE_BOOT_RPC_ENTRIES) {
+            $entries = @($env:FAKE_BOOT_RPC_ENTRIES | ConvertFrom-Json)
+        }
+        $rpcOk = -not [bool]$env:FAKE_BOOT_RPC_FAIL
+        $rpcValue = if ($rpcOk) { [ordered]@{ entries = $entries; managementAvailable = $true } } else { $null }
+        $rpcError = if ($rpcOk) { $null } else { 'fake inventory failure' }
+        $rpcDocument = [ordered]@{
+            rpcId = $rpcId
+            result = [ordered]@{ ok = $rpcOk; value = $rpcValue; error = $rpcError }
+        }
+        $body = $rpcDocument | ConvertTo-Json -Depth 12 -Compress
+        $contentType = 'application/json'
+        $status = if ($env:FAKE_BOOT_RPC_HTTP) { [string]$env:FAKE_BOOT_RPC_HTTP } else { '200 OK' }
+    }
+    $response = "HTTP/1.1 $status`r`nContent-Type: $contentType`r`nContent-Length: $($body.Length)`r`nConnection: close`r`n`r`n$body"
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($response)
     $stream.Write($bytes, 0, $bytes.Length)
     $stream.Flush()
@@ -37,6 +104,7 @@ function Send-FakeBootResponse {
 }
 
 if ($Rest -contains '--dump-default-config') {
+    Record-FakePatches -Path $env:FAKE_DUMP_RECORD_PATCHES
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }
     if ($env:FAKE_DUMP_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_DUMP_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_DUMP_WARN) { [Console]::Error.WriteLine('patch: entry ghost-row not found') }
@@ -90,12 +158,36 @@ if ($Rest -contains '--dump-default-config') {
 }
 
 if ($Rest -contains '--port') {
+    Record-FakePatches -Path $env:FAKE_BOOT_RECORD_PATCHES
+    if ($env:FAKE_BOOT_DRIFT_LIVE) {
+        $driftManifest = Join-Path $env:DSH_HOME 'profiles\demo\package.json'
+        if (Test-Path -LiteralPath $driftManifest) {
+            Set-Content -LiteralPath $driftManifest -Value '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}' -Encoding utf8
+        }
+    }
     if ($env:FAKE_BOOT_RECORD_HOME) { Set-Content -LiteralPath $env:FAKE_BOOT_RECORD_HOME -Value $env:DSH_HOME -Encoding utf8 }
     if ($env:FAKE_BOOT_STARTUP_LOGS) {
         $startupRoot = if ($env:FAKE_BOOT_STARTUP_LOG_ROOT) { $env:FAKE_BOOT_STARTUP_LOG_ROOT } else { Join-Path $env:DSH_HOME 'logs' }
         New-Item -ItemType Directory -Force -Path $startupRoot | Out-Null
         foreach ($spec in @($env:FAKE_BOOT_STARTUP_LOGS | ConvertFrom-Json)) {
             $file = Join-Path $startupRoot ([IO.Path]::GetFileName([string]$spec.name))
+            Set-Content -LiteralPath $file -Value ([string[]]$spec.lines) -Encoding utf8
+        }
+    }
+    if ($env:FAKE_BOOT_APPEND_LOGS) {
+        $startupRoot = Join-Path $env:DSH_HOME 'logs'
+        New-Item -ItemType Directory -Force -Path $startupRoot | Out-Null
+        foreach ($spec in @($env:FAKE_BOOT_APPEND_LOGS | ConvertFrom-Json)) {
+            $file = Join-Path $startupRoot ([IO.Path]::GetFileName([string]$spec.name))
+            Add-Content -LiteralPath $file -Value ([string[]]$spec.lines) -Encoding utf8
+        }
+    }
+    if ($env:FAKE_BOOT_REPLACE_LOGS) {
+        $startupRoot = Join-Path $env:DSH_HOME 'logs'
+        New-Item -ItemType Directory -Force -Path $startupRoot | Out-Null
+        foreach ($spec in @($env:FAKE_BOOT_REPLACE_LOGS | ConvertFrom-Json)) {
+            $file = Join-Path $startupRoot ([IO.Path]::GetFileName([string]$spec.name))
+            Remove-Item -LiteralPath $file -Force -ErrorAction SilentlyContinue
             Set-Content -LiteralPath $file -Value ([string[]]$spec.lines) -Encoding utf8
         }
     }

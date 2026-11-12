@@ -15,7 +15,7 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
-$script:PostcheckSuiteVersion = 3
+$script:PostcheckSuiteVersion = 4
 $script:PostcheckScene = 'live-candidate'
 
 function Get-EvidenceField {
@@ -28,6 +28,18 @@ function Get-EvidenceField {
     $property = $Value.PSObject.Properties[$Name]
     if ($null -ne $property) { return $property.Value }
     return $null
+}
+
+function Test-EvidencePathEquals {
+    <# .SYNOPSIS  Compare normalized paths using the host filesystem's case policy. #>
+    param([AllowNull()][string]$Left, [AllowNull()][string]$Right)
+    if ([string]::IsNullOrWhiteSpace($Left) -or [string]::IsNullOrWhiteSpace($Right)) { return $false }
+    try {
+        $leftFull = [System.IO.Path]::GetFullPath($Left).TrimEnd('\', '/')
+        $rightFull = [System.IO.Path]::GetFullPath($Right).TrimEnd('\', '/')
+    } catch { return $false }
+    $comparison = if ($IsWindows) { [System.StringComparison]::OrdinalIgnoreCase } else { [System.StringComparison]::Ordinal }
+    return [string]::Equals($leftFull, $rightFull, $comparison)
 }
 
 function Get-AutoUpgradeAttestationRoot {
@@ -56,6 +68,11 @@ function Test-EvidenceExecutableEquals {
 
 function ConvertTo-PostcheckGateEvidence {
     param([Parameter(Mandatory = $true)]$Gate)
+    # Legacy v3 gates predate the probe. A missing property is equivalent to "no probe";
+    # the suite validator, not this converter, decides whether that is acceptable.
+    $probe = if ($Gate -is [System.Collections.IDictionary]) {
+        if ($Gate.Contains('hostProbe')) { $Gate['hostProbe'] } else { $null }
+    } elseif ($Gate.PSObject.Properties['hostProbe']) { $Gate.hostProbe } else { $null }
     return [ordered]@{
         gate       = $Gate.gate
         ok         = [bool]$Gate.ok
@@ -69,6 +86,29 @@ function ConvertTo-PostcheckGateEvidence {
         durationMs = [int]$Gate.durationMs
         error      = $Gate.error
         hostExecutable = $Gate.hostExecutable
+        hostProbe  = if ($null -eq $probe) {
+            $null
+        } else {
+            [ordered]@{
+                schemaVersion = [int]$probe.schemaVersion
+                kind          = [string]$probe.kind
+                ok            = [bool]$probe.ok
+                status        = [string]$probe.status
+                endpoint      = [string]$probe.endpoint
+                durationMs    = [int]$probe.durationMs
+                entryCount    = [int]$probe.entryCount
+                activeCount   = [int]$probe.activeCount
+                entries       = @($probe.entries | ForEach-Object {
+                        [ordered]@{
+                            entryId    = [string]$_.entryId
+                            moduleName = [string]$_.moduleName
+                            enabled    = [bool]$_.enabled
+                            fiberPhase = [string]$_.fiberPhase
+                        }
+                    })
+                error         = $probe.error
+            }
+        }
     }
 }
 
@@ -111,9 +151,11 @@ function Write-AutoUpgradePostcheckAttestation {
         [AllowNull()]$HostDescriptor,
         [AllowNull()][string]$AttemptId,
         [string]$Now,
-        [ValidateSet('live-candidate', 'live-base')][string]$Scene = 'live-candidate'
+        [ValidateSet('live-candidate', 'live-base')][string]$Scene = 'live-candidate',
+        [switch]$RequireHostProbe
     )
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
+    $suiteVersion = if ($RequireHostProbe) { $script:PostcheckSuiteVersion } else { 3 }
     $gateOk = Get-EvidenceField -Value $Gate -Name 'ok'
     $gateTimedOut = Get-EvidenceField -Value $Gate -Name 'timedOut'
     $gateMarker = Get-EvidenceField -Value $Gate -Name 'marker'
@@ -165,13 +207,28 @@ function Write-AutoUpgradePostcheckAttestation {
             pnpm            = $null
         }
     }
+    $targetKind = Get-AutoUpgradeTargetKind -TargetKind ([string](Get-EvidenceField -Value $Record -Name 'targetKind'))
+    if ($targetKind -eq 'core') {
+        # A core transaction's livePath is the packageRoot itself. Accepting an attestation
+        # without that binding lets an ambient prefix attest a different installation.
+        if ($null -eq $HostDescriptor) {
+            throw 'core postcheck evidence requires a fresh host descriptor'
+        }
+        $descriptorPackageRoot = [string]$descriptorDocument.packageRoot
+        if ([string]::IsNullOrWhiteSpace($descriptorPackageRoot)) {
+            throw 'core postcheck evidence requires hostDescriptor.packageRoot'
+        }
+        if (-not (Test-EvidencePathEquals -Left $descriptorPackageRoot -Right ([string]$Record.livePath))) {
+            throw "core postcheck hostDescriptor.packageRoot '$descriptorPackageRoot' does not match transaction livePath '$($Record.livePath)'"
+        }
+    }
     $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
     $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
 
     # One snapshot derives both vectors. Two independent reads could hash 14 files and, worse,
     # describe two different disk states in one attestation.
-    $identity = Get-ProfileIdentitySnapshot -ProfilePath $Record.livePath
+    $identity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.livePath -TargetKind (Get-AutoUpgradeTargetKind -TargetKind ([string](Get-EvidenceField -Value $Record -Name 'targetKind')))
     $liveOwnership = $identity.ownership
     $liveManifest = $identity.manifest
     $artifactIdentity = [ordered]@{
@@ -204,6 +261,9 @@ function Write-AutoUpgradePostcheckAttestation {
         -HostVersion $descriptorDocument.version -HostSource $descriptorDocument.source `
         -HostPackageRoot $descriptorDocument.packageRoot -LiveOwnership $liveOwnership
     $planHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $planSeed) -Length 64
+    $gateProbe = if ($Gate -is [System.Collections.IDictionary]) {
+        if ($Gate.Contains('hostProbe')) { $Gate['hostProbe'] } else { $null }
+    } elseif ($Gate.PSObject.Properties['hostProbe']) { $Gate.hostProbe } else { $null }
     $document = [ordered]@{
         schemaVersion    = $script:AttestationSchemaVersion
         type             = 'postcheck'
@@ -217,7 +277,7 @@ function Write-AutoUpgradePostcheckAttestation {
         artifactIdentity = $artifactIdentity
         probeSuite       = [ordered]@{
             id      = $script:PostcheckSuiteId
-            version = $script:PostcheckSuiteVersion
+            version = $suiteVersion
             planHash = $planHash
         }
         result           = [ordered]@{
@@ -226,6 +286,8 @@ function Write-AutoUpgradePostcheckAttestation {
             httpStatus = $Gate.status
             marker     = $gateMarker
             durationMs = [int]$Gate.durationMs
+            hostProbeStatus = if ($null -eq $gateProbe) { $null } else { [string]$gateProbe.status }
+            hostProbeEntryCount = if ($null -eq $gateProbe) { $null } else { [int]$gateProbe.entryCount }
             error      = $Gate.error
         }
         rawEvidencePath  = $rawPath
@@ -258,6 +320,42 @@ function Test-AutoUpgradePostcheckEvidence {
     )
 
     $problems = [System.Collections.Generic.List[string]]::new()
+    $recordTargetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+    $recordLivePath = [string](Get-EvidenceField -Value $Record -Name 'livePath')
+    if ($recordTargetKind -eq 'core') {
+        if ($null -eq $HostDescriptor) {
+            $problems.Add('core postcheck requires a fresh host descriptor bound to the transaction livePath')
+        } else {
+            $descriptorPackageRoot = [string](Get-EvidenceField -Value $HostDescriptor -Name 'packageRoot')
+            if ([string]::IsNullOrWhiteSpace($descriptorPackageRoot)) {
+                $problems.Add('core postcheck host descriptor is missing its packageRoot')
+            } elseif (-not (Test-EvidencePathEquals -Left $descriptorPackageRoot -Right $recordLivePath)) {
+                $problems.Add("core postcheck hostDescriptor.packageRoot '$descriptorPackageRoot' does not match transaction livePath '$recordLivePath'")
+            }
+        }
+    }
+    if ($Scene -eq 'live-candidate') {
+        $verifiedHostDigest = [string](Get-EvidenceField -Value $Record -Name 'verificationHostIdentityDigest')
+        if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core') {
+            $promotionDigest = [string](Get-EvidenceField -Value $Record -Name 'promotionHostIdentityDigest')
+            if (-not [string]::IsNullOrWhiteSpace($promotionDigest)) { $verifiedHostDigest = $promotionDigest }
+        }
+        if (-not [string]::IsNullOrWhiteSpace($verifiedHostDigest)) {
+            if ($null -eq $HostDescriptor) {
+                $problems.Add('current host descriptor is required for a host-bound postcheck')
+            } else {
+                try {
+                    $dataRoot = Get-AutoUpgradeRecordDataRoot -Record $Record
+                    $currentIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $HostDescriptor) -DshHome (Split-Path -Parent $dataRoot)
+                    if ((Get-AutoUpgradeHostIdentityDigest -HostDescriptor $currentIdentity) -cne $verifiedHostDigest) {
+                        $problems.Add('current host does not match the host that verified the candidate')
+                    }
+                } catch {
+                    $problems.Add("postcheck host identity could not be evaluated: $($_.Exception.Message)")
+                }
+            }
+        }
+    }
     $refs = @($Record.attestations | Where-Object {
             [string]$_.type -eq 'postcheck' -and [string]$_.scene -eq $Scene
         })
@@ -374,8 +472,8 @@ function Test-AutoUpgradePostcheckEvidence {
     $suiteVersion = 0
     $suiteVersionNumeric = $suiteVersionValue -is [int] -or $suiteVersionValue -is [long]
     if (-not $suiteVersionNumeric -or -not [int]::TryParse([string]$suiteVersionValue, [ref]$suiteVersion) -or
-        $suiteVersion -ne $script:PostcheckSuiteVersion) {
-        $problems.Add("postcheck suite version '$suiteVersionValue' is not $($script:PostcheckSuiteVersion)")
+        $suiteVersion -notin @(3, $script:PostcheckSuiteVersion)) {
+        $problems.Add("postcheck suite version '$suiteVersionValue' is not 3 or $($script:PostcheckSuiteVersion)")
     }
     $planHash = [string](Get-EvidenceField -Value $probeSuite -Name 'planHash')
     if ($planHash -notmatch '^[0-9a-f]{64}$') {
@@ -473,6 +571,42 @@ function Test-AutoUpgradePostcheckEvidence {
                 } elseif ([bool]$rawMarker -ne [bool]$resultMarker) {
                     $problems.Add('postcheck raw evidence gate marker does not match the attestation result')
                 }
+                if ($suiteVersion -ge 4) {
+                    # v4 is the first suite that claims the live host was asked what it loaded.
+                    # A boot marker alone must not be accepted under this version.
+                    $rawProbe = Get-EvidenceField -Value $rawGate -Name 'hostProbe'
+                    if ($null -eq $rawProbe) {
+                        $problems.Add('postcheck v4 raw evidence is missing gate.hostProbe')
+                    } else {
+                        $probeSchema = Get-EvidenceField -Value $rawProbe -Name 'schemaVersion'
+                        if (-not ($probeSchema -is [int] -or $probeSchema -is [long]) -or [int]$probeSchema -ne 1) {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.schemaVersion is not 1')
+                        }
+                        if ([string](Get-EvidenceField -Value $rawProbe -Name 'kind') -cne 'host-rpc') {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.kind is not host-rpc')
+                        }
+                        $probeOk = Get-EvidenceField -Value $rawProbe -Name 'ok'
+                        if (-not (Test-AutoUpgradeJsonBoolean -Value $probeOk)) {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.ok is not a JSON boolean')
+                        } elseif (-not [bool]$probeOk) {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.ok is not true')
+                        }
+                        if ([string](Get-EvidenceField -Value $rawProbe -Name 'status') -cne 'passed') {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.status is not passed')
+                        }
+                        # Read directly and assign inside a block: a helper return or an if-expression
+                        # would unroll a one-element JSON array into a scalar.
+                        $probeEntries = $null
+                        if ($rawProbe -is [System.Collections.IDictionary]) {
+                            $probeEntries = $rawProbe['entries']
+                        } else {
+                            $probeEntries = $rawProbe.PSObject.Properties['entries'].Value
+                        }
+                        if ($null -eq $probeEntries -or $probeEntries -isnot [System.Collections.IList]) {
+                            $problems.Add('postcheck v4 raw evidence hostProbe.entries is not an array')
+                        }
+                    }
+                }
                 $rawHost = Get-EvidenceField -Value $raw -Name 'hostDescriptor'
                 foreach ($field in @('executable', 'version', 'source', 'packageJson', 'packageRoot', 'nodeModulesRoot', 'node', 'pnpm')) {
                     $rawValue = [string](Get-EvidenceField -Value $rawHost -Name $field)
@@ -491,7 +625,6 @@ function Test-AutoUpgradePostcheckEvidence {
         }
     }
 
-    $recordLivePath = [string](Get-EvidenceField -Value $Record -Name 'livePath')
     if ([string]::IsNullOrWhiteSpace($attestedLivePath)) {
         $problems.Add('postcheck attestation artifactIdentity.livePath is missing')
     } else {
@@ -510,7 +643,11 @@ function Test-AutoUpgradePostcheckEvidence {
     if (-not (Test-Path -LiteralPath $recordLivePath -PathType Container)) {
         $problems.Add('current live profile is missing')
     } else {
-        $currentOwnership = Get-ProfileOwnershipFingerprint -ProfilePath $recordLivePath
+        $currentOwnership = if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core') {
+            (Get-AutoUpgradeArtifactIdentitySnapshot -Path $recordLivePath -TargetKind 'core').ownership
+        } else {
+            Get-ProfileOwnershipFingerprint -ProfilePath $recordLivePath
+        }
         if ([string]::IsNullOrWhiteSpace($attestedOwnership) -or $currentOwnership -cne $attestedOwnership) {
             $problems.Add('current live ownership no longer matches the postcheck attestation')
         }

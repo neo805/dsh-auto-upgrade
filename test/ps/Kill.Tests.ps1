@@ -100,7 +100,7 @@ try {
     $v = Invoke-Script @($verifyScript, '-DshHome', $post.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $post.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
     Assert-Equal 0 $v.code 'kill/postcheck: verification succeeds'
-    $confirm = Invoke-Script @($switchScript, '-DshHome', $post.home, '-TxnId', $vj.txnId, '-Confirm')
+    $confirm = Invoke-Script @($switchScript, '-DshHome', $post.home, '-TxnId', $vj.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $confirm.code 'kill/postcheck: promotion succeeds'
     $stdout = Join-Path $post.base 'postcheck.stdout.log'
     $stderr = Join-Path $post.base 'postcheck.stderr.log'

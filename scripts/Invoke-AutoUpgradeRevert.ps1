@@ -110,6 +110,8 @@ try {
     $pendingReport = [ordered]@{
         schemaVersion = 3; generatedAt = $now; mode = 'revert'
         txnId = [string]$txn.txnId; profile = [string]$txn.profile
+        targetKind = [string]$txn.targetKind
+        targetPackageRoot = if ([string]$txn.targetKind -eq 'core') { [string]$txn.targetPackageRoot } else { $null }
         sourceTxnId = $TxnId; revertOf = $TxnId; plugin = $plugin
         gatePassed = $true; finalized = $false; evidenceComplete = $false
         readyToPromote = $false; verificationLevel = 'pending'

@@ -50,17 +50,11 @@ try {
         @{
             File = 'scripts\lib\AutoUpgrade.Transaction.psm1'
             Old  = @'
-        try {
             $health = Test-AutoUpgradePostcheckEvidence -Record $Record -HostDescriptor $HostDescriptor
             if (-not $health.ok) {
                 $evidenceOk = $false
                 foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
             }
-        } catch {
-            $evidenceOk = $false
-            $evaluationOk = $false
-            $problems.Add("commit evidence could not be evaluated: $($_.Exception.Message)")
-        }
 '@
             New  = ''
         }

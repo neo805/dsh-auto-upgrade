@@ -60,6 +60,12 @@ function New-PromotedCommitFixture {
         gate = 'start'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0
         note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $true
         durationMs = 1; error = $null; hostExecutable = $hostDescriptor.executable
+        hostProbe = [pscustomobject]@{
+            schemaVersion = 1; kind = 'host-rpc'; ok = $true; status = 'passed'
+            endpoint = 'pluginInventory/list'; durationMs = 1; entryCount = 1; activeCount = 1
+            entries = @([pscustomobject]@{ entryId = 'demo'; moduleName = 'demo'; enabled = $true; fiberPhase = 'active' })
+            error = $null
+        }
     }
     $reference = Write-AutoUpgradePostcheckAttestation -Record $fixture.Record -DshHome $fixture.Home `
         -Gate $gate -HostDescriptor $hostDescriptor -AttemptId "pc-$Name"

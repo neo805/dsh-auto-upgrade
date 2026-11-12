@@ -6,22 +6,27 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 # DSH 自动升级 · 执行闸门（仅人工触发）
 
 这个技能**不由模型主动调用**（`modelInvocable: false`）。它只在你手打
-`/dsh-auto-upgrade-apply` 时进入上下文。理由很简单：它会替换正在运行的 profile
-目录，这是本系统唯一的生产变更入口。
+`/dsh-auto-upgrade-apply` 时进入上下文。理由很简单：它会替换当前插件的 profile
+目录，是本系统当前插件升级的生产变更入口。
 
 ## 前置条件（缺一不可）
 
 1. 存在一个 `phase=verified`、`evidenceComplete=true`、`readyToPromote=true` 的候选；
-   Switch 的 `-DryRun` 必须返回 `canExecute=true`。路径由事务记录给出，通常在
-   `$DSH_HOME/auto-upgrade/shadow/<txnId>/home/profiles/<profile>/`。
+   Switch 的 `-DryRun` 必须返回 `canExecute=true`。候选路径以事务记录为权威：插件目标在
+   `shadow/<txnId>/home/profiles/<profile>/`，本体目标在
+   `shadow/<txnId>/core/packageRoot/`；不要按旧文案自己拼路径。
+   插件提升会拒绝“同一 profile 仍有 DSH 宿主进程”的场景；本体切换会拒绝“目标
+   packageRoot 仍有宿主进程”的场景。切换前先停目标宿主，切换后再按平时方式启动。
+   共享 Desktop Home 的兼容证据尚未建立，本阶段本体生产切换只允许隔离 Home/prefix 的 canary。
 2. `-NoBoot` 产生的 `rehearsed` 不是候选：它只能用于排练，Switch 会拒绝提升。
 3. 快照只是审计证据，不是切换硬门：确认 `snapshots/<profile>.<ts>-<hash>/manifest.json`
    可校验；真正的回滚权威是提升后的 `quarantine/<txnId>/original`，本版不做快照自动 replay。
 4. 没有并发事务：`locks/upgrade.lock` 可获取，且当前 Home 没有第二个非终态事务。
    锁忙或 owner 不符时脚本返回 exit 3，不重试、不绕过。
 5. Commit 前必须有与当前 txn、live 身份、suite 和文件哈希匹配的 passed Postcheck
-   attestation（`boot-web-v1` suite version 3）；只有 CLI 的一段成功文本不算证据。
-   带 token 的启动探针必须 200+marker，401 只允许作为无 token 的降级存活证据。
+   attestation。`live-candidate` 是 `boot-web-v1` suite v4，除 200+marker 外还要求宿主
+   `pluginInventory/list` 返回 inventory；`live-base` 仍是 v3。只有 CLI 的一段成功文本
+   不算证据。401 只允许作为无 token 的降级存活证据。
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
 
@@ -98,8 +103,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
   拒绝提交。ownership 同时匹配 base/candidate 的 runtime-only 候选按 phase/scene 归类，
   不扩大接受 foreign ownership。
 - Commit 前还必须通过 `Test-AutoUpgradePostcheckEvidence` 的同一组校验；缺证据、失败、
-  scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。suite version 3
-  以下的旧证据必须重跑 `-Postcheck`。
+  scene/suite 版本/txn/live 不符或哈希被篡改都退出 2，且不改事务阶段。`live-candidate`
+  必须是 suite v4 且带 passed hostProbe；v3 candidate 证据必须重跑 `-Postcheck`。
 - 回滚只做反向 rename，**不依赖网络**、不依赖旧版本还能下载；回滚后的生产健康是另一条
   证据，必须由 `live-base` 探针单独证明。
 - DryRun 的错误分类与真实动作一致；无效 Home 输出单行 JSON/exit 1，预期门禁/前置失败
@@ -113,8 +118,9 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 
 同 `dsh-auto-upgrade` 的三段式，但第 2 段要写**真实可复核的闸门证据**（不是声明 diff）：
 dump/boot 的结论、耗时与错误，候选形状检查；Postcheck 要给出 attestation 路径、场景
-（`live-candidate` / `live-base`）、状态、suite 与 SHA-256。回滚还要分别写物理耗时、健康
-耗时和总耗时；健康失败必须写“生产健康未知”，不能写成“已恢复可用”。当前尚未实现工具级
-A/B 探针矩阵，不得把 dump+boot 或 Postcheck 表述成“已通过工具级 A/B”。失败时写失败门、
+（`live-candidate` / `live-base`）、状态、suite 与 SHA-256；v4 还要写 inventory 的
+entryCount/activeCount。回滚还要分别写物理耗时、健康耗时和总耗时；健康失败必须写
+“生产健康未知”，不能写成“已恢复可用”。当前尚未实现工具级 A/B 探针矩阵，不得把
+dump+boot、inventory 或 Postcheck 表述成“已通过工具级 A/B”。失败时写失败门、
 原始错误、实际反向 rename 后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成
 已自动还原，也不要把 committed revert 说成 snapshot replay。

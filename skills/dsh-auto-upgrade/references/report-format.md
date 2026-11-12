@@ -66,6 +66,9 @@ JSON 侧同一份数据，字段：
 - 报告 hash 与事务记录一致，且报告自身的 `txnId`、`profile`、`schemaVersion` 与事务一致；
 - 报告自身 `gatePassed=true`、`finalized=true`、`evidenceComplete=true`、
   `readyToPromote` 与事务一致，`verificationLevel` 与事务 phase 一致；
+- 报告 `hostIdentity` 是 Verify 所用宿主的完整安全投影，`hostIdentityDigest` 与其一致；
+  事务 `verificationHostIdentityDigest` 必须同值。Switch、Postcheck、Commit 在当前宿主
+  重算后不一致即拒绝；无该字段的旧记录保持兼容读取，但不得凭 HTTP 200 越过宿主身份门；
 - 事务 schema v5 的 `candidate-content-v2` 在 DryRun/Confirm 时重算仍一致。报告
   `candidate` 字段记录内容 hash、文件数与总字节数；它只约束提升前的候选，激活后的运行期
   `settings.yaml` 由 ownership-v1 容纳。`candidate-content-v1` 的非终态记录不能 finalize
@@ -83,11 +86,13 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 `attestations[]` 以 `path + sha256` 引用。至少校验：
 
 - `schemaVersion=1`、`type=postcheck`、`scene` 与本次用途一致（Commit 用
-  `live-candidate`，回滚后用 `live-base`）、`probeSuite.id=boot-web-v1`、
-  `probeSuite.version=2`；
+  `live-candidate`，回滚后用 `live-base`）、`probeSuite.id=boot-web-v1`；candidate 为
+  `probeSuite.version=4`，live-base 为 3；
 - `txnId` / `profile` 与当前事务一致；
 - `result.status=passed`，且 `gateOk` 是真正的 JSON boolean `true`（字符串/数字不算）；
 - 带 token 的启动 URL 必须得到 HTTP 200 且 marker=true；401 只允许用于无 token 降级探针；
+- v4 candidate 的 raw evidence 必须含 `hostProbe.schemaVersion=1`、`kind=host-rpc`、
+  `ok=true`、`status=passed` 和 entries 数组；inventory 只证明挂载，不证明工具可调用；
 - `artifactIdentity.liveOwnership` 与当前 live 重算值一致，并等于该场景要求的 transaction
   ownership（候选场景用 `candidateOwnershipFingerprint`，回滚场景用
   `baseOwnershipFingerprint`）；
@@ -104,8 +109,10 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 
 Restore、Switch Rollback 与候选 Postcheck 失败后的自动回滚，在两次目录 rename 完成后再运行
 同一 `boot-web-v1` 探针，但写 `scene=live-base`，并以 `baseOwnershipFingerprint` 校验
-attestation 身份。探针启动前保存、结束后恢复 `settings.yaml` / `compatibility.json`，
-避免临时宿主把运行期写入留在回滚现场；package/patch 层被改写仍由 ownership 校验拒绝。
+attestation 身份。探针启动前保存、结束后恢复真实 profile 路径
+（`$DSH_HOME/profiles/<profile>`，不是 core 的 packageRoot）下的 `settings.yaml` /
+`compatibility.json`，避免临时宿主把运行期写入留在回滚现场；package/patch 层被改写仍由
+ownership 校验拒绝。
 终态重试发现 `live-base` 缺失、失败或与当前 live 不符时，会重新探针；已有当前 passed
 证据则不重复启动宿主。
 

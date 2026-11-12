@@ -593,6 +593,90 @@ function Get-ProfileContentFingerprint {
     }
 }
 
+function Get-AutoUpgradeTargetKind {
+    <#
+    .SYNOPSIS  Normalize the closed transaction target kinds.
+    .DESCRIPTION  Records written before target-aware artifacts omit the field; those are
+                  profile transactions. Any other value is rejected instead of guessed.
+    #>
+    param([AllowNull()][string]$TargetKind)
+
+    if ([string]::IsNullOrWhiteSpace($TargetKind)) { return 'profile' }
+    $normalized = $TargetKind.ToLowerInvariant()
+    if ($normalized -notin @('profile', 'core')) {
+        throw "invalid transaction target kind '$TargetKind' (expected profile or core)"
+    }
+    return $normalized
+}
+
+function Get-CoreArtifactIdentitySnapshot {
+    <#
+    .SYNOPSIS  Cheap identity vectors for a DSH packageRoot.
+    .DESCRIPTION  A core runtime holds tens of thousands of files. Manifest and ownership
+                  use only the version declaration, the entry point and the dependency lock,
+                  so identity checks do not walk the full tree. Candidate content is still
+                  frozen separately by Get-ProfileContentFingerprint.
+    #>
+    param([Parameter(Mandatory = $true)][string]$Path)
+
+    if (-not (Test-Path -LiteralPath $Path -PathType Container)) {
+        throw "fingerprint: core package root not found: $Path"
+    }
+    $packageJson = Join-Path $Path 'package.json'
+    if (-not (Test-Path -LiteralPath $packageJson -PathType Leaf)) {
+        throw "fingerprint: core package root has no package.json: $Path"
+    }
+    $manifestNames = @('package.json')
+    $ownershipNames = @('package.json', 'lib/bin.js', 'node_modules/.package-lock.json')
+    $records = [ordered]@{}
+    $hashedFileCount = 0
+    foreach ($name in $ownershipNames) {
+        $filePath = Join-Path $Path ($name.Replace('/', '\'))
+        if (Test-Path -LiteralPath $filePath -PathType Leaf) {
+            $file = Get-Item -LiteralPath $filePath
+            $records[$name] = [ordered]@{
+                state = 'file'
+                size  = [long]$file.Length
+                hash  = Get-FileHashHex -Path $filePath
+            }
+            $hashedFileCount++
+        } else {
+            $records[$name] = [ordered]@{
+                state = 'missing'
+                size  = $null
+                hash  = $null
+            }
+        }
+    }
+    $manifestDocument = [ordered]@{
+        algorithm = 'core-package-v1'
+        files     = @($records['package.json'])
+    }
+    $ownershipDocument = [ordered]@{
+        algorithm = 'core-ownership-v1'
+        files     = @($ownershipNames | ForEach-Object { $records[$_] })
+    }
+    return [pscustomobject]@{
+        manifest        = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $manifestDocument) -Length 64
+        ownership       = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $ownershipDocument) -Length 64
+        hashedFileCount = $hashedFileCount
+    }
+}
+
+function Get-AutoUpgradeArtifactIdentitySnapshot {
+    <#
+    .SYNOPSIS  Target-aware manifest/ownership snapshot for a profile or core packageRoot.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [AllowNull()][string]$TargetKind
+    )
+    switch (Get-AutoUpgradeTargetKind -TargetKind $TargetKind) {
+        'profile' { return Get-ProfileIdentitySnapshot -ProfilePath $Path }
+        'core' { return Get-CoreArtifactIdentitySnapshot -Path $Path }
+    }
+}
+
 function Assert-AutoUpgradeProfileName {
     <#
     .SYNOPSIS  Reject names that could escape a profile root or produce invalid artifact paths.
@@ -1497,6 +1581,47 @@ function Resolve-AutoUpgradeHostDescriptor {
     }
 }
 
+function Get-AutoUpgradeHostIdentity {
+    <#
+    .SYNOPSIS  Canonical host identity used to bind verification, postcheck and commit.
+    .DESCRIPTION  A descriptor is already the one resolved host installation; this projection
+                  only normalizes every field to a string so JSON round-trips compare exactly.
+                  It deliberately does not inspect the process or filesystem again.
+    #>
+    param([AllowNull()]$HostDescriptor)
+    if ($null -eq $HostDescriptor) { return $null }
+    $value = {
+        param([string]$Name)
+        if ($HostDescriptor -is [System.Collections.IDictionary]) {
+            if (-not $HostDescriptor.Contains($Name)) { return '' }
+            return [string]$HostDescriptor[$Name]
+        }
+        $property = $HostDescriptor.PSObject.Properties[$Name]
+        if ($null -eq $property) { return '' }
+        return [string]$property.Value
+    }
+    return [ordered]@{
+        executable      = & $value 'executable'
+        version         = & $value 'version'
+        source          = & $value 'source'
+        packageJson     = & $value 'packageJson'
+        packageRoot     = & $value 'packageRoot'
+        nodeModulesRoot = & $value 'nodeModulesRoot'
+        node            = & $value 'node'
+        pnpm            = & $value 'pnpm'
+    }
+}
+
+function Get-AutoUpgradeHostIdentityDigest {
+    <#
+    .SYNOPSIS  Stable digest of the canonical host identity.
+    #>
+    param([AllowNull()]$HostDescriptor)
+    $identity = Get-AutoUpgradeHostIdentity -HostDescriptor $HostDescriptor
+    if ($null -eq $identity) { return $null }
+    return Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $identity) -Length 64
+}
+
 function Get-DshVersion {
     <#
     .SYNOPSIS  Version of the running host, read from disk. Offline-safe; never runs dsh.
@@ -1695,6 +1820,8 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeManifestFileNames'
     'Write-AutoUpgradeCliJson'
     'Get-ProfileIdentitySnapshot'
+    'Get-AutoUpgradeTargetKind'
+    'Get-AutoUpgradeArtifactIdentitySnapshot'
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'
     'Get-ProfileContentFingerprint'
@@ -1725,6 +1852,8 @@ Export-ModuleMember -Function @(
     'Get-JsonFile'
     'Get-DshInstallation'
     'Resolve-AutoUpgradeHostDescriptor'
+    'Get-AutoUpgradeHostIdentity'
+    'Get-AutoUpgradeHostIdentityDigest'
     'Get-DshVersion'
     'Get-ProfileDependencies'
     'Test-PluginCompatibility'

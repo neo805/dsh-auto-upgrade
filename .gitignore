@@ -13,6 +13,7 @@ lib/**/*.map
 
 # local review/debug fixtures may contain absolute machine paths
 /.review-debug-*/
+/tmp/
 
 # editor / OS
 .vscode/

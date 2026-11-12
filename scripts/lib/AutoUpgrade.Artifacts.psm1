@@ -27,6 +27,103 @@ function Get-ProfileManifestFileNames {
     return @($script:ManifestFileNames)
 }
 
+function Copy-AutoUpgradeProfileState {
+    <#
+    .SYNOPSIS  Materialize a complete profile state directory for an isolated candidate.
+    .DESCRIPTION  Copies every live entry except the top-level `node_modules` tree, which the
+                  candidate installer rebuilds. Hidden directories, empty directories, old
+                  backups, ledgers and nested node_modules are state and must survive. Any
+                  reparse point outside the skipped top-level dependency tree is refused and
+                  never followed. The copy is staged beside the destination and published by
+                  one directory move, so a failed copy cannot leave a partial profile.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceProfile,
+        [Parameter(Mandatory = $true)][string]$DestinationProfile
+    )
+
+    if (-not (Test-Path -LiteralPath $SourceProfile -PathType Container)) {
+        throw "profile copy: source directory not found: $SourceProfile"
+    }
+    $sourceFull = [System.IO.Path]::GetFullPath($SourceProfile).TrimEnd('\', '/')
+    $destinationFull = [System.IO.Path]::GetFullPath($DestinationProfile).TrimEnd('\', '/')
+    if ($sourceFull -eq $destinationFull) { throw 'profile copy: source and destination are the same directory' }
+    if ($destinationFull.StartsWith($sourceFull + [System.IO.Path]::DirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase) -or
+        $destinationFull.StartsWith($sourceFull + [System.IO.Path]::AltDirectorySeparatorChar, [System.StringComparison]::OrdinalIgnoreCase)) {
+        throw 'profile copy: destination cannot be inside the source profile'
+    }
+    if (Test-Path -LiteralPath $destinationFull) { throw "profile copy: destination already exists: $DestinationProfile" }
+    $sourceRoot = Get-Item -LiteralPath $sourceFull -Force
+    if (($sourceRoot.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+        throw 'profile copy: source profile is a reparse point'
+    }
+
+    $copyEntry = {
+        param([string]$SourceDir, [string]$DestinationDir, [bool]$IsRoot)
+        foreach ($entry in @(Get-ChildItem -LiteralPath $SourceDir -Force)) {
+            if ($IsRoot -and $entry.Name -ceq 'node_modules') { continue }
+            $relative = [System.IO.Path]::GetRelativePath($sourceFull, $entry.FullName)
+            if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
+                throw "profile copy: refusing reparse point '$relative'"
+            }
+            $target = Join-Path $DestinationDir $entry.Name
+            if ($entry.PSIsContainer) {
+                $null = New-Item -ItemType Directory -Force -Path $target
+                & $copyEntry $entry.FullName $target $false
+            } else {
+                Copy-Item -LiteralPath $entry.FullName -Destination $target -Force
+            }
+        }
+    }
+
+    $parent = Split-Path -Parent $destinationFull
+    if (-not [string]::IsNullOrWhiteSpace($parent)) {
+        $null = New-Item -ItemType Directory -Force -Path $parent
+    }
+    $staging = Join-Path $parent ('.au-profile-copy-' + [guid]::NewGuid().ToString('N'))
+    $published = $false
+    try {
+        $null = New-Item -ItemType Directory -Path $staging
+        & $copyEntry $sourceFull $staging $true
+        [System.IO.Directory]::Move($staging, $destinationFull)
+        $published = $true
+    } finally {
+        if (-not $published -and (Test-Path -LiteralPath $staging -PathType Container)) {
+            Remove-Item -LiteralPath $staging -Recurse -Force -ErrorAction SilentlyContinue
+        }
+    }
+    return $destinationFull
+}
+
+function New-AutoUpgradeSilentOverlay {
+    <#
+    .SYNOPSIS  Write an ordered native loader overlay that disables external side effects.
+    .DESCRIPTION  The overlay is a regular `--patch` layer, never a rewrite of the production
+                  patch file. It lives in the transaction directory, so promotion cannot
+                  carry verification-only disables into the live profile.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Path,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$EntryIds
+    )
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $lines = [System.Collections.Generic.List[string]]::new()
+    foreach ($entryId in @($EntryIds)) {
+        $id = [string]$entryId
+        if ($id -notmatch '^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$') {
+            throw "silent overlay: invalid loader entry id '$id'"
+        }
+        if (-not $seen.Add($id)) { continue }
+        $lines.Add("- id: $id")
+        $lines.Add('  disabled: true')
+    }
+    if ($lines.Count -eq 0) { throw 'silent overlay: at least one loader entry id is required' }
+    $text = ($lines -join "`n") + "`n"
+    Write-TextAtomic -Path $Path -Text $text
+    return [System.IO.Path]::GetFullPath($Path)
+}
+
 function Get-AutoUpgradeState {
     <# .SYNOPSIS Read the merged global state; a missing file is an empty state. #>
     param([Parameter(Mandatory = $true)][string]$DshHome)
@@ -783,6 +880,8 @@ function Invoke-AutoUpgradeRetention {
 
 Export-ModuleMember -Function @(
     'Get-ProfileManifestFileNames'
+    'Copy-AutoUpgradeProfileState'
+    'New-AutoUpgradeSilentOverlay'
     'Get-AutoUpgradeState'
     'Set-AutoUpgradeStateValues'
     'Set-AutoUpgradeActiveTransaction'
