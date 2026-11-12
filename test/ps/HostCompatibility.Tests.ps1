@@ -267,6 +267,11 @@ try {
         Assert-Equal 'evidence-conflict' $dep.evidenceReason "scan-host: $name conflict reason"
         Assert-True (@($scanReport.pending | Where-Object { $_.item -eq $name -and $_.reasonKind -eq 'evidence-conflict' }).Count -eq 1) "scan-host: $name conflict enters pending"
     }
+    $skippedConflict = @($scanReport.pending | Where-Object { $_.item -eq 'compatible-skipped' })[0]
+    Assert-Match $skippedConflict.why 'host dump skipped this exact bundle' 'scan-host: observed skip explains the conflict'
+    $loadedConflict = @($scanReport.pending | Where-Object { $_.item -eq 'mismatch-clear' })[0]
+    Assert-Match $loadedConflict.why 'host loaded this exact bundle' 'scan-host: observed load explains the conflict'
+    Assert-Match (@($loadedConflict.options) -join ' ') '进候选实测' 'scan-host: observed load points at candidate evidence, not a skip check'
     Assert-True (@($scanReport.pending | Where-Object { $_.item -eq 'unknown-skipped' -and $_.reasonKind -eq 'host-skipped' }).Count -eq 1) 'scan-host: unknown declaration plus observed skip enters pending'
     $compatibleSkip = Find-Dependency $scanReport 'compatible-skipped'
     Assert-Equal 'ok' $compatibleSkip.gate 'scan-host: conflict does not rewrite the offline gate'

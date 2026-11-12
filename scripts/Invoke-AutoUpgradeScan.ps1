@@ -306,12 +306,23 @@ try {
             $all = @($compat.reasons)
             $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
             if ($evidenceStatus -eq 'conflict') {
-                $conflictWhy = if ($why) { "$why; host dump skipped this exact bundle, so offline compatibility cannot be confirmed" } else { 'host dump skipped this exact bundle, so offline compatibility cannot be confirmed' }
+                $hostSkippedThisBundle = $hostStatus -eq 'skipped'
+                $conflictDetail = if ($hostSkippedThisBundle) {
+                    'host dump skipped this exact bundle, so offline compatibility cannot be confirmed'
+                } else {
+                    'host loaded this exact bundle despite the offline range, so runtime evidence conflicts with the declaration'
+                }
+                $conflictWhy = if ($why) { "$why; $conflictDetail" } else { $conflictDetail }
+                $conflictOptions = if ($hostSkippedThisBundle) {
+                    @('按宿主实际跳过证据人工核对，不以离线声明直接升级', '保持现状')
+                } else {
+                    @('以宿主实际加载为准，进候选实测确认跨版本行为（需证据）', '保持现状')
+                }
                 $pending.Add([ordered]@{
                         item       = $dep.name
                         why        = $conflictWhy
                         reasonKind = 'evidence-conflict'
-                        options    = @('按宿主实际跳过证据人工核对，不以离线声明直接升级', '保持现状')
+                        options    = $conflictOptions
                     })
             } elseif ($compat.gate -eq 'version-mismatch' -or $compat.gate -eq 'broken') {
                 $pending.Add([ordered]@{
