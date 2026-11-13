@@ -311,7 +311,8 @@ function Start-ManagedProcess {
         [string[]]$Arguments = @(),
         [hashtable]$Environment = @{},
         [string]$WorkingDirectory,
-        [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot'
+        [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot',
+        [ValidateRange(8192, 1048576)][int]$CaptureLimitChars = 8192
     )
 
     $proc = $null
@@ -363,6 +364,7 @@ function Start-ManagedProcess {
             StderrLineCarry     = ''
             StdoutWarningCarry  = ''
             StderrWarningCarry  = ''
+            CaptureLimitChars   = $CaptureLimitChars
             Warnings            = 0
             Fatal               = $null
             Url                 = $null
@@ -432,7 +434,8 @@ function Add-ManagedText {
     if ([string]::IsNullOrEmpty($Text)) { return }
     $state = $Managed.State
     if ($null -ne $state.CaptureError) { return }
-    $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars 8192
+    $limit = if ($state.Contains('CaptureLimitChars')) { [int]$state.CaptureLimitChars } else { 8192 }
+    $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars $limit
 
     if ($state.Mode -eq 'dump') {
         $warningKey = "${Name}WarningCarry"
@@ -593,14 +596,15 @@ function Invoke-ProcessWithTimeout {
         [hashtable]$Environment = @{},
         [string]$WorkingDirectory,
         [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot',
-        [int]$CleanupBudgetMs = 2000
+        [int]$CleanupBudgetMs = 2000,
+        [ValidateRange(8192, 1048576)][int]$CaptureLimitChars = 8192
     )
 
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $managed = $null
     try {
         $managed = Start-ManagedProcess -FilePath $FilePath -Arguments $Arguments -Environment $Environment `
-            -WorkingDirectory $WorkingDirectory -CaptureMode $CaptureMode
+            -WorkingDirectory $WorkingDirectory -CaptureMode $CaptureMode -CaptureLimitChars $CaptureLimitChars
         $timedOut = $false
         while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
             $received = Receive-ManagedStreams -Managed $managed
@@ -721,6 +725,29 @@ function Invoke-DumpGate {
     }
     if ($report.targetStatus -ne 'skipped' -and [string]$report.reasonCode -ne 'CORE_BUNDLE_SKIPPED') { $report.ok = $true }
     return $report
+}
+
+function Get-AutoUpgradeConfigText {
+    <#
+    .SYNOPSIS  Read the merged profile config (`--dump-config`) with a capture budget large enough for entry maps.
+    #>
+    param(
+        [string]$DshCommand,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [int]$TimeoutMs = 60000
+    )
+    $executable = Resolve-DshCommand -DshCommand $DshCommand
+    $run = Invoke-ProcessWithTimeout -FilePath $executable `
+        -Arguments @('--profile', $Profile, '--dump-config') `
+        -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' } `
+        -TimeoutMs $TimeoutMs -CaptureMode 'dump' -CaptureLimitChars 262144
+    if ([bool]$run.timedOut) { throw "config dump timed out after $TimeoutMs ms" }
+    if (-not [string]::IsNullOrWhiteSpace([string]$run.captureError)) { throw "config dump: $($run.captureError)" }
+    if ($null -eq $run.exitCode -or [int]$run.exitCode -ne 0) { throw "config dump exited with $($run.exitCode)" }
+    if (-not [bool]$run.yamlOk) { throw "config dump: $($run.yamlReason)" }
+    if ([string]::IsNullOrWhiteSpace([string]$run.stdout)) { throw 'config dump produced no stdout' }
+    return [string]$run.stdout
 }
 
 function ConvertTo-GateEvidenceUrl {
@@ -1084,4 +1111,4 @@ function Invoke-BootGate {
     }
 }
 
-Export-ModuleMember -Function @('ConvertTo-GateEvidence', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate')
+Export-ModuleMember -Function @('ConvertTo-GateEvidence', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate', 'Get-AutoUpgradeConfigText')

@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文描述 `0.1.2-rc.12` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 本文描述 `0.1.2-rc.13` 的现行实现契约与有意约束，不记录逐轮施工历史。
 > 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -279,7 +279,7 @@ pwsh -File test/ps/Run-All.ps1
 
 ## 10. R15 终态与宿主证据契约
 
-本节描述 `0.1.2-rc.12` 已具备的行为；第 1–9 节仍是总体契约。
+本节描述 `0.1.2-rc.13` 已具备的行为；第 1–9 节仍是总体契约。
 
 ### 10.1 判定层次与持久事实
 
@@ -323,3 +323,28 @@ pwsh -File test/ps/Run-All.ps1
   计数。既有 token、URL path/query、HOME/TEMP 脱敏边界不变。
 - registry 按 npmjs→npmmirror 回退且只缓存成功。plugin=npm-latest 与 core=highest-tag（含
   prerelease）暂时保留为两种显式 selectionPolicy；本轮不借原因码统一改变升级渠道。
+
+## 11. T5-B 多 profile 影响域与 T6 候选隔离（rc.13）
+
+### 11.1 配置与选择
+
+- `$DSH_HOME/auto-upgrade/config.json` 的 `coreImpact.skipProfiles` 是唯一的跳过来源；
+  缺文件表示不跳过。`schemaVersion` 只接受 `1`，profile 名按现有 profile 命名规则校验。
+- Core Verify 排除 target 自身与 Electron 独占的 `desktop`；其余带 `package.json` 的
+  profile 全部进入影响域。被配置跳过的 profile 和 Desktop 都写入
+  `coreImpact.selection.excluded` 及原因，不能从报告里消失。
+- 影响 profile 不复制依赖树：`Copy-AutoUpgradeProfileState -SkipAllNodeModules` 复制状态，
+  `Mount-AutoUpgradeProfileDependencies` 把 live `node_modules` 以 junction 挂入候选。
+  任一影响 profile 的 dump 或 boot 失败/降级，core 候选都不能 `readyToPromote`。
+
+### 11.2 候选 bundle 隔离
+
+- `Invoke-AutoUpgradeVerify.ps1 -TargetType Core -IsolateBundles` 从候选 `--dump-config`
+  解析 entry 到声明 bundle 的映射；声明但无 entry 的 bundle 作为 inactive 单独记录，不冒充
+  已测试，也不会被重新启用。未声明的 core entry 不参与禁用。
+- 隔离矩阵先禁用 `@deepseek-ai/dsh-base`/`dsh-web-app` 之外的全部声明插件 bundle 作为基线，再按每批最多 5 个启用；批次失败时逐 bundle
+  探测，若单独健康的 bundle 组合仍失败，则保守停用整批。最后必须用已验证集合再启动一次。
+- 失败 bundle 的 entry 以 `disabled: true` 写入候选 profile 的 `cordis.patch.yml`，其余
+  bundle 保持启用；报告记录 `coreIsolation`。
+- 该矩阵当前是**候选验证**，尚未接入 Switch 的两次 rename 前后 staged activation，因此不能
+  作为完整 AC-6/M2 证据。Desktop 不参与本机制。

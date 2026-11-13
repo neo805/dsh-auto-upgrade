@@ -18,10 +18,14 @@ or explicitly retired; it must not be silently dropped from a release report.
   production `web` after the shadow profile disabled `dsh-lit-search`, `dsh-secret-scrub` and
   `dsh-agent-teams-concourse` and verified a 0-skip candidate. Postcheck passed and the normal
   host restarted with inventory 226/197; two plugin upgrades then committed on 0.2.2.
-  Remaining work: T5-B code-enforced enumeration of every profile sharing the same packageRoot
-  (manual dumps passed for all non-Desktop profiles); T6 staged `--patch` batch activation and
-  automatic stop-all orchestration; a proven shared-Home Desktop/CLI mixed-version policy; and
-  a real Desktop transaction. Do not report “M2 fully complete”.
+  T5-B now code-enforces enumeration of every profile sharing the same packageRoot, with
+  `coreImpact.skipProfiles` as the auditable escape hatch; every impact profile is copied,
+  dependency-mounted, dump-gated and boot-gated, and a real `web --dump-config` maps all 16
+  isolatable bundles. T6 now performs candidate isolation: disable all isolatable bundles,
+  enable batches of ≤5, attribute failures down to single bundles, and persist only failed
+  bundles as `disabled: true`. Remaining work: wire the same T6 sequence into Switch staged
+  activation with automatic stop-all orchestration; a proven shared-Home Desktop/CLI
+  mixed-version policy; and a real Desktop transaction. Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and

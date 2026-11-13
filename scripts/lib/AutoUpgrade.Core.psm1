@@ -694,6 +694,142 @@ function Assert-AutoUpgradeProfileName {
     return $Profile
 }
 
+function Get-AutoUpgradeConfig {
+    <#
+    .SYNOPSIS  Read the optional auto-upgrade configuration without weakening defaults.
+    .DESCRIPTION  The only supported file is `$DSH_HOME/auto-upgrade/config.json`.
+                  A missing file means "no skips". Malformed JSON, an unsupported schema
+                  version, or an invalid profile name fails closed instead of silently
+                  reducing the audit surface.
+    #>
+    param([Parameter(Mandatory = $true)][string]$DshHome)
+
+    $path = Join-Path (Join-Path $DshHome 'auto-upgrade') 'config.json'
+    $exists = Test-Path -LiteralPath $path -PathType Leaf
+    $skips = [System.Collections.Generic.List[string]]::new()
+    if ($exists) {
+        try {
+            $parsed = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+        } catch {
+            throw "auto-upgrade config: invalid JSON at '$path': $($_.Exception.Message)"
+        }
+        if ($parsed -isnot [hashtable]) {
+            throw "auto-upgrade config: expected a JSON object at '$path'"
+        }
+        if ($parsed.ContainsKey('schemaVersion')) {
+            $version = 0
+            if (-not [int]::TryParse([string]$parsed['schemaVersion'], [ref]$version) -or $version -ne 1) {
+                throw "auto-upgrade config: unsupported schemaVersion '$($parsed['schemaVersion'])'"
+            }
+        }
+        if ($parsed.ContainsKey('coreImpact')) {
+            $coreImpact = $parsed['coreImpact']
+            if ($coreImpact -isnot [hashtable]) {
+                throw "auto-upgrade config: coreImpact must be an object"
+            }
+            if ($coreImpact.ContainsKey('skipProfiles')) {
+                $raw = $coreImpact['skipProfiles']
+                if ($raw -is [string]) {
+                    $raw = @($raw)
+                } elseif ($raw -isnot [System.Collections.IEnumerable] -or $raw -is [System.Collections.IDictionary]) {
+                    throw 'auto-upgrade config: coreImpact.skipProfiles must be an array of profile names'
+                }
+                foreach ($item in @($raw)) {
+                    $name = [string]$item
+                    $null = Assert-AutoUpgradeProfileName -Profile $name
+                    if (-not $skips.Contains($name)) { $skips.Add($name) }
+                }
+            }
+        }
+    }
+
+    return [pscustomobject]@{
+        schemaVersion = 1
+        path          = $path
+        exists        = [bool]$exists
+        coreImpact    = [pscustomobject]@{
+            skipProfiles = @($skips)
+        }
+    }
+}
+
+function Get-AutoUpgradeCoreImpactProfiles {
+    <#
+    .SYNOPSIS  Select the profiles that share the global npm core a core switch would replace.
+    .DESCRIPTION  Every profile below `$DSH_HOME/profiles` participates by default, except
+                  the already-tested target and Desktop (which owns a separate Electron
+                  runtime). `coreImpact.skipProfiles` in config.json is the explicit,
+                  auditable escape hatch for rarely used profiles. A directory without a
+                  parseable package.json is not a profile and is ignored.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$TargetProfile,
+        [string[]]$SkipProfiles = @()
+    )
+
+    $null = Assert-AutoUpgradeProfileName -Profile $TargetProfile
+    $skipSet = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($skip in @($SkipProfiles)) {
+        $name = [string]$skip
+        $null = Assert-AutoUpgradeProfileName -Profile $name
+        $null = $skipSet.Add($name)
+    }
+
+    $profilesRoot = Join-Path $DshHome 'profiles'
+    $profiles = [System.Collections.Generic.List[object]]::new()
+    $excluded = [System.Collections.Generic.List[object]]::new()
+    if (Test-Path -LiteralPath $profilesRoot -PathType Container) {
+        foreach ($dir in @(Get-ChildItem -LiteralPath $profilesRoot -Directory -Force | Sort-Object Name)) {
+            $name = [string]$dir.Name
+            if ($name -ieq 'node_modules') { continue }
+            if (-not (Test-Path -LiteralPath (Join-Path $dir.FullName 'package.json') -PathType Leaf)) { continue }
+            if ($name -ieq $TargetProfile) {
+                $excluded.Add([pscustomobject]@{ name = $name; reason = 'target-profile-already-tested' })
+                continue
+            }
+            if ($name -ieq 'desktop') {
+                $excluded.Add([pscustomobject]@{ name = $name; reason = 'desktop-managed-exclusively-by-electron' })
+                continue
+            }
+            if ($skipSet.Contains($name)) {
+                $excluded.Add([pscustomobject]@{ name = $name; reason = 'skipped-by-config' })
+                continue
+            }
+            try {
+                $manifest = Get-Content -LiteralPath (Join-Path $dir.FullName 'package.json') -Raw | ConvertFrom-Json -AsHashtable
+            } catch {
+                $excluded.Add([pscustomobject]@{ name = $name; reason = 'unreadable-package-json' })
+                continue
+            }
+            $bundles = @()
+            if ($manifest -is [hashtable] -and $manifest.ContainsKey('dsh') -and $manifest['dsh'] -is [hashtable] -and
+                $manifest['dsh'].ContainsKey('profile') -and $manifest['dsh']['profile'] -is [hashtable] -and
+                $manifest['dsh']['profile'].ContainsKey('bundles')) {
+                $bundles = @($manifest['dsh']['profile']['bundles'])
+            }
+            if ($bundles.Count -eq 0) {
+                $excluded.Add([pscustomobject]@{ name = $name; reason = 'no-declared-profile-bundles' })
+                continue
+            }
+            $profiles.Add([pscustomobject]@{
+                    name        = $name
+                    path        = $dir.FullName
+                    bundles     = $bundles
+                    bundleCount = $bundles.Count
+                })
+        }
+    }
+
+    return [pscustomobject]@{
+        schemaVersion = 1
+        targetProfile = $TargetProfile
+        skipProfiles  = @($skipSet)
+        profiles      = @($profiles)
+        excluded      = @($excluded)
+    }
+}
+
 function Assert-AutoUpgradeTransactionId {
     <#
     .SYNOPSIS  Validate a transaction/source id before it becomes a path segment.
@@ -1830,6 +1966,8 @@ Export-ModuleMember -Function @(
     'Test-AutoUpgradeSensitiveKey'
     'Test-AutoUpgradeJsonBoolean'
     'Assert-AutoUpgradeProfileName'
+    'Get-AutoUpgradeConfig'
+    'Get-AutoUpgradeCoreImpactProfiles'
     'Assert-AutoUpgradeTransactionId'
     'Assert-AutoUpgradePackageName'
     'Assert-AutoUpgradePathWithin'

@@ -20,7 +20,8 @@ Assert-True (-not $skill.Contains('唯一生产入口')) 'runbook: the read-only
 Assert-Match $apply 'shadow/<txnId>/core/packageRoot' 'runbook: core target path is target-aware'
 Assert-Match $apply '共享 Desktop Home 的兼容证据' 'runbook: shared-home core risk is not overclaimed'
 Assert-Match $skill '-TargetType Core' 'runbook: core Verify entry is documented'
-Assert-Match $skill '隔离 Home/prefix 做 canary' 'runbook: core is limited to canary'
+Assert-Match $skill 'coreImpact\.skipProfiles' 'runbook: core impact skips are explicit'
+Assert-Match $skill '-IsolateBundles' 'runbook: candidate bundle isolation is documented'
 $verifyScript = Get-Content -LiteralPath (Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1') -Raw
 Assert-Match $verifyScript "'--global', '--prefix'" 'core Verify installs into an isolated global prefix'
 Assert-True (-not $verifyScript.Contains("'--install-strategy=nested'")) 'core Verify does not force a nested tree'

@@ -416,6 +416,22 @@ try {
     Assert-True (Test-Path -LiteralPath (Join-Path $stateDest 'plugin\node_modules\nested-pkg\index.js')) 'profile-copy: nested node_modules belongs to state'
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $stateDest 'node_modules'))) 'profile-copy: top-level node_modules is rebuilt, never copied'
 
+    # Impact-domain profiles reuse the live dependency tree through a junction; their
+    # own nested node_modules must not be copied or resolved by the generic copier.
+    $impactDest = Join-Path $tmp 'state-dest-impact'
+    $null = Copy-AutoUpgradeProfileState -SourceProfile $stateSource -DestinationProfile $impactDest -SkipAllNodeModules
+    Assert-True (Test-Path -LiteralPath (Join-Path $impactDest 'compatibility.json')) 'profile-copy: impact state is copied'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $impactDest 'plugin\node_modules'))) 'profile-copy: impact mode skips nested node_modules'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $impactDest 'node_modules'))) 'profile-copy: impact mode leaves the dependency junction for the caller'
+
+    $mountDest = Join-Path $tmp 'state-dest-mount'
+    $null = Copy-AutoUpgradeProfileState -SourceProfile $stateSource -DestinationProfile $mountDest -SkipAllNodeModules
+    $mounted = Mount-AutoUpgradeProfileDependencies -SourceProfile $stateSource -DestinationProfile $mountDest
+    Assert-True $mounted 'profile-mount: live dependency tree is mounted'
+    $mountItem = Get-Item -LiteralPath (Join-Path $mountDest 'node_modules') -Force
+    Assert-Equal 'Junction' ([string]$mountItem.LinkType) 'profile-mount: root node_modules is a junction'
+    Assert-True (Test-Path -LiteralPath (Join-Path $mountDest 'node_modules\reinstall-me.txt')) 'profile-mount: mounted dependency tree is readable'
+
     $outside = Join-Path $tmp 'outside-state'
     $null = New-Item -ItemType Directory -Force -Path $outside
     Set-Content -LiteralPath (Join-Path $outside 'secret.txt') -Value 'must not follow' -Encoding utf8

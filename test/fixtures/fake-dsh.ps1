@@ -103,6 +103,15 @@ function Send-FakeBootResponse {
     return [bool]$env:FAKE_BOOT_EXIT_AFTER_PROBE
 }
 
+if ($Rest -contains '--dump-config' -and $Rest -notcontains '--dump-default-config') {
+    if ($env:FAKE_CONFIG_TEXT) { Write-Output $env:FAKE_CONFIG_TEXT; exit 0 }
+    Write-Output '- id: fake-row'
+    Write-Output "  name: 'fake-bundle'"
+    Write-Output '- id: fake-idle'
+    Write-Output "  name: 'idle-bundle'"
+    exit 0
+}
+
 if ($Rest -contains '--dump-default-config') {
     Record-FakePatches -Path $env:FAKE_DUMP_RECORD_PATCHES
     if ($env:FAKE_DUMP_MODE -eq 'hang') { Start-Sleep -Seconds 600; exit 0 }

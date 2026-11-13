@@ -4,6 +4,53 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.2-rc.13] - 2026-11-13
+
+T5-B/T6 candidate-impact and bundle-isolation work. Core verification can now enumerate every
+profile sharing the global npm core and gate each one, then optionally isolate the exact
+profile bundles that crash the candidate. This is candidate verification only; the Switch
+staged-activation sequence and full AC-6 rollout evidence remain open.
+
+### Added
+
+- `AutoUpgrade.Core.psm1` reads `$DSH_HOME/auto-upgrade/config.json`
+  (`schemaVersion: 1`, `coreImpact.skipProfiles`) and enumerates every non-target, non-Desktop
+  profile with `package.json`. The target and Desktop are always excluded; skipped profiles are
+  reported as explicit evidence, never silently dropped.
+- Core verification copies each impact profile without dependency trees, mounts the live
+  `node_modules` by junction, and runs dump+boot for every included profile. Any failed or
+  skipped impact profile blocks `readyToPromote`; the report records `coreImpact`.
+- `AutoUpgrade.Isolation.psm1` parses `dsh --dump-config`, maps loader entries to declared
+  bundles, and plans bounded batches. It disables every isolatable plugin bundle for the
+  baseline while keeping the `dsh-base` and `dsh-web-app` runtime bundles enabled, then enables
+  plugin batches of at most five, splits failures to individual bundles, and records
+  conservative batch failures when individually healthy bundles still fail together.
+  Declared bundles with no loader entry are reported as inactive and are not falsely tested.
+- `Invoke-AutoUpgradeVerify.ps1 -TargetType Core -IsolateBundles` runs that matrix through
+  native ordered `--patch` overlays, writes failed bundle entry ids as `disabled: true` into
+  the candidate profile patch, and re-runs dump+boot with every other bundle enabled.
+- `Get-AutoUpgradeConfigText` captures the full merged config (not the 8 KB process tail) so
+  entry maps are not truncated.
+
+### Verified
+
+- PowerShell: 3,009 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
+- Real impact-profile materialization (copy + dependency junction) succeeded for `conc02`,
+  `conc03`, `corecanary`, `headlessaccept`, `r9probe` and `webaccept`; `headless` has no
+  dependencies and mounts none.
+- Real `web --dump-config` contains 224 entries; all 16 isolatable bundles map to entry ids,
+  while 206 core entries stay outside the disable set.
+- `test/ps/BundleIsolation.Tests.ps1` covers entry mapping, platform keep-list, batching,
+  exact failing-bundle attribution, interaction fallback and baseline failure.
+
+### Limits
+
+- The isolation matrix is not yet wired into `Invoke-AutoUpgradeSwitch.ps1` staged activation;
+  the real 0.2.2 switch still used the earlier all-stop→promote→restart path. Do not claim
+  full AC-6/M2 until that integration is implemented and exercised.
+- Desktop remains Electron-managed and disabled; this release does not install into it.
+
 ## [0.1.2-rc.12] - 2026-11-13
 
 Plugin-upgrade delivery and the T0–T7 convergence work. This artifact supersedes the rc.11
@@ -76,7 +123,7 @@ code-enforced all-profile impact closure remain open. Submitted for producer acc
 - Node: 24/24.
 - PowerShell: 2,962 assertions across 41 files, 41/41 files passing; AST parsing is clean
   (13 scripts/modules).
-- The packed surface now includes `AutoUpgrade.HostProbe.psm1`; the deliberate file-count
+- The packed surface includes `AutoUpgrade.HostProbe.psm1`; the deliberate file-count
   baseline is 27.
 - The rc.11 acceptance candidate was installed into the independent `webaccept` profile and booted with a host
   inventory probe (194 entries / 166 active); a real Web RPC session created via

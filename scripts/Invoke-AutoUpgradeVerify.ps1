@@ -30,6 +30,13 @@
     For core it must be an existing `@deepseek-ai/dsh` package root. The candidate must
     still have a parseable manifest and all declared dependencies.
 
+.PARAMETER IsolateBundles
+    Core only, real boot only: probe the candidate with every profile bundle disabled,
+    then enable bounded batches to identify bundles that crash the new core. Failed
+    bundles are written as `disabled: true` entries in the candidate profile patch so the
+    final boot enables every verified bundle. This is candidate verification, not the
+    Switch staged-activation sequence.
+
 .PARAMETER InstallTimeoutMs
     Hard ceiling for the candidate install. On timeout the whole process tree is killed,
     the transaction becomes failed, and the lock is released.
@@ -44,6 +51,7 @@ param(
     [switch]$SkipInstall,
     [string]$CandidatePath,
     [switch]$NoBoot,
+    [switch]$IsolateBundles,
     [string]$DshCommand,
     [string]$PnpmCommand,
     [ValidateRange(100, 1800000)][int]$InstallTimeoutMs = 900000,
@@ -56,6 +64,7 @@ param(
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Isolation.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 
@@ -81,8 +90,12 @@ $lock = $null
 $verificationFinalized = $false
 $expectedFailureCode = 1
 $report = $null
+$isolation = $null
+$inactiveBundles = @()
 $jsonPath = $null
 $isCore = $TargetType -eq 'Core'
+if ($IsolateBundles -and -not $isCore) { throw '-IsolateBundles is only valid with -TargetType Core' }
+if ($IsolateBundles -and $NoBoot) { throw '-IsolateBundles requires real boot evidence; remove -NoBoot' }
 $candidateHome = $null
 $candidateProfile = $null
 $coreDir = $null
@@ -478,6 +491,8 @@ try {
         -Evidence ("- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
         -Now $now
 
+    $impactSelection = $null
+    $impactGates = [System.Collections.Generic.List[object]]::new()
     if ($isCore) {
         if ($SkipInstall) {
             if ([string]::IsNullOrWhiteSpace($CandidatePath) -or -not (Test-Path -LiteralPath $CandidatePath -PathType Container)) {
@@ -532,10 +547,97 @@ try {
             New-Item -ItemType Directory -Force -Path (Split-Path -Parent $candidateProfile) | Out-Null
             Copy-Item -LiteralPath $liveProfile -Destination $candidateProfile -Recurse -Force
             $gateCommand = New-CoreCandidateShim -CoreDir $coreDir -NodePath $coreNode -PackageRoot $corePackageRoot
+
+            # A global npm core is shared by every CLI profile in this DSH_HOME. Prove each
+            # affected profile boots the candidate, not just the one used for the switch.
+            # Desktop has its own Electron runtime. The config skip list is the explicit,
+            # user-owned escape hatch for rarely used profiles; it is evidence, not a
+            # silent default.
+            $config = Get-AutoUpgradeConfig -DshHome $resolvedHome
+            $impactSelection = Get-AutoUpgradeCoreImpactProfiles -DshHome $resolvedHome -TargetProfile $Profile `
+                -SkipProfiles @($config.coreImpact.skipProfiles)
+            foreach ($impact in @($impactSelection.profiles)) {
+                $impactProfile = Join-Path $candidateHome (Join-Path 'profiles' $impact.name)
+                $null = Copy-AutoUpgradeProfileState -SourceProfile $impact.path -DestinationProfile $impactProfile -SkipAllNodeModules
+                $mounted = Mount-AutoUpgradeProfileDependencies -SourceProfile $impact.path -DestinationProfile $impactProfile
+                $impactDump = Invoke-DumpGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome -RequireNoSkippedBundles
+                $impactBoot = $null
+                if (-not $NoBoot -and $impactDump.ok) {
+                    # No silent overlay here: `schedule` is not present in every base
+                    # profile, and a missing patch id would degrade a valid boot. These
+                    # impact copies are short-lived and are not the user-facing profile.
+                    $impactBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome `
+                        -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                }
+                $impactGates.Add([ordered]@{
+                        profile      = $impact.name
+                        path         = $impact.path
+                        bundles      = @($impact.bundles)
+                        nodeModules  = if ($mounted) { 'live-junction' } else { 'absent' }
+                        dump         = ConvertTo-GateEvidence -Gate $impactDump
+                        boot         = if ($impactBoot) { ConvertTo-GateEvidence -Gate $impactBoot } else {
+                            [ordered]@{
+                                gate = 'start'; ok = $false; exitCode = $null; timedOut = $false; warnings = 0
+                                note = $null; url = $null; status = 'skipped'; marker = $false; durationMs = 0
+                                error = $null; reason = if ($NoBoot) { 'NoBoot rehearsal' } else { 'dump gate failed' }
+                            }
+                        }
+                    })
+            }
             $txn.target = [ordered]@{ kind = 'core'; name = '@deepseek-ai/dsh'; spec = $Spec; version = [string]$coreManifest['version'] }
             $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
             $expectedFailureCode = 1
             $dumpGate = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
+            if ($IsolateBundles -and $dumpGate.ok) {
+                $configText = Get-AutoUpgradeConfigText -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome
+                $entries = @(ConvertFrom-AutoUpgradeConfigText -Text $configText)
+                $candidateManifest = Get-Content -LiteralPath (Join-Path $candidateProfile 'package.json') -Raw | ConvertFrom-Json -AsHashtable
+                $bundleNames = @($candidateManifest['dsh']['profile']['bundles'])
+                $isolatable = Get-AutoUpgradeIsolatableBundles -Bundles $bundleNames
+                $isolationBundles = @($isolatable.bundles)
+                $groups = Get-AutoUpgradeBundleEntryGroups -Entries $entries -Bundles $isolationBundles
+                $isolationSelection = Split-AutoUpgradeIsolationBundles -Bundles $isolationBundles -MissingBundles @($groups.missing)
+                $isolationBundles = @($isolationSelection.active)
+                $inactiveBundles = @($isolationSelection.inactive)
+                $allBundleIds = @($groups.mapped | ForEach-Object { @($_.ids) })
+                $hasSchedule = @($entries | Where-Object { $_.id -eq 'schedule' }).Count -gt 0
+                $isolationOverlay = Join-Path (Split-Path -Parent $corePackageRoot) 'isolation-overlay.yml'
+                $probe = {
+                    param([string[]]$enabledBundles)
+                    $enabledIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles $enabledBundles
+                    $disabledIds = Get-AutoUpgradeDisabledEntryIds -AllEntryIds $allBundleIds -EnabledEntryIds $enabledIds
+                    $overlayIds = @($disabledIds)
+                    if ($hasSchedule) { $overlayIds = @('schedule') + $overlayIds }
+                    $probePatchArgs = @()
+                    if ($overlayIds.Count -gt 0) {
+                        $null = New-AutoUpgradeSilentOverlay -Path $isolationOverlay -EntryIds $overlayIds
+                        $probePatchArgs = @($isolationOverlay)
+                    }
+                    $probeBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
+                        -PatchPaths $probePatchArgs `
+                        -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                    return [bool]$probeBoot.ok
+                }
+                $isolation = Invoke-AutoUpgradeBundleIsolation -Bundles $isolationBundles -Groups $groups -BatchSize 5 -Probe $probe
+                $isolation | Add-Member -NotePropertyName keptBundles -NotePropertyValue @($isolatable.kept)
+                $isolation | Add-Member -NotePropertyName patchApplied -NotePropertyValue $false
+                $isolation | Add-Member -NotePropertyName failedEntryIds -NotePropertyValue @()
+                if (@($isolation.failed).Count -gt 0) {
+                    $failedEntryIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles @($isolation.failed)
+                    $isolation.failedEntryIds = @($failedEntryIds)
+                    $patchPath = Join-Path $candidateProfile 'cordis.patch.yml'
+                    $patchText = if (Test-Path -LiteralPath $patchPath) { Get-Content -LiteralPath $patchPath -Raw } else { '' }
+                    if ([string]::IsNullOrEmpty($patchText)) { $patchText = '' }
+                    if ($patchText.Length -gt 0 -and -not $patchText.EndsWith("`n")) { $patchText += "`n" }
+                    $patchText += "# auto-upgrade isolation: bundles that crash the candidate core`n"
+                    foreach ($entryId in @($failedEntryIds)) {
+                        $patchText += "- id: $entryId`n  disabled: true`n"
+                    }
+                    Write-TextAtomic -Path $patchPath -Text $patchText
+                    $isolation.patchApplied = $true
+                    $dumpGate = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
+                }
+            }
             $bootGate = $null
             if (-not $NoBoot -and $dumpGate.ok) {
                 $bootGate = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
@@ -620,8 +722,17 @@ try {
         }
     }
 
-    $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok))
-    $gateDegraded = [bool]$dumpGate.degraded -or ($null -ne $bootGate -and [bool]$bootGate.degraded)
+    $impactPassed = $true
+    $impactDegraded = $false
+    foreach ($impactGate in @($impactGates)) {
+        $impactDump = $impactGate['dump']
+        $impactBoot = $impactGate['boot']
+        if (-not [bool]$impactDump['ok']) { $impactPassed = $false }
+        if (-not $NoBoot -and -not [bool]$impactBoot['ok']) { $impactPassed = $false }
+        if ([bool]$impactDump['degraded'] -or [bool]$impactBoot['degraded']) { $impactDegraded = $true }
+    }
+    $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok)) -and $impactPassed
+    $gateDegraded = [bool]$dumpGate.degraded -or ($null -ne $bootGate -and [bool]$bootGate.degraded) -or $impactDegraded
     $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } elseif ($gateDegraded) { 'degraded' } else { 'verified' }
     $readyToPromote = $achievedLevel -eq 'verified'
 
@@ -648,7 +759,20 @@ try {
 
     if (-not $gatePassed) {
         $txn.phase = 'failed'
-        $txn.error = if (-not $dumpGate.ok) { "dump gate: $($dumpGate.error)" } else { "boot gate: $($bootGate.error)" }
+        $failedImpact = @($impactGates | Where-Object {
+                -not [bool]$_['dump']['ok'] -or (-not $NoBoot -and -not [bool]$_['boot']['ok'])
+            }) | Select-Object -First 1
+        $txn.error = if ($failedImpact) {
+            if (-not [bool]$failedImpact['dump']['ok']) {
+                "impact profile '$($failedImpact['profile'])' dump gate: $($failedImpact['dump']['error'])"
+            } else {
+                "impact profile '$($failedImpact['profile'])' boot gate: $($failedImpact['boot']['error'])"
+            }
+        } elseif (-not $dumpGate.ok) {
+            "dump gate: $($dumpGate.error)"
+        } else {
+            "boot gate: $($bootGate.error)"
+        }
         $txn.evidenceComplete = $false
         $txn.readyToPromote = $false
         $txn.verificationLevel = 'failed'
@@ -709,6 +833,26 @@ try {
                 }
             }
         }
+        coreIsolation     = if ($isCore -and $null -ne $isolation) {
+            [ordered]@{
+                enabled      = @($isolation.enabled)
+                failed       = @($isolation.failed)
+                inactiveBundles = @($inactiveBundles)
+                keptBundles  = @($isolation.keptBundles)
+                failedEntryIds = @($isolation.failedEntryIds)
+                patchApplied = [bool]$isolation.patchApplied
+                probes       = @($isolation.probes)
+            }
+        }
+        coreImpact        = if ($isCore) {
+            [ordered]@{
+                selection = [ordered]@{
+                    profiles = @($impactSelection.profiles | ForEach-Object { $_.name })
+                    excluded = @($impactSelection.excluded)
+                }
+                gates     = @($impactGates)
+            }
+        } else { $null }
         evidence          = '$DSH_HOME/auto-upgrade'
     }
     if (-not $gatePassed) { $report['error'] = $txn.error }

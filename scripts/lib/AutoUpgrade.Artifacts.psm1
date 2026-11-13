@@ -32,14 +32,17 @@ function Copy-AutoUpgradeProfileState {
     .SYNOPSIS  Materialize a complete profile state directory for an isolated candidate.
     .DESCRIPTION  Copies every live entry except the top-level `node_modules` tree, which the
                   candidate installer rebuilds. Hidden directories, empty directories, old
-                  backups, ledgers and nested node_modules are state and must survive. Any
-                  reparse point outside the skipped top-level dependency tree is refused and
-                  never followed. The copy is staged beside the destination and published by
-                  one directory move, so a failed copy cannot leave a partial profile.
+                  backups, ledgers and nested node_modules are state and must survive. With
+                  `-SkipAllNodeModules`, nested dependency trees are skipped too: the caller
+                  then mounts one live root `node_modules` junction for an impact-domain
+                  profile. Any other reparse point is refused and never followed. The copy is
+                  staged beside the destination and published by one directory move, so a
+                  failed copy cannot leave a partial profile.
     #>
     param(
         [Parameter(Mandatory = $true)][string]$SourceProfile,
-        [Parameter(Mandatory = $true)][string]$DestinationProfile
+        [Parameter(Mandatory = $true)][string]$DestinationProfile,
+        [switch]$SkipAllNodeModules
     )
 
     if (-not (Test-Path -LiteralPath $SourceProfile -PathType Container)) {
@@ -61,7 +64,7 @@ function Copy-AutoUpgradeProfileState {
     $copyEntry = {
         param([string]$SourceDir, [string]$DestinationDir, [bool]$IsRoot)
         foreach ($entry in @(Get-ChildItem -LiteralPath $SourceDir -Force)) {
-            if ($IsRoot -and $entry.Name -ceq 'node_modules') { continue }
+            if ($entry.Name -ceq 'node_modules' -and ($IsRoot -or $SkipAllNodeModules)) { continue }
             $relative = [System.IO.Path]::GetRelativePath($sourceFull, $entry.FullName)
             if (($entry.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0) {
                 throw "profile copy: refusing reparse point '$relative'"
@@ -93,6 +96,30 @@ function Copy-AutoUpgradeProfileState {
         }
     }
     return $destinationFull
+}
+
+function Mount-AutoUpgradeProfileDependencies {
+    <#
+    .SYNOPSIS  Reuse a live profile's dependency tree from an isolated impact-domain copy.
+    .DESCRIPTION  Core impact profiles are copied without any node_modules tree. This
+                  creates one root junction to the live `node_modules`, so the candidate
+                  host loads the exact same installed plugins without duplicating gigabytes.
+                  Refuses to replace an existing path.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$SourceProfile,
+        [Parameter(Mandatory = $true)][string]$DestinationProfile
+    )
+
+    $sourceNodeModules = Join-Path $SourceProfile 'node_modules'
+    if (-not (Test-Path -LiteralPath $sourceNodeModules -PathType Container)) { return $false }
+    $destinationNodeModules = Join-Path $DestinationProfile 'node_modules'
+    if (Test-Path -LiteralPath $destinationNodeModules) {
+        throw "profile mount: destination node_modules already exists: $destinationNodeModules"
+    }
+    $target = [System.IO.Path]::GetFullPath($sourceNodeModules)
+    $null = New-Item -ItemType Junction -Path $destinationNodeModules -Target $target
+    return $true
 }
 
 function Set-AutoUpgradePnpmVirtualStore {
@@ -907,6 +934,7 @@ function Invoke-AutoUpgradeRetention {
 Export-ModuleMember -Function @(
     'Get-ProfileManifestFileNames'
     'Copy-AutoUpgradeProfileState'
+    'Mount-AutoUpgradeProfileDependencies'
     'Set-AutoUpgradePnpmVirtualStore'
     'New-AutoUpgradeSilentOverlay'
     'Get-AutoUpgradeState'

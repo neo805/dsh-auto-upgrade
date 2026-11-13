@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.12` (T0–T4 and the T7 Web/real-core acceptance delivered; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real production `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 production switch, and a Web RPC scan acceptance; T5-B is manual-only and T6 batch-enable is not complete) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.13` (T0–T7 delivered except the tool-level A/B matrix and Switch staged activation; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real production `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 production switch, Web RPC scan acceptance, code-enforced multi-profile core impact, and candidate bundle isolation; Switch staged activation remains open) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -10,8 +10,8 @@ with a rollback that needs no network and no reinstall.
 
 > **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and DSH-core
 > candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 production switch
-> work today; M1's tool-level probe matrix, code-enforced all-profile impact closure,
-> batch enable/disable, dual-end orchestration and scheduled self-upgrade remain planned.
+> work today; M1's tool-level probe matrix, Switch staged activation, dual-end
+> orchestration and scheduled self-upgrade remain planned.
 > The table below is the honest state, not the aspiration.
 
 ## What works today
@@ -20,7 +20,7 @@ with a rollback that needs no network and no reinstall.
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
 | Candidate build in an isolated home (own `node_modules`), shape check before and after gates, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
-| DSH-core candidate verification for a global-npm `packageRoot`: exact-version install into an isolated prefix, Node requirement read from the candidate's own `engines.node`, nested-closure/reparse checks, full profile clone, candidate shim, and a hard failure if **any** deployed bundle is skipped | ✅ isolated canary only |
+| DSH-core candidate verification for a global-npm `packageRoot`: exact-version install into an isolated prefix, Node requirement read from the candidate's own `engines.node`, nested-closure/reparse checks, full profile clone, candidate shim, and a hard failure if **any** deployed bundle is skipped | ✅ production `web` switched to 0.2.2-rc.2 |
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; base/candidate/quarantine identity is re-proven immediately before each rename, and compensation restores only a proven base | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
@@ -28,7 +28,9 @@ with a rollback that needs no network and no reinstall.
 | Per-action readiness: `Get-AutoUpgradeReadiness` returns a closed `ready / deny / model-required` envelope for the nine standard actions, and refuses unknown actions, unsupported schemas, missing facts or evaluation errors | ✅ |
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ isolated canary |
+| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ production `web` switched to 0.2.2-rc.2 |
+| Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied, dependency-mounted, dumped and booted; any failure blocks promotion and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
+| Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify; staged Switch activation ⏳ |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
@@ -43,7 +45,7 @@ completed a real production `web` switch to DSH `0.2.2-rc.2` (after disabling th
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **2,962 PowerShell assertions across 41 files plus 24 Node
+The T0–T7 tree is covered by **3,009 PowerShell assertions across 43 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
@@ -68,7 +70,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.12.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.13.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

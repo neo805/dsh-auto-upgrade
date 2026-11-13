@@ -252,6 +252,15 @@ try {
         }
     }
 
+    # ------------------------------------------------------------ merged config capture
+    $longConfig = ((1..400 | ForEach-Object { "- id: entry-$_`n  name: 'bundle-$_'" }) -join "`n")
+    $configText = With-Env @{ FAKE_CONFIG_TEXT = $longConfig } {
+        Get-AutoUpgradeConfigText -DshCommand $stub -Profile demo -DshHome $tmp
+    }
+    Assert-True $configText.Contains('id: entry-1') 'config: first entry is not truncated'
+    Assert-True $configText.Contains('id: entry-400') 'config: last entry is captured'
+    Assert-True ($configText.Length -gt 8192) 'config: capture exceeds the ordinary tail budget'
+
     # ------------------------------------------------------------ npm shim resolution
     # On this machine `Get-Command dsh` resolves to dsh.ps1. Start-Process cannot launch a
     # .ps1 ("not a valid Win32 application"), so the gate must prefer the sibling dsh.cmd.
