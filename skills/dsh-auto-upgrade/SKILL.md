@@ -67,9 +67,10 @@ core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖
 `$DSH_HOME/auto-upgrade/config.json` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile，
 跳过项会进入报告。需要定位“哪个插件会带崩新 core”时加 `-IsolateBundles`：它保留
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
-写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证，不是 Switch 的
-staged activation，也不能单独作为 AC-6/M2 证据。生产 Web 已在停用三个不兼容 bundle 后切到
-`0.2.2-rc.2`；不能拿这一步替代分批启用记录。
+写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务可在 Postcheck
+加 opt-in `-StagedActivation` 复用同一序列，但默认 Switch 路径仍未启用，两者都不能单独作为
+AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle 后切到 `0.2.2-rc.2`；不能拿
+这一步替代分批启用记录。
 
 ## 3. 逐目标过六道门
 

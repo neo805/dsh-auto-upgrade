@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.13` (T0–T7 delivered except the tool-level A/B matrix and Switch staged activation; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 switch in the test-shadow `web` profile, Web RPC scan acceptance, code-enforced multi-profile core impact, and candidate bundle isolation; Switch staged activation remains open) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.14` (T0–T7 delivered except the tool-level A/B matrix and default staged activation; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 switch in the test-shadow `web` profile, Web RPC scan acceptance, code-enforced multi-profile core impact, candidate bundle isolation, and opt-in `-StagedActivation`; the default Switch path does not yet run it) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -13,9 +13,10 @@ the update in an isolated home, gates it, and then switches by two directory ren
 with a rollback that needs no network and no reinstall.
 
 > **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and DSH-core
-> candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 production switch
-> work today; M1's tool-level probe matrix, Switch staged activation, dual-end
-> orchestration and scheduled self-upgrade remain planned.
+> candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 switch in the
+> shadow profile work today; opt-in Switch staged activation is available, while M1's
+> tool-level probe matrix, default staged activation, dual-end orchestration and scheduled
+> self-upgrade remain planned.
 > The table below is the honest state, not the aspiration.
 
 ## What works today
@@ -34,7 +35,8 @@ with a rollback that needs no network and no reinstall.
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.2 |
 | Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
-| Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify; staged Switch activation ⏳ |
+| Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify |
+| Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; default path still single-boot |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
@@ -49,7 +51,7 @@ completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling t
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **3,019 PowerShell assertions across 43 files plus 24 Node
+The T0–T7 tree is covered by **3,029 PowerShell assertions across 43 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
@@ -74,7 +76,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.13.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.14.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

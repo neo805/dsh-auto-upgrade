@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文描述 `0.1.2-rc.13` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 本文描述 `0.1.2-rc.14` 的现行实现契约与有意约束，不记录逐轮施工历史。
 > 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -279,7 +279,7 @@ pwsh -File test/ps/Run-All.ps1
 
 ## 10. R15 终态与宿主证据契约
 
-本节描述 `0.1.2-rc.13` 已具备的行为；第 1–9 节仍是总体契约。
+本节描述 `0.1.2-rc.14` 已具备的行为；第 1–9 节仍是总体契约。
 
 ### 10.1 判定层次与持久事实
 
@@ -324,7 +324,7 @@ pwsh -File test/ps/Run-All.ps1
 - registry 按 npmjs→npmmirror 回退且只缓存成功。plugin=npm-latest 与 core=highest-tag（含
   prerelease）暂时保留为两种显式 selectionPolicy；本轮不借原因码统一改变升级渠道。
 
-## 11. T5-B 多 profile 影响域与 T6 候选隔离（rc.13）
+## 11. T5-B 多 profile 影响域与 T6 候选隔离（rc.14）
 
 ### 11.1 配置与选择
 
@@ -354,9 +354,12 @@ pwsh -File test/ps/Run-All.ps1
 - `Invoke-AutoUpgradeStagedActivation` 把同一“全禁用 → 分批启用 → final”序列抽成不触碰
   宿主/路径的编排原语：调用方提供 `OverlayWriter` 与 `BootProbe`，helper 只返回
   `enabled/failed/probes/kept/inactive`。`BundleIsolation.Tests.ps1` 覆盖成功、失败拆单、
-  空启用集合与平台 keep-list；它不是 Switch 的 staged activation，Switch 接线仍未完成。
-- 该矩阵当前是**候选验证**，尚未接入 Switch 的两次 rename 前后 staged activation，因此不能
-  作为完整 AC-6/M2 证据。Desktop 不参与本机制。
+  空启用集合与平台 keep-list。
+- Switch 的 `-StagedActivation` 只在 core 事务的 Postcheck 中复用该原语：两次 rename 后先跑
+  全禁用基线，再按 ≤5 分批启用，最后才做常规 BootGate；每次 probe 都启动/清理独立宿主，证据
+  写入事务 `shadow/<txn>/staged/staged-activation.json`。失败使 Postcheck gate 失败并走既有
+  rollback。该开关是 opt-in，默认路径仍只有一次 BootGate，因此不是 AC-6 的默认闭环。
+- Desktop 不参与本机制。
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
   baseline、3 个批次和 final 中全部通过，`failed=[]`、`patchApplied=false`；该候选只做
   Verify，已 abort，未提升。同一轮 T5-B 包含 `corecanary`/`webaccept` 两个 web-boot

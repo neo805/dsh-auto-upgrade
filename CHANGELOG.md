@@ -4,12 +4,13 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
-## [0.1.2-rc.13] - 2026-11-13
+## [0.1.2-rc.14] - 2026-11-14
 
 T5-B/T6 candidate-impact and bundle-isolation work. Core verification can now enumerate every
 profile sharing the global npm core and gate each one, then optionally isolate the exact
-profile bundles that crash the candidate. This is candidate verification only; the Switch
-staged-activation sequence and full AC-6 rollout evidence remain open.
+profile bundles that crash the candidate. The staged sequence is also available inside core
+Switch Postcheck behind opt-in `-StagedActivation`; the default path and full AC-6 rollout
+evidence remain open.
 
 ### Added
 
@@ -37,11 +38,17 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
   entry maps are not truncated.
 - `Invoke-AutoUpgradeStagedActivation` factors the all-disabled → bounded batches → final
   probe sequence into a host-free orchestration primitive with injected overlay writer and
-  boot probe. It remains a building block; `Invoke-AutoUpgradeSwitch.ps1` is not wired to it.
+  boot probe.
+- `Invoke-AutoUpgradeSwitch.ps1 -StagedActivation` runs that sequence inside Postcheck after
+  the two renames for core transactions only: the promoted core profile is booted with all isolatable bundles disabled,
+  then in batches of at most five. Probe records are stored under the transaction's
+  `shadow/<txn>/staged/` directory. A failed stage fails Postcheck and follows the existing
+  rollback path. The flag is opt-in; a plain `-Confirm`/`-Postcheck` still performs only the
+  single boot gate.
 
 ### Verified
 
-- PowerShell: 3,019 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- PowerShell: 3,029 assertions across 43 files, 43/43 files passing; AST parsing is clean.
 - Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
 - Real core candidate `core-20261113215829-30c8f2` (`0.2.2-rc.3`) completed `-IsolateBundles`:
   16 isolatable bundles, baseline plus three batches plus final all passed, `failed=[]`,
@@ -64,9 +71,10 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
 
 ### Limits
 
-- The isolation matrix is not yet wired into `Invoke-AutoUpgradeSwitch.ps1` staged activation;
-  the real 0.2.2 switch still used the earlier all-stop→promote→restart path. Do not claim
-  full AC-6/M2 until that integration is implemented and exercised.
+- Staged activation is wired into Switch as an opt-in `-StagedActivation` flag; it is not the
+  default for every core switch, and it has not yet been exercised on a promoted 0.2.2
+  candidate. The real 0.2.2 switch used the earlier all-stop→promote→restart path. Do not
+  claim full AC-6/M2 until the default path runs this sequence and its evidence is reviewed.
 - Desktop remains Electron-managed and disabled; this release does not install into it.
 
 ## [0.1.2-rc.12] - 2026-11-13

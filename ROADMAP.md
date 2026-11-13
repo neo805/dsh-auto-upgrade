@@ -13,7 +13,7 @@ or explicitly retired; it must not be silently dropped from a release report.
   against the live profile. Inventory visibility proves a bundle mounted, not that a tool can be
   called. Implementation is intentionally paused. Until it lands, reports must say
   “dump+boot+inventory”, not “A/B passed”.
-- **DSH-core production rollout (M2: real switch done; staged activation open).** The same
+- **DSH-core production rollout (M2: real switch done; staged activation opt-in only).** The same
   transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
   test-shadow `web` after it disabled `dsh-lit-search`, `dsh-secret-scrub` and
   `dsh-agent-teams-concourse` and verified a 0-skip candidate. Postcheck passed and the normal
@@ -23,8 +23,10 @@ or explicitly retired; it must not be silently dropped from a release report.
   dependency-mounted, dump-gated and boot-gated, and a real `web --dump-config` maps all 16
   isolatable bundles. T6 now performs candidate isolation: disable all isolatable bundles,
   enable batches of ≤5, attribute failures down to single bundles, and persist only failed
-  bundles as `disabled: true`. Remaining work: wire the same T6 sequence into Switch staged
-  activation with automatic stop-all orchestration; a proven shared-Home Desktop/CLI
+  bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
+  core Postcheck as an opt-in after the two renames, but the default path does not run it and
+  it has not been exercised on a promoted 0.2.2 candidate. Remaining work: make the staged
+  sequence the default, add automatic stop-all orchestration; a proven shared-Home Desktop/CLI
   mixed-version policy; and a real Desktop transaction. Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.

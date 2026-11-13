@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.13`（T0–T7 除工具级 A/B 矩阵与 Switch staged activation 外已交付；DSH 基线已升到 `0.2.2-rc.2`；插件候选完整状态复制、core 路径与证据绑定、启动日志增量证据、宿主 RPC Postcheck 证据、`dsh-markitdown` 与 `clearai-dsh` 真实升级、测试影子 `web` 的 DSH 0.2.2-rc.2 切换、Web RPC 扫描实机验收、代码化多 profile core 影响域与候选 bundle 隔离；Switch staged activation 仍待接入）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.2-rc.14`（T0–T7 除工具级 A/B 矩阵与默认 staged activation 外已交付；DSH 基线已升到 `0.2.2-rc.2`；插件候选完整状态复制、core 路径与证据绑定、启动日志增量证据、宿主 RPC Postcheck 证据、`dsh-markitdown` 与 `clearai-dsh` 真实升级、测试影子 `web` 的 DSH 0.2.2-rc.2 切换、Web RPC 扫描实机验收、代码化多 profile core 影响域、候选 bundle 隔离与 opt-in `-StagedActivation`；默认 Switch 路径尚未启用该序列）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -11,8 +11,8 @@
 也不需要重装。
 
 > **开发中。** 当前是 `0.1.x`：只读扫描、插件与 DSH 本体候选流水线、可逆切换，以及真实的
-> 测试影子 `web` 的 DSH 0.2.2-rc.2 切换今天就能用；M1 的工具级探针矩阵、Switch 的 staged activation、
-> 双端编排与定时自更新仍是计划。下表是诚实的现状，不是愿景。
+> 测试影子 `web` 的 DSH 0.2.2-rc.2 切换今天就能用；Switch 的 opt-in staged activation 已可用，
+> 而 M1 的工具级探针矩阵、默认 staged activation、双端编排与定时自更新仍是计划。下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -30,7 +30,8 @@
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | DSH 本体经同一两次 rename 事务切换/回退：只移动 `packageRoot`，全局 shim 不动；提升后按 promotion 身份比对宿主；进程闸拒绝替换正在被 live 宿主执行的 `packageRoot` | ✅ 测试影子 web 已切换 0.2.2-rc.2 |
 | 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖；每个 profile 先过 bundle 层 dump 与 merged `--dump-config` 配置门，声明 `dsh-web-app` 的再追加 boot；headless-only 标为 config-only。任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
-| 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify；Switch staged activation ⏳ |
+| 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify |
+| Switch staged activation：`-StagedActivation` 仅对 core 事务，在两次 rename 后重复“全禁用 → 分批启用 → final”，probe 证据写入 `shadow/<txn>/staged/`，失败走 rollback | ✅ opt-in；默认路径仍是单次 boot |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
 | 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
@@ -44,7 +45,7 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在该 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-T0–T7 工作由 **3,019 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
+T0–T7 工作由 **3,029 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
 校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC
@@ -65,7 +66,7 @@ Postcheck 证据、`not-deployed` 扫描分类、执行器进程过滤与 runboo
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.13.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.14.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -182,9 +183,9 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 ## 已知边界
 
 - 插件一次只处理一个。DSH 本体升级/回退已在测试影子 `web` 实测：先在该 profile 停用三个
-  不兼容 bundle，再完成 0.2.2-rc.2 切换，随后两次插件升级已在新 core 上提交。分批启用/停用
-  与自动全停编排仍未完成，因此不宣称 M2 全形态完成。Desktop 应用更新与共享 Home 的混合
-  版本运行仍不在范围内（M3）。
+  不兼容 bundle，再完成 0.2.2-rc.2 切换，随后两次插件升级已在新 core 上提交。分批启用已接入
+  Switch 的 opt-in `-StagedActivation`，但默认切换路径尚未启用它，因此不宣称 M2 全形态完成。
+  Desktop 应用更新与共享 Home 的混合版本运行仍不在范围内（M3）。
 - 本体提升只接受已证明的 global-npm `packageRoot` 闭包；portable-runtime/Desktop 形态在
   闭包被证明前一律 fail-closed。Commit 在提升前使用 Verify 的 base 宿主身份，提升后使用
   记录的 promotion 宿主身份；revert 没有 promotion 身份，由 Postcheck 绑定。

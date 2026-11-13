@@ -43,6 +43,10 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnI
 # 2b) 若第 2 步未带 -Postcheck，可在 promoted 状态独立复验；失败会回滚
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
 
+# 2c) 仅 core 事务可选：两次 rename 后先跑“全禁用基线 -> 每批 <=5 启用 -> final”，
+#     再做常规 Postcheck boot。该开关是 opt-in；失败同样走 Postcheck 回滚路径。
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck -StagedActivation
+
 # 3) 只有 passed attestation 才允许提交；若要退回则运行 Restore
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -DshCommand <dsh-shim>
