@@ -15,7 +15,7 @@ or explicitly retired; it must not be silently dropped from a release report.
   “dump+boot+inventory”, not “A/B passed”.
 - **DSH-core production rollout (M2: real switch done; staged activation open).** The same
   transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
-  production `web` after the shadow profile disabled `dsh-lit-search`, `dsh-secret-scrub` and
+  test-shadow `web` after it disabled `dsh-lit-search`, `dsh-secret-scrub` and
   `dsh-agent-teams-concourse` and verified a 0-skip candidate. Postcheck passed and the normal
   host restarted with inventory 226/197; two plugin upgrades then committed on 0.2.2.
   T5-B now code-enforces enumeration of every profile sharing the same packageRoot, with

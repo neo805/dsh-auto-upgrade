@@ -4,10 +4,10 @@
 
 ## 1. 当前基线
 
-- **T0–T4 已完成，T5 基本完成，T6 部分完成**：T0 统一候选物化并让静音 overlay 只进入 boot；T1 修 core live-base 健康探针写入真实 profile 的路径错误，并强制 core Postcheck 的 `packageRoot` 与事务 `livePath` 同路径；T2 把启动日志证据改为 cursor + 增量；T3 在 Postcheck 中加入宿主 RPC inventory 证据、suite v4，并在 Promote 前拒绝同一 profile 的运行中宿主；T4 完成真实插件矩阵与生产 `web` 的 `dsh-markitdown 0.2.0 → 0.2.2` 升级、Postcheck、Commit，并在 0.2.2 上完成 `clearai-dsh 0.5.6 → 0.6.0`。
+- **T0–T4 已完成，T5 基本完成，T6 部分完成**：T0 统一候选物化并让静音 overlay 只进入 boot；T1 修 core live-base 健康探针写入真实 profile 的路径错误，并强制 core Postcheck 的 `packageRoot` 与事务 `livePath` 同路径；T2 把启动日志证据改为 cursor + 增量；T3 在 Postcheck 中加入宿主 RPC inventory 证据、suite v4，并在 Promote 前拒绝同一 profile 的运行中宿主；T4 完成真实插件矩阵与测试影子 `web` 的 `dsh-markitdown 0.2.0 → 0.2.2` 升级、Postcheck、Commit，并在 0.2.2 上完成 `clearai-dsh 0.5.6 → 0.6.0`。
 - 当前支持面仍是 **Windows + 单 Web profile**。Postcheck 的 v4 证据证明临时宿主能启动并回答 `pluginInventory/list`，不证明正常生产宿主重启后工具可调用，也不是工具级 A/B。`live-base` 继续保持 suite v3；validator 兼容 v3/v4。
-- **生产 `web` 的 DSH 本体已升到 0.2.2-rc.2**：先在影子 profile 停用三个不兼容 bundle，再用真实候选 `core-20261113073549-4df916` 完成停宿主→Promote→Postcheck→Commit；正常 web 重启后 inventory 226/197，`include:auto-upgrade-skill` 与 `include:markitdown` active。T5-C 已完成；T5-B 已代码化并完成真实运行（4 个影响 profile：2 个 web-boot、2 个 config-only）；T6 已用 rc.3 候选完成真实隔离矩阵（16 个可隔离 bundle、baseline/3 批/final 全通过、0 failed），但尚未接入 Switch 的 staged activation。
-- 生产 `web` profile 已在 0.2.2 上再次完成真实插件升级 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`），验证了 core 升级后的插件链路；`dsh-markitdown` 已是 0.2.2。
+- **测试影子 `web` 的 DSH 本体已升到 0.2.2-rc.2**：先在该 profile 停用三个不兼容 bundle，再用真实候选 `core-20261113073549-4df916` 完成停宿主→Promote→Postcheck→Commit；正常 web 重启后 inventory 226/197，`include:auto-upgrade-skill` 与 `include:markitdown` active。T5-C 已完成；T5-B 已代码化并完成真实运行（4 个影响 profile：2 个 web-boot、2 个 config-only）；T6 已用 rc.3 候选完成真实隔离矩阵（16 个可隔离 bundle、baseline/3 批/final 全通过、0 failed），但尚未接入 Switch 的 staged activation。
+- 测试影子 `web` profile 已在 0.2.2 上再次完成真实插件升级 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`），验证了 core 升级后的插件链路；`dsh-markitdown` 已是 0.2.2。
 - 官方插件更新的技术能力首发于 0.2.2-alpha.2、0.2.2-rc.1 正式宣布；其 in-place remove→install 不替代隔离候选、目录事务、离线回滚和可验证证据。本轮吸收会影响本项目正确性的宿主变化，但不复制官方安装路径。
 - 长期路线见 [`ROADMAP.md`](../ROADMAP.md)，现行契约见 [`TECHNICAL-DESIGN.md`](./TECHNICAL-DESIGN.md)，机器证据见 `MACHINE-EVIDENCE.md`（不提交 git）。
 
@@ -45,7 +45,7 @@ Promote preflight 解析 DSH 进程命令行中的 `--profile`、`bin.js` 后 sh
 
 #### T4：真实插件矩阵
 
-- `dsh-markitdown 0.2.0 → 0.2.2`：Verify → Promote → Postcheck（host RPC 217/190）→ Commit 全绿，txn `web-20261113003623-7c03cc`；生产 web 重启后 `include:markitdown` 为 active。
+- `dsh-markitdown 0.2.0 → 0.2.2`：Verify → Promote → Postcheck（host RPC 217/190）→ Commit 全绿，txn `web-20261113003623-7c03cc`；测试影子 web 重启后 `include:markitdown` 为 active。
 - `clearai-dsh 0.5.6 → 0.6.0`：0.2.1-rc.2 上曾因 `TARGET_BUNDLE_SKIPPED` 正确中止；core 切到 0.2.2-rc.2 后重新 Verify 通过，并完成 Promote → Postcheck → Commit。
 - `dsh-tool-ocr 0.1.3`：仍为 known `did-not-activate` 负例。
 - `@changfenhuang/dsh-genui 0.16.0`：缺客户端证据，继续 hold。
@@ -69,18 +69,18 @@ global-npm core 被多个 profile 共享。`scripts/Invoke-AutoUpgradeVerify.ps1
 
 ### 2.3 T6：core 全停与分批启用（候选隔离已完成；staged activation 未接入）
 
-`scripts/lib/AutoUpgrade.Isolation.psm1` 现在解析 `--dump-config` 的 entry 映射，先禁用 `@deepseek-ai/dsh-base`/`dsh-web-app` 之外的全部插件 bundle 作为基线，再按每批 ≤5 启用；失败批次拆到单个 bundle，若仍出现组合失败则保守停用整批。`scripts/Invoke-AutoUpgradeVerify.ps1 -TargetType Core -IsolateBundles` 用原生 `--patch` overlay 执行该矩阵，把最终失败 bundle 的 entry 写入候选 `cordis.patch.yml` 的 `disabled: true`，其余 bundle 保持启用，并重新 dump+boot。`test/ps/BundleIsolation.Tests.ps1` 覆盖映射、批次、失败归因、空启用集合与基线失败。真实 rc.3 候选 `core-20261113215829-30c8f2` 已完成：16 个可隔离 bundle，baseline + 3 批 + final 全部通过，`failed=[]`、`patchApplied=false`；该候选已 abort，未提升。该机制尚未接入 Switch 的两次 rename 前后 staged activation，因此仍不能宣称 AC-6/M2 全形态完成。
+`scripts/lib/AutoUpgrade.Isolation.psm1` 现在解析 `--dump-config` 的 entry 映射，先禁用 `@deepseek-ai/dsh-base`/`dsh-web-app` 之外的全部插件 bundle 作为基线，再按每批 ≤5 启用；失败批次拆到单个 bundle，若仍出现组合失败则保守停用整批。`scripts/Invoke-AutoUpgradeVerify.ps1 -TargetType Core -IsolateBundles` 用原生 `--patch` overlay 执行该矩阵，把最终失败 bundle 的 entry 写入候选 `cordis.patch.yml` 的 `disabled: true`，其余 bundle 保持启用，并重新 dump+boot。`test/ps/BundleIsolation.Tests.ps1` 覆盖映射、批次、失败归因、空启用集合与基线失败。真实 rc.3 候选 `core-20261113215829-30c8f2` 已完成：16 个可隔离 bundle，baseline + 3 批 + final 全部通过，`failed=[]`、`patchApplied=false`；该候选已 abort，未提升。另在测试影子 `web` 的当前 0.2.2-rc.2 core 上做了 live 编排演练：停宿主后用 native `--patch` 全禁用 16 个可隔离 bundle，再按 4 批（每批 ≤5）加 final 确认；6 次探测均为 HTTP 200、`failed=[]`，`auto-upgrade` 在最后一批启用。该演练证明“全停 → 分批启用 → 最终确认”的序列本身可行，但该机制尚未接入 Switch 的两次 rename 前后 staged activation，因此仍不能宣称 AC-6/M2 全形态完成。
 
 ### 2.4 T7：打包、实机阶梯与文档（Web/核心已验收；Desktop 待决）
 
 1. 已完成：Node 24/24、PowerShell 43/43 文件（3,013 assertions）、AST 14 个文件、双语文档契约与 `git diff --check` 均通过。
 2. 已完成：rc.11 候选打包 27 files 并安装到独立 `webaccept` profile；BootGate 通过（hostProbe 194/166），真实 RPC `session/create` + `skills/list` + 只读扫描 prompt 生成 `20261112-183134-311-scan.json`（completed，未升级、未切换）。rc.12 重新打包后已安装到 `web`/`webaccept`，并修复了升级后 pnpm `virtualStoreDir` 指向 shadow 路径导致的 `ERR_PNPM_UNEXPECTED_VIRTUAL_STORE`。
-3. 已完成真实 core 0.2.2：候选 `core-20261113073549-4df916` verified、0 skip；生产切换 committed，`dsh --version=0.2.2-rc.2`。rc.12 安装在正常宿主上复验 inventory 227/198，`include:auto-upgrade-skill` active。
+3. 已完成真实 core 0.2.2：候选 `core-20261113073549-4df916` verified、0 skip；测试影子 `web` 切换 committed，`dsh --version=0.2.2-rc.2`。rc.12 安装在正常宿主上复验 inventory 227/198，`include:auto-upgrade-skill` active。
 4. 已完成真实插件升级（0.2.2 上）：`dsh-markitdown 0.2.2`（txn `web-20261113003623-7c03cc`）与 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`）均 Promote→Postcheck→Commit；后者验证了 0.2.2 上插件升级链路。
-5. 已完成 rc.13 打包与安装：tarball `dsh-auto-upgrade-0.1.2-rc.13.tgz`（28 files，197,160 bytes，SHA-256 `B2E2D51E...`）安装到 `webaccept` 与生产 `web`；真实 `web --dump-config` 映射 16 个可隔离 bundle 到 entry（224 总 entry，206 个 core entry 不参与禁用），验证了 base/web-app keep-list 与 T6 entry 映射。真实 rc.3 候选 `core-20261113215829-30c8f2` 的 `-IsolateBundles` 完成 16/16、baseline+3 批+final 全通过，候选已 abort 未提升；T5-B 影响域真实包含 corecanary/webaccept（web-boot）与 headless/headlessaccept（config-only）。
+5. 已完成 rc.13 打包与安装：tarball `dsh-auto-upgrade-0.1.2-rc.13.tgz`（28 files，197,160 bytes，SHA-256 `B2E2D51E...`）安装到 `webaccept` 与测试影子 `web`；真实 `web --dump-config` 映射 16 个可隔离 bundle 到 entry（224 总 entry，206 个 core entry 不参与禁用），验证了 base/web-app keep-list 与 T6 entry 映射。真实 rc.3 候选 `core-20261113215829-30c8f2` 的 `-IsolateBundles` 完成 16/16、baseline+3 批+final 全通过，候选已 abort 未提升；T5-B 影响域真实包含 corecanary/webaccept（web-boot）与 headless/headlessaccept（config-only）。另在测试影子 `web` 当前 0.2.2-rc.2 上完成 live 6/6 分批启用演练（baseline + 4 批 + final，全部 HTTP 200，`failed=[]`，`auto-upgrade` 最后一批启用）；该演练仍不是 Switch 内部编排。
 6. Desktop：CLI 以 `profile "desktop" is managed exclusively by the Electron application` 拒绝安装；现有 `cordis.patch.yml` 已禁用 `auto-upgrade-skill`。不绕过 Electron 独占保护，等待出品人决定手工安装或保持 disabled；Desktop 依赖仍为 rc.11 之前的包。
 7. 文档已回写 README/README.zh、DEVELOPMENT-PLAN、TECHNICAL-DESIGN、ROADMAP、CHANGELOG；写明插件闭环、core 0.2.2、扫描 `not-deployed` 与宿主 guard 修复、T5-B/T6 的候选验证边界、工具级 A/B 仍未完成。
-8. 只在本地提交；push/tag 等待当次批准。生产 core 已在 0.2.2-rc.2，不做进一步切换；T6 的 staged activation 仍待接入 Switch。
+8. 只在本地提交；push/tag 等待当次批准。共享 global-npm core 已在 0.2.2-rc.2；测试影子 `web` 之后的 core 演练可直接进行，但不得触碰 Desktop 的 Electron 托管运行时。T6 的 staged activation 仍待接入 Switch。
 
 **T7 退出条件**：固定测试全绿、Web 安装/RPC 验收完成、Desktop 结论明确、文档与证据一致、工作树可审查。完成后停交出品人验收。
 
@@ -89,9 +89,9 @@ global-npm core 被多个 profile 共享。`scripts/Invoke-AutoUpgradeVerify.ps1
 | 里程碑 | 当前状态 | 退出条件 / 下一决策 |
 |---|---|---|
 | M0 只读骨架 | 已完成 | 历史交付见 CHANGELOG |
-| M1 单插件闭环 | **生产插件闭环已落地** | markitdown 真实升级/回退/证据通过；工具级 A/B 仍未完成，报告不得虚标 |
+| M1 单插件闭环 | **真实插件闭环已落地（测试影子 web）** | markitdown 真实升级/回退/证据通过；工具级 A/B 仍未完成，报告不得虚标 |
 | M1.1 事务、健康、Revert 与 readiness | 已实现并持续硬化 | T0–T3 增加候选完整性、core 路径、增量日志与宿主 inventory |
-| M2 本体单端 | **生产已切换 0.2.2；T6 分批未完整** | web 已停用三个不兼容 bundle 并完成真实切换；rc.3 候选隔离矩阵已真实通过（16/16），但尚未接入 Switch 的自动全停/分批启用，不能宣称 M2 全形态完成 |
+| M2 本体单端 | **测试影子 web 已切换 0.2.2；T6 分批未完整** | web 已停用三个不兼容 bundle 并完成真实切换；rc.3 候选隔离矩阵已真实通过（16/16），但尚未接入 Switch 的自动全停/分批启用，不能宣称 M2 全形态完成 |
 | M3 双端编排 | 未开工 | Web 先行、Desktop 预置、重启续测；动第 2 位版本需批准 |
 | M4 自更新 | 未开工 | N/N+1 握手与任务自举，不能借当前 executor readiness 宣称完成 |
 | M5 新装与配置 | 未开工 | 明文点名安装与自然语言配置 |
@@ -102,9 +102,9 @@ global-npm core 被多个 profile 共享。`scripts/Invoke-AutoUpgradeVerify.ps1
 
 1. 新功能与 bug 均先写能复现缺失/缺陷的红灯测试，再改生产代码；不得删断言或降低身份、owner、证据与隐私要求来求绿。
 2. 安全边界上的新鲜身份/内容重读不是天然冗余。优化前必须证明安全等价，并用调用计数、分配或墙钟测量收益。
-3. 验收顺序固定：标准化测试与打包 → Web 安装 → Web RPC 实机 → Desktop disabled 安装 → 出品人验收。真实生产切换、push、tag 均需当次明确批准。
+3. 验收顺序固定：标准化测试与打包 → Web 安装 → Web RPC 实机 → Desktop disabled 安装 → 出品人验收。`web` 是测试影子，针对它的安装、切换和停机演练无需逐次批准；Desktop（Electron 托管）、push、tag 仍需当次明确批准。
 4. 发现范围变化或新技术路线时先回到本计划和需求决策，不在施工中顺手扩面。
-5. 生产 core 不得在三个不兼容 bundle 仍启用时强行切换；任何“先切再修”的方案都需要单独的风险批准。
+5. 共享 global-npm core 不得在三个不兼容 bundle 仍启用时强行切换；任何“先切再修”的方案都需要单独的风险批准。Desktop 使用 Electron 自带 core，不受该 global-npm 切换影响。
 
 ## 5. 历史如何追溯
 

@@ -51,6 +51,11 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
   dependencies and mounts none.
 - Real `web --dump-config` contains 224 entries; all 16 isolatable bundles map to entry ids,
   while 206 core entries stay outside the disable set.
+- Real live staging rehearsal on the test-shadow `web` profile (current core `0.2.2-rc.2`):
+  with the host stopped, a native ordered `--patch` overlay disabled every isolatable plugin,
+  then enabled four batches of at most five plus a final confirmation; all six probes returned
+  HTTP 200, `failed=[]`, and `auto-upgrade` itself was enabled in the final batch. This is a
+  rehearsal of the staging sequence, not the Switch integration or an AC-6 production switch.
 - `test/ps/BundleIsolation.Tests.ps1` covers entry mapping, platform keep-list, batching,
   exact failing-bundle attribution, interaction fallback and baseline failure.
 
@@ -64,7 +69,7 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
 ## [0.1.2-rc.12] - 2026-11-13
 
 Plugin-upgrade delivery and the T0–T7 convergence work. This artifact supersedes the rc.11
-acceptance candidate, includes a real production switch to DSH 0.2.2-rc.2, two post-switch
+acceptance candidate, includes a real switch to DSH 0.2.2-rc.2 in the test-shadow `web` profile, two post-switch
 plugin upgrades, and the final scan/executor-guard fixes; batch enable/disable and
 code-enforced all-profile impact closure remain open. Submitted for producer acceptance.
 
@@ -108,10 +113,10 @@ code-enforced all-profile impact closure remain open. Submitted for producer acc
 
 ### Verified
 
-- Real production `web` upgrade: `dsh-markitdown` 0.2.0 → 0.2.2 through Verify, Promote,
+- Real test-shadow `web` upgrade: `dsh-markitdown` 0.2.0 → 0.2.2 through Verify, Promote,
   Postcheck (host RPC inventory 217 entries / 190 active) and Commit. The restarted host reports
   `include:markitdown` active. Transaction `web-20261113003623-7c03cc`.
-- Real production core switch: after the shadow `web` profile removed
+- Real test-shadow core switch: after the `web` profile removed
   `dsh-lit-search`, `dsh-secret-scrub` and `dsh-agent-teams-concourse` from
   `dsh.profile.bundles`, candidate `core-20261113073549-4df916` verified with 0 skipped
   bundles, `dsh --version` reported `0.2.2-rc.2`, Postcheck passed, and Commit completed.

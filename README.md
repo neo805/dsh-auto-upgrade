@@ -2,7 +2,11 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.13` (T0–T7 delivered except the tool-level A/B matrix and Switch staged activation; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real production `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 production switch, Web RPC scan acceptance, code-enforced multi-profile core impact, and candidate bundle isolation; Switch staged activation remains open) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.13` (T0–T7 delivered except the tool-level A/B matrix and Switch staged activation; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 switch in the test-shadow `web` profile, Web RPC scan acceptance, code-enforced multi-profile core impact, and candidate bundle isolation; Switch staged activation remains open) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+
+> **Environment note:** on this machine `web` is the developer's shadow target for
+> exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
+> switches performed against `web` do not touch Desktop's Electron-managed runtime.
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
@@ -20,7 +24,7 @@ with a rollback that needs no network and no reinstall.
 |---|---|
 | Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
 | Candidate build in an isolated home (own `node_modules`), shape check before and after gates, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
-| DSH-core candidate verification for a global-npm `packageRoot`: exact-version install into an isolated prefix, Node requirement read from the candidate's own `engines.node`, nested-closure/reparse checks, full profile clone, candidate shim, and a hard failure if **any** deployed bundle is skipped | ✅ production `web` switched to 0.2.2-rc.2 |
+| DSH-core candidate verification for a global-npm `packageRoot`: exact-version install into an isolated prefix, Node requirement read from the candidate's own `engines.node`, nested-closure/reparse checks, full profile clone, candidate shim, and a hard failure if **any** deployed bundle is skipped | ✅ test-shadow `web` switched to 0.2.2-rc.2 |
 | Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
 | Switch (two renames), rollback (reverse rename), commit; base/candidate/quarantine identity is re-proven immediately before each rename, and compensation restores only a proven base | ✅ |
 | Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
@@ -28,7 +32,7 @@ with a rollback that needs no network and no reinstall.
 | Per-action readiness: `Get-AutoUpgradeReadiness` returns a closed `ready / deny / model-required` envelope for the nine standard actions, and refuses unknown actions, unsupported schemas, missing facts or evaluation errors | ✅ |
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ production `web` switched to 0.2.2-rc.2 |
+| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.2 |
 | Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
 | Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify; staged Switch activation ⏳ |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
@@ -41,7 +45,7 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0). This release
-completed a real production `web` switch to DSH `0.2.2-rc.2` (after disabling three
+completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling three
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
@@ -59,7 +63,7 @@ The Desktop side is not covered by a real transaction yet.
 
 - Windows 10/11 with PowerShell 7.
 - A DSH install whose profile you want to maintain (developed and tested against
-  `0.2.1-rc.2` and `0.2.2-rc.2`; production `web` is now on `0.2.2-rc.2`;
+  `0.2.1-rc.2` and `0.2.2-rc.2`; test-shadow `web` is now on `0.2.2-rc.2`;
   `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
 - `pnpm` on `PATH` — the plugin candidate build installs into an isolated profile.
 - For a DSH-core candidate: a Node version satisfying the candidate's own `engines.node`, and
