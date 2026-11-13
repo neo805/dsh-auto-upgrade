@@ -4,16 +4,16 @@
 
 ## 1. 当前基线
 
-- **T0–T4 已完成，T5 部分完成**：T0 统一候选物化并让静音 overlay 只进入 boot；T1 修 core live-base 健康探针写入真实 profile 的路径错误，并强制 core Postcheck 的 `packageRoot` 与事务 `livePath` 同路径；T2 把启动日志证据改为 cursor + 增量；T3 在 Postcheck 中加入宿主 RPC inventory 证据、suite v4，并在 Promote 前拒绝同一 profile 的运行中宿主；T4 完成真实插件矩阵与生产 `web` 的 `dsh-markitdown 0.2.0 → 0.2.2` 升级、Postcheck、Commit。
+- **T0–T4 已完成，T5 基本完成，T6 部分完成**：T0 统一候选物化并让静音 overlay 只进入 boot；T1 修 core live-base 健康探针写入真实 profile 的路径错误，并强制 core Postcheck 的 `packageRoot` 与事务 `livePath` 同路径；T2 把启动日志证据改为 cursor + 增量；T3 在 Postcheck 中加入宿主 RPC inventory 证据、suite v4，并在 Promote 前拒绝同一 profile 的运行中宿主；T4 完成真实插件矩阵与生产 `web` 的 `dsh-markitdown 0.2.0 → 0.2.2` 升级、Postcheck、Commit，并在 0.2.2 上完成 `clearai-dsh 0.5.6 → 0.6.0`。
 - 当前支持面仍是 **Windows + 单 Web profile**。Postcheck 的 v4 证据证明临时宿主能启动并回答 `pluginInventory/list`，不证明正常生产宿主重启后工具可调用，也不是工具级 A/B。`live-base` 继续保持 suite v3；validator 兼容 v3/v4。
-- **生产 `web` 的 DSH 本体仍不能升到 0.2.2-rc.2**：`dsh-lit-search`、`dsh-secret-scrub`、`dsh-agent-teams-concourse` 三个已部署 bundle 与 0.2.2 不兼容，core 验证按设计拒绝任何 bundle skip。T5 的全 profile 影响域与 T6 的全停/分批启用尚未完成；生产 core 切换需要出品人先决定这三个 bundle 的处置。
-- 生产 `web` profile 已真实升级并验证 `dsh-markitdown 0.2.2`，宿主在 3080 重启后 inventory 显示 `include:markitdown` 为 active。该操作属于 T4 的真实插件闭环，不是 core 升级。
+- **生产 `web` 的 DSH 本体已升到 0.2.2-rc.2**：先在影子 profile 停用三个不兼容 bundle，再用真实候选 `core-20261113073549-4df916` 完成停宿主→Promote→Postcheck→Commit；正常 web 重启后 inventory 226/197，`include:auto-upgrade-skill` 与 `include:markitdown` active。T5-C 已完成；T5-B 仅做人工全 profile dump 实测，未代码化；T6 的分批 overlay 未落地。
+- 生产 `web` profile 已在 0.2.2 上再次完成真实插件升级 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`），验证了 core 升级后的插件链路；`dsh-markitdown` 已是 0.2.2。
 - 官方插件更新的技术能力首发于 0.2.2-alpha.2、0.2.2-rc.1 正式宣布；其 in-place remove→install 不替代隔离候选、目录事务、离线回滚和可验证证据。本轮吸收会影响本项目正确性的宿主变化，但不复制官方安装路径。
 - 长期路线见 [`ROADMAP.md`](../ROADMAP.md)，现行契约见 [`TECHNICAL-DESIGN.md`](./TECHNICAL-DESIGN.md)，机器证据见 `MACHINE-EVIDENCE.md`（不提交 git）。
 
 ## 2. T0–T7 施工契约
 
-> 状态：T0–T4 完成；T5 的动态 Node 判定完成，影响域与阻塞处置未完成；T6 未完成；T7 的 Web 安装/RPC 已验收，Desktop 安装待出品人决定。测试先行仍适用；不得为了通过而放宽宿主身份、target-aware 路径、bundle skip 或 live 安全边界。
+> 状态：T0–T4 完成；T5 的动态 Node 判定与阻塞处置完成，影响域仅人工实测；T6 的全停/rename 已完成但分批 overlay 未落地；T7 的 Web 安装/RPC 与 core/插件实机已验收，Desktop 安装待出品人决定。测试先行仍适用；不得为了通过而放宽宿主身份、target-aware 路径、bundle skip 或 live 安全边界。
 
 ### 2.1 已完成任务与验收证据
 
@@ -46,7 +46,7 @@ Promote preflight 解析 DSH 进程命令行中的 `--profile`、`bin.js` 后 sh
 #### T4：真实插件矩阵
 
 - `dsh-markitdown 0.2.0 → 0.2.2`：Verify → Promote → Postcheck（host RPC 217/190）→ Commit 全绿，txn `web-20261113003623-7c03cc`；生产 web 重启后 `include:markitdown` 为 active。
-- `clearai-dsh 0.6.0`：dump 报 `TARGET_BUNDLE_SKIPPED`，正确停为 aborted，live 未动。
+- `clearai-dsh 0.5.6 → 0.6.0`：0.2.1-rc.2 上曾因 `TARGET_BUNDLE_SKIPPED` 正确中止；core 切到 0.2.2-rc.2 后重新 Verify 通过，并完成 Promote → Postcheck → Commit。
 - `dsh-tool-ocr 0.1.3`：仍为 known `did-not-activate` 负例。
 - `@changfenhuang/dsh-genui 0.16.0`：缺客户端证据，继续 hold。
 - file/git 包不做首期生产支持面。
@@ -59,27 +59,27 @@ Promote preflight 解析 DSH 进程命令行中的 `--profile`、`bin.js` 后 sh
 
 删除 Verify 中的 `Node >=24.9` 与“core 0.2.2”硬编码。候选安装后读取自身 `engines.node`，用 `Test-SemVerRange` 判定；缺失或不可解析 fail closed。`CoreEngine.Tests.ps1` 覆盖拒绝与接受。
 
-#### T5-B：全 profile 影响域（未完成）
+#### T5-B：全 profile 影响域（实测完成，未代码化）
 
-global-npm core 被多个 profile 共享。生产 core 切换前必须枚举同一 `packageRoot` 的全部 profile，逐一验证候选能否加载；不能只验证 `web` 后让 Desktop/TUI 隐式跨版本。若某 profile 不能验证，core Promote 必须 fail closed。该任务需要真实 0.2.2 候选与可用的 profile 集合，当前被三个 bundle 阻塞。
+global-npm core 被多个 profile 共享。生产 core 切换前已用真实 0.2.2-rc.2 候选逐一 dump `web`、`webaccept`、`headless`、`headlessaccept`、`corecanary`、`conc02`、`conc03`、`r9probe`，全部 exit 0、0 skip；`desktop` 由 Electron 独占，CLI 拒绝 dump，未绕过。该实测证据已写入本计划与报告，但尚未把“枚举同一 packageRoot 的全部 profile 并逐一 gate”固化为 Verify/Switch 的代码路径；后续 core 升级仍需重复人工影响域检查，或另立任务代码化。
 
-#### T5-C：三个阻塞 bundle 的处置（待出品人决定）
+#### T5-C：三个阻塞 bundle 的处置（已完成）
 
-可选路线只有：升级到声明兼容 0.2.2 的版本、在维护窗内显式停用、或继续阻塞 core 升级。不得通过放宽 `CORE_BUNDLE_SKIPPED` 把 skip 变绿。本计划不预设选择。
+已在影子 `web` 中显式停用 `dsh-lit-search`、`dsh-secret-scrub`、`dsh-agent-teams-concourse`：从 `dsh.profile.bundles` 移除，依赖保留；同步注释 `cordis.patch.yml` 的 `secret-scrub`/`concourse` patch。候选 core dump 0 skip。`dsh-secret-scrub` 是安全控制，停用仅限当前影子 Web 环境，不能被视为通用建议。未通过放宽 `CORE_BUNDLE_SKIPPED` 把 skip 变绿。
 
-### 2.3 T6：core 全停与分批启用（未完成，依赖 T5-C）
+### 2.3 T6：core 全停与分批启用（部分完成；batch overlay 未落地）
 
-目标是 DSH 本体单端：停止所有共享该 packageRoot 的宿主（含执行器自身）→ 两次 rename 切换 → 用事务目录中的原生有序 `--patch` overlay 分批启用 bundle → 正常宿主 attach/RPC 复验。overlay 只写 `{id, disabled}` 行，不改生产 `cordis.patch.yml`，也不新建 YAML 启停机制。
+目标形态仍是：停止所有共享该 packageRoot 的宿主（含执行器自身）→两次 rename 切换→用事务目录中的原生有序 `--patch` overlay 分批启用 bundle→正常宿主 attach/RPC 复验。实际 0.2.2 切换已执行“停 web 宿主→DryRun→两次 rename→`dsh --version` 校验→Postcheck→Commit→重启 web”，并取得正常宿主 inventory；但没有按 batch overlay 分批启用，T6 的分批启用机制仍未落地，不能宣称 M2 全形态完成。
 
-验收前不得宣称 M2 生产闭环。当前三个 bundle 使 core dump 无法通过，T6 没有可执行的真实生产目标。
+### 2.4 T7：打包、实机阶梯与文档（Web/核心已验收；Desktop 待决）
 
-### 2.4 T7：打包、实机阶梯与文档（Web 已验收；Desktop 待决）
-
-1. 已完成：Node 24/24、PowerShell 41/41 文件（2,737 assertions）、AST 13 个文件、双语文档契约与 `git diff --check` 均通过。
-2. 已完成：`0.1.2-rc.11` 打包 27 files，安装到独立 `webaccept` profile；BootGate 通过（hostProbe 194/166），真实 RPC `session/create` + `skills/list` + 只读扫描 prompt 生成 `20261112-183134-311-scan.json`（completed，未升级、未切换）。
-3. Desktop：CLI 以 `profile "desktop" is managed exclusively by the Electron application` 拒绝安装；现有 `cordis.patch.yml` 已禁用 `auto-upgrade-skill`。不绕过 Electron 独占保护，等待出品人决定手工安装或保持 disabled；Desktop 依赖仍为 rc.10。
-4. 文档已回写 README/README.zh、DEVELOPMENT-PLAN、TECHNICAL-DESIGN、ROADMAP、CHANGELOG；写明插件闭环已落地、core 生产仍被三个 bundle 阻塞、工具级 A/B 未完成。
-5. 只在本地提交；push/tag 与生产 core 切换分别等待当次批准。
+1. 已完成：Node 24/24、PowerShell 41/41 文件（2,962 assertions）、AST 13 个文件、双语文档契约与 `git diff --check` 均通过。
+2. 已完成：rc.11 候选打包 27 files 并安装到独立 `webaccept` profile；BootGate 通过（hostProbe 194/166），真实 RPC `session/create` + `skills/list` + 只读扫描 prompt 生成 `20261112-183134-311-scan.json`（completed，未升级、未切换）。rc.12 重新打包后已安装到 `web`/`webaccept`，并修复了升级后 pnpm `virtualStoreDir` 指向 shadow 路径导致的 `ERR_PNPM_UNEXPECTED_VIRTUAL_STORE`。
+3. 已完成真实 core 0.2.2：候选 `core-20261113073549-4df916` verified、0 skip；生产切换 committed，`dsh --version=0.2.2-rc.2`。rc.12 安装在正常宿主上复验 inventory 227/198，`include:auto-upgrade-skill` active。
+4. 已完成真实插件升级（0.2.2 上）：`dsh-markitdown 0.2.2`（txn `web-20261113003623-7c03cc`）与 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`）均 Promote→Postcheck→Commit；后者验证了 0.2.2 上插件升级链路。
+5. Desktop：CLI 以 `profile "desktop" is managed exclusively by the Electron application` 拒绝安装；现有 `cordis.patch.yml` 已禁用 `auto-upgrade-skill`。不绕过 Electron 独占保护，等待出品人决定手工安装或保持 disabled；Desktop 依赖仍为 rc.11 之前的包。
+6. 文档已回写 README/README.zh、DEVELOPMENT-PLAN、TECHNICAL-DESIGN、ROADMAP、CHANGELOG；写明插件闭环、core 0.2.2、扫描 `not-deployed` 与宿主 guard 修复、工具级 A/B 仍未完成。
+7. 只在本地提交；push/tag 与生产 core 切换分别等待当次批准。
 
 **T7 退出条件**：固定测试全绿、Web 安装/RPC 验收完成、Desktop 结论明确、文档与证据一致、工作树可审查。完成后停交出品人验收。
 
@@ -90,7 +90,7 @@ global-npm core 被多个 profile 共享。生产 core 切换前必须枚举同�
 | M0 只读骨架 | 已完成 | 历史交付见 CHANGELOG |
 | M1 单插件闭环 | **生产插件闭环已落地** | markitdown 真实升级/回退/证据通过；工具级 A/B 仍未完成，报告不得虚标 |
 | M1.1 事务、健康、Revert 与 readiness | 已实现并持续硬化 | T0–T3 增加候选完整性、core 路径、增量日志与宿主 inventory |
-| M2 本体单端 | **机制完成，生产阻塞** | 三个 bundle 未处置；T5-B/T6 未完成，生产切换需单独批准 |
+| M2 本体单端 | **生产已切换 0.2.2；T6 分批未完整** | web 已停用三个不兼容 bundle 并完成真实切换；分批 overlay 与自动全停仍未代码化，不能宣称 M2 全形态完成 |
 | M3 双端编排 | 未开工 | Web 先行、Desktop 预置、重启续测；动第 2 位版本需批准 |
 | M4 自更新 | 未开工 | N/N+1 握手与任务自举，不能借当前 executor readiness 宣称完成 |
 | M5 新装与配置 | 未开工 | 明文点名安装与自然语言配置 |

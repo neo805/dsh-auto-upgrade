@@ -13,15 +13,15 @@ or explicitly retired; it must not be silently dropped from a release report.
   against the live profile. Inventory visibility proves a bundle mounted, not that a tool can be
   called. Implementation is intentionally paused. Until it lands, reports must say
   “dump+boot+inventory”, not “A/B passed”.
-- **DSH-core production rollout (M2 mechanism complete, production blocked).** The same
-  transaction now supports `targetKind=core`, and a real `0.2.1-rc.2 → 0.2.2-rc.2` upgrade,
-  Commit, independent Revert and Revert Commit completed in an isolated global-npm
-  prefix/home. Production `web` is not promotable: `dsh-lit-search`, `dsh-secret-scrub` and
-  `dsh-agent-teams-concourse` are incompatible with 0.2.2-rc.2, and a single skipped bundle
-  remains a hard failure. Remaining work: T5-B enumerate every profile sharing the same
-  packageRoot; T5-C decide the fate of the three bundles; T6 stop-all/staged `--patch`
-  activation; a proven shared-Home Desktop/CLI mixed-version policy; and an on-machine
-  process-guard exercise. Do not report “production DSH upgraded”.
+- **DSH-core production rollout (M2: real switch done; staged activation open).** The same
+  transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
+  production `web` after the shadow profile disabled `dsh-lit-search`, `dsh-secret-scrub` and
+  `dsh-agent-teams-concourse` and verified a 0-skip candidate. Postcheck passed and the normal
+  host restarted with inventory 226/197; two plugin upgrades then committed on 0.2.2.
+  Remaining work: T5-B code-enforced enumeration of every profile sharing the same packageRoot
+  (manual dumps passed for all non-Desktop profiles); T6 staged `--patch` batch activation and
+  automatic stop-all orchestration; a proven shared-Home Desktop/CLI mixed-version policy; and
+  a real Desktop transaction. Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and

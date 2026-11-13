@@ -28,8 +28,13 @@ if ([string]::IsNullOrWhiteSpace($spec)) {
     exit 7
 }
 $version = if ($spec -match '^\d+\.\d+\.\d+') { $Matches[0] } else { '1.1.0' }
-$packageDir = Join-Path $cwd 'node_modules\demo-plugin'
+$nodeModules = Join-Path $cwd 'node_modules'
+$packageDir = Join-Path $nodeModules 'demo-plugin'
 New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
+Set-Content -LiteralPath (Join-Path $nodeModules '.modules.yaml') -Value (@{
+        nodeLinker = 'hoisted'
+        virtualStoreDir = (Join-Path $nodeModules '.pnpm')
+    } | ConvertTo-Json -Compress) -Encoding utf8
 Set-Content -LiteralPath (Join-Path $packageDir 'package.json') -Value (@{
         name = 'demo-plugin'; version = $version
     } | ConvertTo-Json -Compress) -Encoding utf8

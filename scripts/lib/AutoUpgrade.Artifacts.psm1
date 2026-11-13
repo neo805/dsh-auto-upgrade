@@ -95,6 +95,32 @@ function Copy-AutoUpgradeProfileState {
     return $destinationFull
 }
 
+function Set-AutoUpgradePnpmVirtualStore {
+    <#
+    .SYNOPSIS  Point a candidate's pnpm metadata at the post-promotion profile path.
+    .DESCRIPTION  pnpm records `virtualStoreDir` as an absolute path in
+                  `node_modules/.modules.yaml`. A candidate built under the shadow directory
+                  would otherwise keep pointing there after the directory is renamed, and the
+                  next `dsh plugin add` fails with ERR_PNPM_UNEXPECTED_VIRTUAL_STORE. With the
+                  hoisted linker no package link depends on that path, so retargeting the
+                  metadata before promotion is sufficient and keeps the rename atomic.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [Parameter(Mandatory = $true)][string]$VirtualStoreDir
+    )
+    if ([string]::IsNullOrWhiteSpace($VirtualStoreDir)) { throw 'pnpm metadata: virtual store directory is required' }
+    $metadataPath = Join-Path (Join-Path $ProfilePath 'node_modules') '.modules.yaml'
+    if (-not (Test-Path -LiteralPath $metadataPath -PathType Leaf)) { return $false }
+    $metadata = Get-Content -LiteralPath $metadataPath -Raw | ConvertFrom-Json -AsHashtable
+    if (-not $metadata.Contains('virtualStoreDir') -or [string]::IsNullOrWhiteSpace([string]$metadata['virtualStoreDir'])) {
+        return $false
+    }
+    $metadata['virtualStoreDir'] = [System.IO.Path]::GetFullPath($VirtualStoreDir)
+    Write-TextAtomic -Path $metadataPath -Text ((ConvertTo-Json -InputObject $metadata -Depth 20) + "`n")
+    return $true
+}
+
 function New-AutoUpgradeSilentOverlay {
     <#
     .SYNOPSIS  Write an ordered native loader overlay that disables external side effects.
@@ -881,6 +907,7 @@ function Invoke-AutoUpgradeRetention {
 Export-ModuleMember -Function @(
     'Get-ProfileManifestFileNames'
     'Copy-AutoUpgradeProfileState'
+    'Set-AutoUpgradePnpmVirtualStore'
     'New-AutoUpgradeSilentOverlay'
     'Get-AutoUpgradeState'
     'Set-AutoUpgradeStateValues'

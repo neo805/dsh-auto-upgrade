@@ -598,6 +598,11 @@ try {
                 throw "candidate install failed (exit $($installRun.exitCode)): $tail"
             }
         }
+        # pnpm writes an absolute virtualStoreDir into node_modules/.modules.yaml.
+        # Retarget it to the live profile before promotion; otherwise the next plugin add
+        # fails with ERR_PNPM_UNEXPECTED_VIRTUAL_STORE. No metadata is a no-op.
+        $null = Set-AutoUpgradePnpmVirtualStore -ProfilePath $candidateProfile `
+            -VirtualStoreDir (Join-Path $liveProfile 'node_modules\.pnpm')
 
         $expectedFailureCode = 2
         $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `

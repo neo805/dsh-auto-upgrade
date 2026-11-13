@@ -103,6 +103,28 @@ function Get-NpmDistTags {
     }
 }
 
+function Get-ProfileDeployedBundleSet {
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+
+    $manifestPath = Join-Path $ProfilePath 'package.json'
+    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
+        return [pscustomobject]@{ known = $false; names = @() }
+    }
+    try {
+        $manifest = Get-Content -LiteralPath $manifestPath -Raw -ErrorAction Stop | ConvertFrom-Json -ErrorAction Stop
+    } catch {
+        return [pscustomobject]@{ known = $false; names = @() }
+    }
+    if ($null -eq $manifest.dsh -or $null -eq $manifest.dsh.profile -or
+        $null -eq $manifest.dsh.profile.PSObject.Properties['bundles']) {
+        return [pscustomobject]@{ known = $false; names = @() }
+    }
+    $names = @($manifest.dsh.profile.bundles |
+        ForEach-Object { [string]$_ } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+    return [pscustomobject]@{ known = $true; names = $names }
+}
+
 function Get-HighestTagVersion {
     param([AllowNull()]$Tags)
 
@@ -227,6 +249,7 @@ try {
         $hostUnknownSeen = $false
 
         $skippedNames = @($gate.skippedBundles | ForEach-Object { [string]$_.name })
+        $deployedBundles = Get-ProfileDeployedBundleSet -ProfilePath $profileDir
         $hostObservable = -not [bool]$gate.timedOut -and [string]::IsNullOrWhiteSpace([string]$gate.error)
         foreach ($dep in $deps) {
             $compat = Test-PluginCompatibility -Dependency $dep -DshVersion $dsh.version
@@ -248,8 +271,11 @@ try {
             }
 
             $hostSkipped = $hostObservable -and ($skippedNames -contains [string]$dep.name)
+            $hostDeployed = -not $deployedBundles.known -or ($deployedBundles.names -contains [string]$dep.name)
             $hostStatus = if (-not $hostObservable) {
                 'unknown'
+            } elseif (-not $hostDeployed) {
+                'not-deployed'
             } elseif ($hostSkipped) {
                 'skipped'
             } else {
@@ -263,6 +289,8 @@ try {
             }
             $evidenceStatus = if (-not $hostObservable) {
                 'unavailable'
+            } elseif ($hostStatus -eq 'not-deployed') {
+                'not-observed'
             } elseif ($hostStatus -eq 'skipped') {
                 if ($gateKind -eq 'compatible') { 'conflict' } elseif ($gateKind -eq 'mismatch') { 'consistent' } else { 'not-comparable' }
             } else {
@@ -277,7 +305,10 @@ try {
                 'unknown' { if ($unknownKind -eq 'no-declaration') { 'hold' } else { 'pending' } }
                 default { 'hold' }
             }
-            if ($evidenceStatus -eq 'conflict' -or $evidenceStatus -eq 'unavailable') {
+            if ($hostStatus -eq 'not-deployed') {
+                $decision = 'hold'
+                $evidenceReason = $null
+            } elseif ($evidenceStatus -eq 'conflict' -or $evidenceStatus -eq 'unavailable') {
                 $decision = 'pending'
             } elseif ($hostStatus -eq 'skipped' -and $compat.gate -eq 'unknown') {
                 $decision = 'pending'
@@ -305,7 +336,10 @@ try {
 
             $all = @($compat.reasons)
             $why = if ($all.Count -le 3) { $all -join '; ' } else { ($all[0..2] -join '; ') + " (+$($all.Count - 3) more)" }
-            if ($evidenceStatus -eq 'conflict') {
+            if ($hostStatus -eq 'not-deployed') {
+                # Installed but not listed in profile.bundles: the host never loads it, so
+                # no runtime-vs-declaration conflict can exist and no upgrade decision is due.
+            } elseif ($evidenceStatus -eq 'conflict') {
                 $hostSkippedThisBundle = $hostStatus -eq 'skipped'
                 $conflictDetail = if ($hostSkippedThisBundle) {
                     'host dump skipped this exact bundle, so offline compatibility cannot be confirmed'

@@ -2,17 +2,17 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.2-rc.11` (T0–T4 delivered, T7 Web acceptance passed; DSH baseline `0.2.1-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, a real production `dsh-markitdown` upgrade, isolated DSH 0.2.2-rc.2 verification, and a Web RPC scan acceptance; T5-B/T6 and core production rollout remain blocked by three incompatible bundles) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.2-rc.12` (T0–T4 and the T7 Web/real-core acceptance delivered; DSH baseline now `0.2.2-rc.2`; complete plugin-profile candidate copy, core-path/evidence binding, incremental boot logs, host-RPC Postcheck evidence, real production `dsh-markitdown` and `clearai-dsh` upgrades, real DSH 0.2.2-rc.2 production switch, and a Web RPC scan acceptance; T5-B is manual-only and T6 batch-enable is not complete) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
 the update in an isolated home, gates it, and then switches by two directory renames —
 with a rollback that needs no network and no reinstall.
 
-> **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and isolated
-> DSH-core candidate pipelines, and the reversible switch work today; M1's tool-level probe
-> matrix, production DSH-core rollout for an incompatible profile, dual-end orchestration
-> and scheduled self-upgrade remain planned. The table below is the honest state, not the
-> aspiration.
+> **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and DSH-core
+> candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 production switch
+> work today; M1's tool-level probe matrix, code-enforced all-profile impact closure,
+> batch enable/disable, dual-end orchestration and scheduled self-upgrade remain planned.
+> The table below is the honest state, not the aspiration.
 
 ## What works today
 
@@ -39,23 +39,26 @@ with a rollback that needs no network and no reinstall.
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0). This release
-also completed a real production `web` upgrade of `dsh-markitdown` 0.2.0 → 0.2.2, including
-Postcheck inventory evidence and Commit.
-The T0–T7 tree is covered by **2,737 PowerShell assertions across 41 files plus 24 Node
+completed a real production `web` switch to DSH `0.2.2-rc.2` (after disabling three
+incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
+and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
+Commit.
+The T0–T7 tree is covered by **2,962 PowerShell assertions across 41 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
-boot-log evidence, host-RPC Postcheck evidence and runbook contracts to the R15 durable
-`closed-unverified` retry, owner-aware terminal recovery, Preview-or-Apply Postchecks, DSH 0.2.2
-bundle-skip/startup evidence, registry fallback with explicit selection policies, reparse
-rejection, retention shape validation and TEMP redaction. It retains the R14/R13 recovery,
-evidence, redaction and retention coverage, plus the earlier candidate/live-base drift, recovery,
-timeout and deployment tests. The Desktop side is not covered by a real transaction yet.
+boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
+process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
+owner-aware terminal recovery, Preview-or-Apply Postchecks, DSH 0.2.2 bundle-skip/startup
+evidence, registry fallback with explicit selection policies, reparse rejection, retention shape
+validation and TEMP redaction. It retains the R14/R13 recovery, evidence, redaction and retention
+coverage, plus the earlier candidate/live-base drift, recovery, timeout and deployment tests.
+The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
 
 - Windows 10/11 with PowerShell 7.
 - A DSH install whose profile you want to maintain (developed and tested against
-  `0.2.1-rc.2`; a real 0.2.2-rc.2 core candidate was verified and switched in an isolated
-  canary; `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
+  `0.2.1-rc.2` and `0.2.2-rc.2`; production `web` is now on `0.2.2-rc.2`;
+  `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
 - `pnpm` on `PATH` — the plugin candidate build installs into an isolated profile.
 - For a DSH-core candidate: a Node version satisfying the candidate's own `engines.node`, and
   `npm` available next to the resolved node.
@@ -65,14 +68,14 @@ timeout and deployment tests. The Desktop side is not covered by a real transact
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.11.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.12.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
 # 3) stage the update in an isolated home and gate it (production untouched)
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
-  -Profile web -Plugin clearai-dsh -Spec 0.5.6
+  -Profile web -Plugin clearai-dsh -Spec 0.6.0
 
 # 4) stop the host, preview, switch and write the Postcheck attestation
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
@@ -106,9 +109,12 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshH
   -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Commit
 ```
 
-The core verifier refuses a candidate that skips **any** deployed bundle. That is why the
-current production `web` profile is not a valid 0.2.2 target yet: `dsh-lit-search`,
-`dsh-secret-scrub` and `dsh-agent-teams-concourse` are incompatible with 0.2.2-rc.2.
+The core verifier refuses a candidate that skips **any** deployed bundle. On this machine the
+shadow `web` profile therefore disabled `dsh-lit-search`, `dsh-secret-scrub` and
+`dsh-agent-teams-concourse` before the 0.2.2-rc.2 switch; those packages remain installed as
+dependencies and the scan now reports them as `not-deployed`, not as runtime conflicts.
+Disabling `dsh-secret-scrub` is a deliberate shadow-environment tradeoff, not a general
+recommendation.
 
 The switch does **not** stop the host for you: a running DSH keeps its files open, so
 stop it first. `-Postcheck` starts a short-lived host on the new live profile, probes it,
@@ -197,10 +203,12 @@ thing the version gate rejects on upgrade day.
 
 ## Known limits
 
-- A plugin update covers one plugin at a time. DSH-core upgrade/revert is implemented and
-  proven against an isolated global-npm canary; it is not yet promotable for this machine's
-  production `web` profile, whose three bundles are incompatible with 0.2.2-rc.2. Desktop
-  application updates and shared-Home mixed-version operation remain out of scope (M3).
+- A plugin update covers one plugin at a time. DSH-core upgrade/revert is now proven on the
+  real `web` profile: three incompatible bundles were disabled in that shadow profile, the
+  core was switched to `0.2.2-rc.2`, and two plugin upgrades were then committed on the new
+  core. Batch enable/disable and automatic full-host orchestration are still not complete, so
+  M2 is not claimed in its full form. Desktop application updates and shared-Home mixed-version
+  operation remain out of scope (M3).
 - Core promotion intentionally accepts only a proven global-npm `packageRoot` closure. A
   portable-runtime/Desktop installation shape fails closed until its closure is verified.
   Commit uses the verified base host identity before promotion and the recorded promotion

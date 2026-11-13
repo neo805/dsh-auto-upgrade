@@ -220,11 +220,18 @@ try {
     $scanProfile = Join-Path $scanHome 'profiles\demo'
     New-Item -ItemType Directory -Force -Path $scanProfile | Out-Null
     $names = @('compatible-skipped', 'compatible-clear', 'mismatch-skipped', 'mismatch-clear', 'unknown-skipped')
+    $dormant = 'dormant-clear'
     $dependencies = [ordered]@{}
     foreach ($name in $names) { $dependencies[$name] = '1.0.0' }
-    Set-Content -LiteralPath (Join-Path $scanProfile 'package.json') -Value (@{ name = 'demo'; dependencies = $dependencies } | ConvertTo-Json -Depth 5) -Encoding utf8
+    $dependencies[$dormant] = '1.0.0'
+    $manifest = [ordered]@{
+        name        = 'demo'
+        dependencies = $dependencies
+        dsh         = @{ profile = @{ bundles = $names } }
+    }
+    Set-Content -LiteralPath (Join-Path $scanProfile 'package.json') -Value ($manifest | ConvertTo-Json -Depth 8) -Encoding utf8
     Set-Content -LiteralPath (Join-Path $scanProfile 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
-    foreach ($name in $names) {
+    foreach ($name in @($names + $dormant)) {
         $packageDir = Join-Path $scanProfile "node_modules\$name"
         New-Item -ItemType Directory -Force -Path $packageDir | Out-Null
         $manifest = [ordered]@{ name = $name; version = '1.0.0' }
@@ -254,7 +261,8 @@ try {
         @('compatible-clear', 'not-skipped', 'consistent', 'hold'),
         @('mismatch-skipped', 'skipped', 'consistent', 'pending'),
         @('mismatch-clear', 'not-skipped', 'conflict', 'pending'),
-        @('unknown-skipped', 'skipped', 'not-comparable', 'pending')
+        @('unknown-skipped', 'skipped', 'not-comparable', 'pending'),
+        @($dormant, 'not-deployed', 'not-observed', 'hold')
     )
     foreach ($row in $matrix) {
         $dep = Find-Dependency $scanReport $row[0]
@@ -273,6 +281,7 @@ try {
     Assert-Match $loadedConflict.why 'host loaded this exact bundle' 'scan-host: observed load explains the conflict'
     Assert-Match (@($loadedConflict.options) -join ' ') '进候选实测' 'scan-host: observed load points at candidate evidence, not a skip check'
     Assert-True (@($scanReport.pending | Where-Object { $_.item -eq 'unknown-skipped' -and $_.reasonKind -eq 'host-skipped' }).Count -eq 1) 'scan-host: unknown declaration plus observed skip enters pending'
+    Assert-True (@($scanReport.pending | Where-Object { $_.item -eq $dormant }).Count -eq 0) 'scan-host: undeployed dependency is not treated as a loaded bundle'
     $compatibleSkip = Find-Dependency $scanReport 'compatible-skipped'
     Assert-Equal 'ok' $compatibleSkip.gate 'scan-host: conflict does not rewrite the offline gate'
     $mismatchSkip = Find-Dependency $scanReport 'mismatch-skipped'

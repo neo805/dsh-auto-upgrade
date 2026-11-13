@@ -1119,6 +1119,21 @@ function Get-AutoUpgradeProfileNamesFromCommandLine {
     return @($names | Select-Object -Unique)
 }
 
+function Test-AutoUpgradeHostProcessCandidate {
+    param([AllowNull()][string]$Name, [AllowNull()][string]$CommandLine)
+    if ([string]::IsNullOrWhiteSpace($Name)) { return $true }
+    if ($Name -eq 'cmd.exe') { return $false }
+    if ($Name -eq 'DeepSeek Harness.exe') {
+        # The Electron executor wraps shell commands; its command line can quote a
+        # `dsh web` invocation it is not itself running. Only the desktop-host
+        # bootstrap (no -Command wrapper) owns the profile.
+        if ($CommandLine -match '(?i)dsh-subprocess-local[\\/]lib[\\/]runner\.js') { return $false }
+        if ($CommandLine -match '(?i)\s-Command(?:\s|$)') { return $false }
+        return $true
+    }
+    return $Name -eq 'node.exe'
+}
+
 function Get-AutoUpgradeProfileTargetProcessProblems {
     <#
     .SYNOPSIS  Refuse a profile swap while a host is still using that profile.
@@ -1138,7 +1153,7 @@ function Get-AutoUpgradeProfileTargetProcessProblems {
         try {
             $Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object {
                     $_.ProcessId -ne $PID -and
-                    $_.Name -in @('node.exe', 'cmd.exe', 'DeepSeek Harness.exe') -and
+                    $_.Name -in @('node.exe', 'DeepSeek Harness.exe') -and
                     -not [string]::IsNullOrWhiteSpace([string]$_.CommandLine)
                 })
         } catch {
@@ -1149,7 +1164,9 @@ function Get-AutoUpgradeProfileTargetProcessProblems {
     foreach ($process in @($Processes)) {
         $processId = [int](Get-RecordField -Record $process -Name 'ProcessId')
         if ($processId -eq $PID) { continue }
+        $processName = [string](Get-RecordField -Record $process -Name 'Name')
         $commandLine = [string](Get-RecordField -Record $process -Name 'CommandLine')
+        if (-not (Test-AutoUpgradeHostProcessCandidate -Name $processName -CommandLine $commandLine)) { continue }
         $names = @(Get-AutoUpgradeProfileNamesFromCommandLine -CommandLine $commandLine)
         if ($names -contains $profileName) {
             $problems.Add("profile '$profileName' is in use by PID $processId; stop that host before promoting the profile")
@@ -1187,8 +1204,9 @@ function Get-AutoUpgradeCoreTargetProcessProblems {
         }
         $processes = @($inventory | Where-Object {
                 $_.ProcessId -ne $PID -and
-                $_.Name -in @('node.exe', 'cmd.exe', 'DeepSeek Harness.exe') -and
+                $_.Name -in @('node.exe', 'DeepSeek Harness.exe') -and
                 -not [string]::IsNullOrWhiteSpace([string]$_.CommandLine) -and
+                (Test-AutoUpgradeHostProcessCandidate -Name ([string]$_.Name) -CommandLine ([string]$_.CommandLine)) -and
                 ([System.Text.RegularExpressions.Regex]::Replace(([string]$_.CommandLine).Replace('/', '\'), '\\{2,}', '\')).ToLowerInvariant().Contains($needle)
             })
     } catch {

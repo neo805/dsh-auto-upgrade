@@ -4,10 +4,12 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
-## [0.1.2-rc.11] - 2026-11-13
+## [0.1.2-rc.12] - 2026-11-13
 
-Plugin-upgrade delivery and the T0–T7 convergence work. This artifact is submitted for
-producer acceptance; core production rollout remains blocked on the three bundles named below.
+Plugin-upgrade delivery and the T0–T7 convergence work. This artifact supersedes the rc.11
+acceptance candidate, includes a real production switch to DSH 0.2.2-rc.2, two post-switch
+plugin upgrades, and the final scan/executor-guard fixes; batch enable/disable and
+code-enforced all-profile impact closure remain open. Submitted for producer acceptance.
 
 ### Added
 
@@ -36,28 +38,47 @@ producer acceptance; core production rollout remains blocked on the three bundle
   `>=24.9`/“core 0.2.2” text is gone.
 - Promote preflight rejects a profile while a DSH process for the same profile is running.
   Shorthand (`dsh web`), `--profile <name>`, `--profile=<name>`, `bin.js` shorthand and
-  `profiles\<name>` command lines are recognised; `dsh plugin` is not a host.
+  `profiles\<name>` command lines are recognised; `dsh plugin` is not a host. `cmd.exe`
+  launchers and the Electron executor's `dsh-subprocess-local` wrapper are ignored, so a
+  nested command string cannot masquerade as a live host.
+- Scan reads `dsh.profile.bundles`: a dependency that remains installed but is no longer
+  deployed is reported as `hostStatus=not-deployed` with `evidenceStatus=not-observed` and does
+  not enter `pending` as a runtime conflict.
+- Plugin verification retargets the candidate's pnpm `virtualStoreDir` to the post-promotion
+  profile path before the swap. This fixes `ERR_PNPM_UNEXPECTED_VIRTUAL_STORE`, which previously
+  left every promoted profile unable to run `dsh plugin add` because its metadata still pointed
+  into the old shadow directory.
 
 ### Verified
 
 - Real production `web` upgrade: `dsh-markitdown` 0.2.0 → 0.2.2 through Verify, Promote,
   Postcheck (host RPC inventory 217 entries / 190 active) and Commit. The restarted host reports
   `include:markitdown` active. Transaction `web-20261113003623-7c03cc`.
-- `clearai-dsh` 0.6.0 correctly failed at dump with `TARGET_BUNDLE_SKIPPED` and was aborted
-  without touching live. `dsh-tool-ocr` 0.1.3 remains the known `did-not-activate` negative;
-  GenUI 0.16.0 remains held for missing client evidence.
-- A real 0.2.2-rc.2 core candidate still verifies in an isolated global-npm prefix/home.
-  Production `web` core upgrade remains blocked by `dsh-lit-search`, `dsh-secret-scrub` and
-  `dsh-agent-teams-concourse`; no skip was waived.
+- Real production core switch: after the shadow `web` profile removed
+  `dsh-lit-search`, `dsh-secret-scrub` and `dsh-agent-teams-concourse` from
+  `dsh.profile.bundles`, candidate `core-20261113073549-4df916` verified with 0 skipped
+  bundles, `dsh --version` reported `0.2.2-rc.2`, Postcheck passed, and Commit completed.
+  The normal web host restarted with host inventory 226 entries / 197 active.
+- Real post-switch plugin upgrade: `clearai-dsh` 0.5.6 → 0.6.0 verified, promoted,
+  postchecked and committed on 0.2.2 (txn `web-20261113081412-c38877`); the restarted host
+  serves 3080 and the installed manifest is 0.6.0.
+- rc.12 was installed into both `webaccept` and the live `web` profile. The live host runs
+  DSH `0.2.2-rc.2` with `dsh-auto-upgrade` rc.12; its inventory probe reports 227 entries /
+  198 active and `include:auto-upgrade-skill` active. The rc.10 → rc.12 upgrade was also the
+  real reproduction of the pnpm virtual-store defect and its fix.
+- `dsh-tool-ocr` 0.1.3 remains the known `did-not-activate` negative; GenUI 0.16.0 remains
+  held for missing client evidence.
+- The earlier `clearai-dsh` 0.6.0 target-skip result was specific to 0.2.1-rc.2; on 0.2.2 it
+  now verifies. The scan no longer mislabels disabled-but-installed bundles as loaded.
 
 ### Tests
 
 - Node: 24/24.
-- PowerShell: 2,737 assertions across 41 files, 41/41 files passing; AST parsing is clean
+- PowerShell: 2,962 assertions across 41 files, 41/41 files passing; AST parsing is clean
   (13 scripts/modules).
 - The packed surface now includes `AutoUpgrade.HostProbe.psm1`; the deliberate file-count
   baseline is 27.
-- `0.1.2-rc.11` was installed into the independent `webaccept` profile and booted with a host
+- The rc.11 acceptance candidate was installed into the independent `webaccept` profile and booted with a host
   inventory probe (194 entries / 166 active); a real Web RPC session created via
   `session/create`, listed both skills, and ran a read-only scan prompt that produced
   `20261112-183134-311-scan.json`. Desktop install was refused by the CLI because the profile

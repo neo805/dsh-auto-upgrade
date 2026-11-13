@@ -36,6 +36,8 @@ try {
     Assert-True (@($installLog.arguments) -contains 'install' -and @($installLog.arguments) -contains '--ignore-scripts' -and @($installLog.arguments) -contains '--prefer-offline') 'install: pnpm received the controlled arguments'
     Assert-Equal '1.1.0' (Get-Content -LiteralPath (Join-Path $candidateProfile 'package.json') -Raw | ConvertFrom-Json).dependencies.'demo-plugin' 'install: candidate manifest was rewritten'
     Assert-Match (Get-Content -LiteralPath (Join-Path $candidateProfile 'node_modules\demo-plugin\package.json') -Raw) '"version":"1\.1\.0"' 'install: package was materialised in the candidate'
+    $candidateModules = Get-Content -LiteralPath (Join-Path $candidateProfile 'node_modules\.modules.yaml') -Raw | ConvertFrom-Json
+    Assert-Equal ([System.IO.Path]::GetFullPath((Join-Path $profileDir 'node_modules\.pnpm'))) ([System.IO.Path]::GetFullPath([string]$candidateModules.virtualStoreDir)) 'install: pnpm virtual store points at the post-promotion profile'
 
     # ------------------------------------------------------------ switch without confirm is refused
     $refused = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId)
@@ -48,6 +50,8 @@ try {
     Assert-Equal 0 $s.code 'switch: exit 0'
     Assert-Equal 'promoted' $sj.phase 'switch: phase promoted'
     Assert-Equal '1.1.0' (Get-Content -LiteralPath (Join-Path $profileDir 'package.json') -Raw | ConvertFrom-Json).dependencies.'demo-plugin' 'switch: live replaced by the installed candidate'
+    $liveModules = Get-Content -LiteralPath (Join-Path $profileDir 'node_modules\.modules.yaml') -Raw | ConvertFrom-Json
+    Assert-Equal ([System.IO.Path]::GetFullPath((Join-Path $profileDir 'node_modules\.pnpm'))) ([System.IO.Path]::GetFullPath([string]$liveModules.virtualStoreDir)) 'switch: pnpm virtual store remains valid after promotion'
     $quarantine = Join-Path $fixtureHome "auto-upgrade\quarantine\$($vj.txnId)\original"
     Assert-File (Join-Path $quarantine 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'switch: original quarantined'
 

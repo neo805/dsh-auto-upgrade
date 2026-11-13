@@ -30,9 +30,11 @@ try {
     # ------------------------------------------------------------ synthetic process inventory
     $record = [pscustomobject]@{ targetKind = 'profile'; profile = 'web'; livePath = 'C:\home\profiles\web' }
     $processes = @(
-        [pscustomobject]@{ ProcessId = 111; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" web --no-open' }
-        [pscustomobject]@{ ProcessId = 222; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" plugin --profile web why x' }
-        [pscustomobject]@{ ProcessId = 333; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" --profile tui' }
+        [pscustomobject]@{ ProcessId = 111; Name = 'node.exe'; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" web --no-open' }
+        [pscustomobject]@{ ProcessId = 222; Name = 'node.exe'; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" plugin --profile web why x' }
+        [pscustomobject]@{ ProcessId = 333; Name = 'node.exe'; CommandLine = 'node "C:\npm\@deepseek-ai\dsh\lib\bin.js" --profile tui' }
+        [pscustomobject]@{ ProcessId = 666; Name = 'cmd.exe'; CommandLine = 'cmd.exe /c set DSH_PROFILE=web&& dsh web --no-open' }
+        [pscustomobject]@{ ProcessId = 777; Name = 'DeepSeek Harness.exe'; CommandLine = '"C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe" "...\dsh-subprocess-local\lib\runner.js" -- "pwsh.exe" -NoProfile -Command "dsh web --no-open"' }
     )
     $problems = @(Get-AutoUpgradeProfileTargetProcessProblems -Record $record -Processes $processes)
     Assert-Equal 1 $problems.Count 'live-host: exactly the live web host blocks the profile swap'
@@ -49,6 +51,8 @@ try {
     $coreProcesses = @(
         [pscustomobject]@{ ProcessId = 444; Name = 'node.exe'; CommandLine = 'node "C:\npm\\node_modules\@deepseek-ai\dsh\lib\bin.js" web --no-open' }
         [pscustomobject]@{ ProcessId = 555; Name = 'node.exe'; CommandLine = 'node "C:\other\node_modules\@deepseek-ai\dsh\lib\bin.js" web' }
+        [pscustomobject]@{ ProcessId = 666; Name = 'cmd.exe'; CommandLine = 'cmd.exe /c node "C:\npm\node_modules\@deepseek-ai\dsh\lib\bin.js" web' }
+        [pscustomobject]@{ ProcessId = 777; Name = 'DeepSeek Harness.exe'; CommandLine = '"C:\Program Files\DeepSeek Harness\DeepSeek Harness.exe" "...\dsh-subprocess-local\lib\runner.js" -- "pwsh.exe" -Command "node C:\npm\node_modules\@deepseek-ai\dsh\lib\bin.js web"' }
     )
     $coreProblems = @(Get-AutoUpgradeCoreTargetProcessProblems -Record ([pscustomobject]@{ targetKind = 'core'; livePath = 'C:\npm\node_modules\@deepseek-ai\dsh' }) -Processes $coreProcesses)
     Assert-Equal 1 $coreProblems.Count 'live-host: a core host with doubled separators is detected'
