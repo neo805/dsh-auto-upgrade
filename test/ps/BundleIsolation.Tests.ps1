@@ -98,6 +98,24 @@ try {
     Assert-Equal 'dsh-markitdown,dsh-palimpsest' (@($split.active) -join ',') 'isolation: active bundles are tested'
     Assert-Equal 'dsh-notification' (@($split.inactive) -join ',') 'isolation: declared-but-disabled bundle is reported inactive'
 
+    $overlays = [System.Collections.Generic.List[object]]::new()
+    $staged = Invoke-AutoUpgradeStagedActivation -ConfigText $configText -Bundles @(
+        '@deepseek-ai/dsh-base', 'dsh-markitdown', '@scope/pkg', '@deepseek-ai/dsh-web-app'
+    ) -BatchSize 2 -OverlayWriter {
+        param([string[]]$EntryIds)
+        $overlays.Add(@($EntryIds))
+        return "overlay-$($overlays.Count).yml"
+    } -BootProbe {
+        param([string[]]$PatchPaths)
+        return @($PatchPaths).Count -le 1
+    }
+    Assert-Equal 'dsh-markitdown,@scope/pkg' (@($staged.enabled) -join ',') 'staged: every isolatable bundle is enabled after the matrix'
+    Assert-Equal '@deepseek-ai/dsh-base,@deepseek-ai/dsh-web-app' (@($staged.kept) -join ',') 'staged: platform keep-list is reported'
+    Assert-Equal 3 (@($staged.probes).Count) 'staged: baseline + one batch + final are recorded'
+    Assert-Equal 1 ($overlays.Count) 'staged: only the all-disabled baseline needs an overlay'
+    Assert-True (@($overlays[0]) -contains 'include:markitdown') 'staged: baseline disables an isolatable entry'
+    Assert-True (@($overlays[0]) -contains 'scoped-tools') 'staged: baseline disables every isolatable entry'
+
     $empty = $null
     try { $null = ConvertFrom-AutoUpgradeConfigText -Text 'not yaml' } catch { $empty = $_.Exception.Message }
     Assert-Match $empty 'no entries' 'isolation: a config without entries fails closed'

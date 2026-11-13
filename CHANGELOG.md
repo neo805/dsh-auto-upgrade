@@ -35,10 +35,13 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
   the candidate profile patch, and re-runs dump+boot with every other bundle enabled.
 - `Get-AutoUpgradeConfigText` captures the full merged config (not the 8 KB process tail) so
   entry maps are not truncated.
+- `Invoke-AutoUpgradeStagedActivation` factors the all-disabled → bounded batches → final
+  probe sequence into a host-free orchestration primitive with injected overlay writer and
+  boot probe. It remains a building block; `Invoke-AutoUpgradeSwitch.ps1` is not wired to it.
 
 ### Verified
 
-- PowerShell: 3,013 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- PowerShell: 3,019 assertions across 43 files, 43/43 files passing; AST parsing is clean.
 - Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
 - Real core candidate `core-20261113215829-30c8f2` (`0.2.2-rc.3`) completed `-IsolateBundles`:
   16 isolatable bundles, baseline plus three batches plus final all passed, `failed=[]`,

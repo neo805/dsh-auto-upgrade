@@ -274,6 +274,53 @@ function Invoke-AutoUpgradeBundleIsolation {
     }
 }
 
+function Invoke-AutoUpgradeStagedActivation {
+    <#
+    .SYNOPSIS  Prove a live profile boots with every isolatable bundle staged in bounded batches.
+    .DESCRIPTION  Pure orchestration around Invoke-AutoUpgradeBundleIsolation. The caller
+                  supplies the overlay writer and the boot probe, so this function never
+                  knows how a host is started or where live state lives. The baseline
+                  disables every isolatable bundle; each batch re-enables at most five.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$ConfigText,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Bundles,
+        [ValidateRange(1, 5)][int]$BatchSize = 5,
+        [Parameter(Mandatory = $true)][scriptblock]$OverlayWriter,
+        [Parameter(Mandatory = $true)][scriptblock]$BootProbe
+    )
+
+    $entries = @(ConvertFrom-AutoUpgradeConfigText -Text $ConfigText)
+    $isolatable = Get-AutoUpgradeIsolatableBundles -Bundles $Bundles
+    $groups = Get-AutoUpgradeBundleEntryGroups -Entries $entries -Bundles @($isolatable.bundles)
+    $selection = Split-AutoUpgradeIsolationBundles -Bundles @($isolatable.bundles) -MissingBundles @($groups.missing)
+    $active = @($selection.active)
+    $allBundleIds = @($groups.mapped | ForEach-Object { @($_.ids) })
+    $hasSchedule = @($entries | Where-Object { [string]$_.id -eq 'schedule' }).Count -gt 0
+
+    $probe = {
+        param([string[]]$enabledBundles)
+        $enabledIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles $enabledBundles
+        $disabledIds = Get-AutoUpgradeDisabledEntryIds -AllEntryIds $allBundleIds -EnabledEntryIds $enabledIds
+        $overlayIds = @($disabledIds)
+        if ($hasSchedule) { $overlayIds = @('schedule') + $overlayIds }
+        $patchPaths = @()
+        if ($overlayIds.Count -gt 0) {
+            $patchPaths = @(& $OverlayWriter $overlayIds)
+        }
+        return [bool](& $BootProbe $patchPaths)
+    }
+
+    $result = Invoke-AutoUpgradeBundleIsolation -Bundles $active -Groups $groups -BatchSize $BatchSize -Probe $probe
+    return [pscustomobject]@{
+        enabled   = @($result.enabled)
+        failed    = @($result.failed)
+        probes    = @($result.probes)
+        kept      = @($isolatable.kept)
+        inactive  = @($selection.inactive)
+    }
+}
+
 Export-ModuleMember -Function @(
     'ConvertFrom-AutoUpgradeConfigText'
     'Get-AutoUpgradeBundleEntryGroups'
@@ -283,4 +330,5 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeIsolationEntryIds'
     'Get-AutoUpgradeDisabledEntryIds'
     'Invoke-AutoUpgradeBundleIsolation'
+    'Invoke-AutoUpgradeStagedActivation'
 )

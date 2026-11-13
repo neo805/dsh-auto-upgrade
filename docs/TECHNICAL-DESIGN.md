@@ -351,6 +351,10 @@ pwsh -File test/ps/Run-All.ps1
   探测，若单独健康的 bundle 组合仍失败，则保守停用整批。最后必须用已验证集合再启动一次。
 - 失败 bundle 的 entry 以 `disabled: true` 写入候选 profile 的 `cordis.patch.yml`，其余
   bundle 保持启用；报告记录 `coreIsolation`。
+- `Invoke-AutoUpgradeStagedActivation` 把同一“全禁用 → 分批启用 → final”序列抽成不触碰
+  宿主/路径的编排原语：调用方提供 `OverlayWriter` 与 `BootProbe`，helper 只返回
+  `enabled/failed/probes/kept/inactive`。`BundleIsolation.Tests.ps1` 覆盖成功、失败拆单、
+  空启用集合与平台 keep-list；它不是 Switch 的 staged activation，Switch 接线仍未完成。
 - 该矩阵当前是**候选验证**，尚未接入 Switch 的两次 rename 前后 staged activation，因此不能
   作为完整 AC-6/M2 证据。Desktop 不参与本机制。
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
