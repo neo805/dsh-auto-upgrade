@@ -335,7 +335,12 @@ pwsh -File test/ps/Run-All.ps1
   `coreImpact.selection.excluded` 及原因，不能从报告里消失。
 - 影响 profile 不复制依赖树：`Copy-AutoUpgradeProfileState -SkipAllNodeModules` 复制状态，
   `Mount-AutoUpgradeProfileDependencies` 把 live `node_modules` 以 junction 挂入候选。
-  任一影响 profile 的 dump 或 boot 失败/降级，core 候选都不能 `readyToPromote`。
+  每个 profile 先跑 bundle-layer dump，再跑 merged `--dump-config` 配置门（`Get-AutoUpgradeConfigText`），
+  只有声明 `@deepseek-ai/dsh-web-app` 的 profile 才追加 boot。没有 web-app 的 headless profile
+  标为 `runtime=config-only`：它证明配置层可加载，不证明 HTTP 运行时，也不伪称 boot 通过。
+  注释-only 的 `cordis.patch.yml` 会被 merged config 门拒绝（YAML null 不是顶层数组）；这类
+  旧测试 profile 必须显式进入 `coreImpact.skipProfiles`。任一影响 profile 的 dump/config/boot
+  失败或降级，core 候选都不能 `readyToPromote`。
 
 ### 11.2 候选 bundle 隔离
 
@@ -348,3 +353,8 @@ pwsh -File test/ps/Run-All.ps1
   bundle 保持启用；报告记录 `coreIsolation`。
 - 该矩阵当前是**候选验证**，尚未接入 Switch 的两次 rename 前后 staged activation，因此不能
   作为完整 AC-6/M2 证据。Desktop 不参与本机制。
+- 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
+  baseline、3 个批次和 final 中全部通过，`failed=[]`、`patchApplied=false`；该候选只做
+  Verify，已 abort，未提升。同一轮 T5-B 包含 `corecanary`/`webaccept` 两个 web-boot
+  和 `headless`/`headlessaccept` 两个 config-only；`conc02`/`conc03`/`r9probe`/`coreprobe`
+  是显式配置跳过，Desktop 以 Electron 独占排除。

@@ -172,14 +172,16 @@ function Get-AutoUpgradeIsolationEntryIds {
             if (-not $ids.Contains([string]$id)) { $ids.Add([string]$id) }
         }
     }
-    return @($ids)
+    # Return an array even when no bundle is enabled. `@($emptyList)` would enumerate to
+    # $null and the caller would pass a null value to a mandatory array parameter.
+    return ,@($ids.ToArray())
 }
 
 function Get-AutoUpgradeDisabledEntryIds {
     <# .SYNOPSIS Entry ids outside the enabled set, in original order. #>
     param(
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$AllEntryIds,
-        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$EnabledEntryIds
+        [Parameter(Mandatory = $true)][AllowNull()][AllowEmptyCollection()][string[]]$AllEntryIds,
+        [Parameter(Mandatory = $true)][AllowNull()][AllowEmptyCollection()][string[]]$EnabledEntryIds
     )
 
     $enabled = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
@@ -188,7 +190,7 @@ function Get-AutoUpgradeDisabledEntryIds {
     foreach ($id in @($AllEntryIds)) {
         if (-not $enabled.Contains([string]$id)) { $disabled.Add([string]$id) }
     }
-    return @($disabled)
+    return ,@($disabled.ToArray())
 }
 
 function Invoke-AutoUpgradeBundleIsolation {

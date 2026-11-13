@@ -561,25 +561,54 @@ try {
                 $null = Copy-AutoUpgradeProfileState -SourceProfile $impact.path -DestinationProfile $impactProfile -SkipAllNodeModules
                 $mounted = Mount-AutoUpgradeProfileDependencies -SourceProfile $impact.path -DestinationProfile $impactProfile
                 $impactDump = Invoke-DumpGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome -RequireNoSkippedBundles
+
+                # `--dump-default-config` does not parse the profile's own patch overlay.
+                # A config-only profile (no dsh-web-app) still has to prove its merged
+                # config loads: a comment-only cordis.patch.yml parses as null and fails
+                # here even though the bundle-layer dump succeeds.
+                $impactConfig = [ordered]@{ gate = 'dump-config'; ok = $false; status = 'failed'; durationMs = 0; error = $null }
+                try {
+                    $null = Get-AutoUpgradeConfigText -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome -TimeoutMs 60000
+                    $impactConfig.ok = $true
+                    $impactConfig.status = 'passed'
+                } catch {
+                    $impactConfig.error = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message
+                }
+
+                $impactRuntime = Get-AutoUpgradeCoreImpactRuntime -Bundles @($impact.bundles)
                 $impactBoot = $null
-                if (-not $NoBoot -and $impactDump.ok) {
-                    # No silent overlay here: `schedule` is not present in every base
-                    # profile, and a missing patch id would degrade a valid boot. These
-                    # impact copies are short-lived and are not the user-facing profile.
-                    $impactBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome `
-                        -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                if (-not $NoBoot -and $impactDump.ok -and $impactConfig.ok) {
+                    if ($impactRuntime -eq 'web-boot') {
+                        # No silent overlay here: `schedule` is not present in every base
+                        # profile, and a missing patch id would degrade a valid boot. These
+                        # impact copies are short-lived and are not the user-facing profile.
+                        $impactBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome `
+                            -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                    } else {
+                        # Headless profiles have no HTTP server. The merged config gate is
+                        # the strongest evidence available without inventing a web URL.
+                        $impactBoot = [pscustomobject]@{
+                            gate       = 'runtime'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0
+                            note       = $null; url = $null; status = 'config-only'; marker = $false; durationMs = 0
+                            error      = $null; reason = 'profile has no @deepseek-ai/dsh-web-app; configuration-only evidence'
+                            hostExecutable = $null; degraded = $false; reasonCode = $null
+                            targetBundle = $null; targetStatus = $null; skippedBundles = @(); startupLogs = @()
+                        }
+                    }
                 }
                 $impactGates.Add([ordered]@{
                         profile      = $impact.name
                         path         = $impact.path
                         bundles      = @($impact.bundles)
+                        runtime      = $impactRuntime
                         nodeModules  = if ($mounted) { 'live-junction' } else { 'absent' }
                         dump         = ConvertTo-GateEvidence -Gate $impactDump
+                        config       = $impactConfig
                         boot         = if ($impactBoot) { ConvertTo-GateEvidence -Gate $impactBoot } else {
                             [ordered]@{
                                 gate = 'start'; ok = $false; exitCode = $null; timedOut = $false; warnings = 0
                                 note = $null; url = $null; status = 'skipped'; marker = $false; durationMs = 0
-                                error = $null; reason = if ($NoBoot) { 'NoBoot rehearsal' } else { 'dump gate failed' }
+                                error = $null; reason = if ($NoBoot) { 'NoBoot rehearsal' } elseif (-not $impactDump.ok) { 'dump gate failed' } else { 'config gate failed' }
                             }
                         }
                     })
@@ -726,10 +755,12 @@ try {
     $impactDegraded = $false
     foreach ($impactGate in @($impactGates)) {
         $impactDump = $impactGate['dump']
+        $impactConfig = $impactGate['config']
         $impactBoot = $impactGate['boot']
         if (-not [bool]$impactDump['ok']) { $impactPassed = $false }
+        if (-not [bool]$impactConfig['ok']) { $impactPassed = $false }
         if (-not $NoBoot -and -not [bool]$impactBoot['ok']) { $impactPassed = $false }
-        if ([bool]$impactDump['degraded'] -or [bool]$impactBoot['degraded']) { $impactDegraded = $true }
+        if ([bool]$impactDump['degraded'] -or [bool]$impactConfig['degraded'] -or [bool]$impactBoot['degraded']) { $impactDegraded = $true }
     }
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok)) -and $impactPassed
     $gateDegraded = [bool]$dumpGate.degraded -or ($null -ne $bootGate -and [bool]$bootGate.degraded) -or $impactDegraded
@@ -760,11 +791,13 @@ try {
     if (-not $gatePassed) {
         $txn.phase = 'failed'
         $failedImpact = @($impactGates | Where-Object {
-                -not [bool]$_['dump']['ok'] -or (-not $NoBoot -and -not [bool]$_['boot']['ok'])
+                -not [bool]$_['dump']['ok'] -or -not [bool]$_['config']['ok'] -or (-not $NoBoot -and -not [bool]$_['boot']['ok'])
             }) | Select-Object -First 1
         $txn.error = if ($failedImpact) {
             if (-not [bool]$failedImpact['dump']['ok']) {
                 "impact profile '$($failedImpact['profile'])' dump gate: $($failedImpact['dump']['error'])"
+            } elseif (-not [bool]$failedImpact['config']['ok']) {
+                "impact profile '$($failedImpact['profile'])' config gate: $($failedImpact['config']['error'])"
             } else {
                 "impact profile '$($failedImpact['profile'])' boot gate: $($failedImpact['boot']['error'])"
             }

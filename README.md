@@ -29,7 +29,7 @@ with a rollback that needs no network and no reinstall.
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
 | DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ production `web` switched to 0.2.2-rc.2 |
-| Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied, dependency-mounted, dumped and booted; any failure blocks promotion and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
+| Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
 | Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify; staged Switch activation ⏳ |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
@@ -45,7 +45,7 @@ completed a real production `web` switch to DSH `0.2.2-rc.2` (after disabling th
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **3,009 PowerShell assertions across 43 files plus 24 Node
+The T0–T7 tree is covered by **3,013 PowerShell assertions across 43 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,

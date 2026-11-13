@@ -27,7 +27,7 @@
 | 回滚后复验：Restore、Switch Rollback 与自动回滚把恢复后的原版作为 `scene=live-base` 探活，返回物理/健康/总耗时；健康失败时写 ATTENTION，不宣称生产可用 | ✅ |
 | Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
 | DSH 本体经同一两次 rename 事务切换/回退：只移动 `packageRoot`，全局 shim 不动；提升后按 promotion 身份比对宿主；进程闸拒绝替换正在被 live 宿主执行的 `packageRoot` | ✅ 生产 web 已切换 0.2.2-rc.2 |
-| 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖、逐一 dump+boot；任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
+| 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖；每个 profile 先过 bundle 层 dump 与 merged `--dump-config` 配置门，声明 `dsh-web-app` 的再追加 boot；headless-only 标为 config-only。任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
 | 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify；Switch staged activation ⏳ |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
@@ -42,7 +42,7 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在影子 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-T0–T7 工作由 **3,009 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
+T0–T7 工作由 **3,013 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
 校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC

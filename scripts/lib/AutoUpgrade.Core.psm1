@@ -830,6 +830,23 @@ function Get-AutoUpgradeCoreImpactProfiles {
     }
 }
 
+function Get-AutoUpgradeCoreImpactRuntime {
+    <#
+    .SYNOPSIS  Classify how far an impact profile can be exercised without a model call.
+    .DESCRIPTION  A profile that declares dsh-web-app has a real HTTP server and can be
+                  booted with the normal BootGate. A headless-only profile has no server;
+                  its merged config can still be loaded and parsed, but there is no web URL
+                  to probe. Label that profile `config-only` rather than inventing a failed
+                  web boot or silently claiming runtime health.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Bundles
+    )
+
+    if (@($Bundles) -ccontains '@deepseek-ai/dsh-web-app') { return 'web-boot' }
+    return 'config-only'
+}
+
 function Assert-AutoUpgradeTransactionId {
     <#
     .SYNOPSIS  Validate a transaction/source id before it becomes a path segment.
@@ -1968,6 +1985,7 @@ Export-ModuleMember -Function @(
     'Assert-AutoUpgradeProfileName'
     'Get-AutoUpgradeConfig'
     'Get-AutoUpgradeCoreImpactProfiles'
+    'Get-AutoUpgradeCoreImpactRuntime'
     'Assert-AutoUpgradeTransactionId'
     'Assert-AutoUpgradePackageName'
     'Assert-AutoUpgradePathWithin'

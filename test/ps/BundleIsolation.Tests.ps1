@@ -58,6 +58,11 @@ try {
     $disabled = Get-AutoUpgradeDisabledEntryIds -AllEntryIds $allIds -EnabledEntryIds $enabled
     Assert-Equal 'base,scoped-tools,web-app' (@($disabled) -join ',') 'isolation: overlay disables every entry not enabled'
 
+    $noIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles @()
+    Assert-Equal 0 (@($noIds).Count) 'isolation: an empty enabled bundle set yields an empty entry array'
+    $allDisabled = Get-AutoUpgradeDisabledEntryIds -AllEntryIds $allIds -EnabledEntryIds $noIds
+    Assert-Equal 'base,include:markitdown,scoped-tools,web-app' (@($allDisabled) -join ',') 'isolation: baseline disables every mapped entry without a null array'
+
     $isoEntries = @(
         [pscustomobject]@{ id = 'a'; name = 'a' }
         [pscustomobject]@{ id = 'b'; name = 'b' }

@@ -18,8 +18,12 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
   profile with `package.json`. The target and Desktop are always excluded; skipped profiles are
   reported as explicit evidence, never silently dropped.
 - Core verification copies each impact profile without dependency trees, mounts the live
-  `node_modules` by junction, and runs dump+boot for every included profile. Any failed or
-  skipped impact profile blocks `readyToPromote`; the report records `coreImpact`.
+  `node_modules` by junction, and runs a bundle-layer dump plus a merged `--dump-config`
+  gate for every included profile. Profiles declaring `dsh-web-app` also boot; headless-only
+  profiles are reported as `runtime=config-only`, because a missing HTTP server must not be
+  recorded as a passed boot. Any failed or skipped impact profile blocks `readyToPromote`;
+  the report records `coreImpact`. Comment-only `cordis.patch.yml` profiles fail the merged
+  config gate and must be listed explicitly in `coreImpact.skipProfiles`.
 - `AutoUpgrade.Isolation.psm1` parses `dsh --dump-config`, maps loader entries to declared
   bundles, and plans bounded batches. It disables every isolatable plugin bundle for the
   baseline while keeping the `dsh-base` and `dsh-web-app` runtime bundles enabled, then enables
@@ -34,8 +38,14 @@ staged-activation sequence and full AC-6 rollout evidence remain open.
 
 ### Verified
 
-- PowerShell: 3,009 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- PowerShell: 3,013 assertions across 43 files, 43/43 files passing; AST parsing is clean.
 - Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
+- Real core candidate `core-20261113215829-30c8f2` (`0.2.2-rc.3`) completed `-IsolateBundles`:
+  16 isolatable bundles, baseline plus three batches plus final all passed, `failed=[]`,
+  `patchApplied=false`; the candidate was aborted without promotion.
+- Real impact-domain run included `corecanary` and `webaccept` as web-boot, and `headless`
+  plus `headlessaccept` as config-only; `conc02`/`conc03`/`r9probe`/`coreprobe` were explicit
+  config skips and Desktop was excluded as Electron-managed.
 - Real impact-profile materialization (copy + dependency junction) succeeded for `conc02`,
   `conc03`, `corecanary`, `headlessaccept`, `r9probe` and `webaccept`; `headless` has no
   dependencies and mounts none.

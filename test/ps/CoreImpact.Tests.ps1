@@ -46,6 +46,9 @@ try {
     Assert-Match (($selection.excluded | ConvertTo-Json -Compress)) 'desktop' 'core-impact: exclusion records desktop reason'
     Assert-Match (($selection.excluded | ConvertTo-Json -Compress)) 'coreprobe' 'core-impact: exclusion records skip reason'
 
+    Assert-Equal 'web-boot' (Get-AutoUpgradeCoreImpactRuntime -Bundles @('@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app')) 'core-impact: web profile gets a boot probe'
+    Assert-Equal 'config-only' (Get-AutoUpgradeCoreImpactRuntime -Bundles @('@deepseek-ai/dsh-base')) 'core-impact: headless profile is config-only'
+
     # Missing config is the normal case: no skip list, all shared profiles still included.
     Remove-Item -LiteralPath $configPath -Force
     $defaultConfig = Get-AutoUpgradeConfig -DshHome $homeDir
