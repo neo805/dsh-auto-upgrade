@@ -40,15 +40,26 @@ not been packed.
   omits credentials from the report and exits 2 on a veto when requested. A
   passing report is written as `tool-ab-v1` suite v5; boot evidence v3/v4
   remains readable. A real DSH tool transport is still outstanding.
+- `AutoUpgrade.ProfileActivation.psm1` writes one managed disable block into a
+  live profile's `cordis.patch.yml`, atomically, and can restore the exact prior
+  bytes. It keeps the platform keep-list enabled and refuses a profile without a
+  loader entry.
+- Experimental `lib/host-probe.js` and `Invoke-AutoUpgradeHostToolProbe.ps1`
+  load the probe through a temporary `--patch` overlay, list tools and emit a
+  sanitized scene report. The probe currently fails real execution with
+  `cannot get required service "tools" in inactive context`; it is not wired
+  into Postcheck and is not a substitute for a real tool transport.
 
 ### Verified
 
 - Focused v0.3 suites: CoreImpact 30, LiveActivation 34, FailurePolicy 26,
   SupervisorQueue 79, SupervisorCli 11, SupervisorProcess 8, ToolProbe 86,
-  ToolProbeCli 17, ToolEvidence 12, ReleaseDiscipline 27.
-- Node contract tests and the full PowerShell Run-All are recorded in the
-  handoff report; the release candidate is not packed until the normal-host
-  adapter and real tool transport are resolved.
+  ToolProbeCli 17, ToolEvidence 12, ProfileActivation 18, HostToolProbe 17,
+  ReleaseDiscipline 27.
+- Full PowerShell Run-All: 54/54 files, 3,382 assertions, exit 0; Node 24/24;
+  AST parsing clean for 22 scripts/modules.
+- The release candidate is not packed until the normal-host adapter and real
+  tool transport are resolved.
 
 ## [0.1.2-rc.14] - 2026-11-14
 

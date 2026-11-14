@@ -4,11 +4,11 @@
 
 ## 1. 当前基线
 
-- 当前代码基线为 `121fcb1` / `0.1.2-rc.14`。T0–T5 已完成；测试影子 `web` 已运行 DSH `0.2.2-rc.2`，`dsh-markitdown 0.2.2` 与 `clearai-dsh 0.6.0` 已完成真实目录事务。历史证据见 CHANGELOG，不再在本文件展开。
-- 回归基线：Node 24/24、PowerShell 52/52 文件（3,347 assertions）、AST 19 个脚本/模块。后续以实际重跑结果更新，不把历史计数当作本轮验收。
-- **M1 仅部分完成**：`AutoUpgrade.ToolProbe.psm1` 与 `tool-ab-v1`/suite v5 证据已实现并通过模块测试；真实 DSH 工具 transport 尚未接线，也没有 markitdown 真实 A/B 结果。
-- **M2 / AC-6 仅部分完成**：`AutoUpgrade.Supervisor.psm1`、包外 CLI、`AutoUpgrade.LiveActivation.psm1` 与失败分层已实现并有注入式单测；尚未接正常 Web 宿主 adapter 和生产 supervisor handler，默认 Switch 路径仍不执行 live 分批。
-- T6-R0–R3 已落地：`coreImpact.skipProfiles` 与 `rollout` 只读取 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` 会 fail-closed 并提示迁移。`job.json`、`state.json` 和报告是运行状态/证据，不是配置源。当前版本灯为 `0.1.3-rc.1`，但尚未打包。
+- 当前代码基线为 `793819a`，工作树另有未提交的 host-probe/ProfileActivation 实验模块。T0–T5 已完成；测试影子 `web` 已运行 DSH `0.2.2-rc.2`，`dsh-markitdown 0.2.2` 与 `clearai-dsh 0.6.0` 已完成真实目录事务。历史证据见 CHANGELOG，不再在本文件展开。
+- 回归基线：Node 24/24、PowerShell 54/54 文件（3,382 assertions）、AST 22 个脚本/模块。后续以实际重跑结果更新，不把历史计数当作本轮验收。
+- **M1 仅部分完成**：`AutoUpgrade.ToolProbe.psm1` 与 `tool-ab-v1`/suite v5 证据已实现并通过模块测试；fixture CLI 可用；实验性宿主内 probe 能加载并列出工具，但 `ctx.tools.execute` 因 inactive context 拒绝，真实 DSH 工具 transport 仍未证明。
+- **M2 / AC-6 仅部分完成**：`AutoUpgrade.Supervisor.psm1`、包外 CLI、`AutoUpgrade.LiveActivation.psm1`、`AutoUpgrade.ProfileActivation.psm1` 与失败分层已实现并有注入式单测；尚未接正常 Web 宿主 adapter 和生产 supervisor handler，默认 Switch 路径仍不执行 live 分批。
+- T6-R0–R3 已落地：`coreImpact.skipProfiles` 与 `rollout` 只读取 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` 会 fail-closed 并提示迁移。`job.json`、`state.json` 和报告是运行状态/证据，不是配置源。当前版本为 `0.1.3-rc.1`，尚未打包。
 - Desktop 保持 Electron 托管与 `auto-upgrade-skill` disabled；不得用 CLI 绕过。`web` 是开发测试影子，不是生产 Desktop。
 - 需求基准已升级为 [`REQUIREMENTS.html`](./REQUIREMENTS.html) **v0.3**：审批后的静默执行、持久恢复、live 启用集提交、失败分层、人工宿主优先五组变更已获批准。
 
@@ -16,7 +16,7 @@
 
 按 **T6-R0 → T6-R1 → T6-R2 → T6-R3 → T6-R4 → M1 → T7-R** 顺序施工。每一步先运行本节指定红灯测试，再写最小生产实现；不得通过删断言、降低身份/owner/证据要求或复用 port-0 结果求绿。
 
-当前进度（2026-11-14）：R0–R3 的模块与注入式测试已完成；R4 的正常宿主 adapter、M1 的真实工具 transport 和 T7 的打包/Web 验收仍未完成。`0.1.3-rc.1` 只是版本灯，尚未生成 tarball。
+当前进度（2026-11-14）：R0–R3 的模块与注入式测试已完成；新增了 host-probe 与 profile activation 实验模块。R4 的正常宿主 adapter、M1 的活动 session 真实工具 transport 和 T7 的打包/Web 验收仍未完成。`0.1.3-rc.1` 尚未生成 tarball。
 
 完成定义：
 
@@ -106,8 +106,10 @@ R0–R3 与 M1 模块已实现；以下测试用于锁定契约，除 R4/T7 仍�
 | `test/ps/ToolProbe.Tests.ps1` | M1 工具级 A/B 矩阵 |
 | `test/ps/ToolProbeCli.Tests.ps1` | M1 fixture transport、回归退出码与路径/凭据安全 |
 | `test/ps/ToolEvidence.Tests.ps1` | M1 tool-ab-v1/suite v5 证据集成 |
+| `test/ps/ProfileActivation.Tests.ps1` | live `cordis.patch.yml` 启用集原子提交与恢复 |
+| `test/ps/HostToolProbe.Tests.ps1` | 实验性宿主内 probe 的编排/脱敏契约（不证明活动 session 可执行） |
 
-当前默认 `Run-All.ps1` 会发现 **52 个 `.Tests.ps1` 文件**（原 43 个 + 本轮 9 个）；`WebLive.Acceptance.ps1` 因独立 opt-in 不计入默认套件。R0–R3/M1 的 focused 测试已转绿；R4 的正常宿主 adapter 与 T7 的打包/Web 验收仍开放，不得把模块测试或 port-0 探针当作 live AC-6。
+当前默认 `Run-All.ps1` 会发现 **54 个 `.Tests.ps1` 文件**（原 43 个 + 本轮 11 个）；`WebLive.Acceptance.ps1` 因独立 opt-in 不计入默认套件。R0–R3/M1 的 focused 测试已转绿；R4 的正常宿主 adapter 与 T7 的打包/Web 验收仍开放，不得把模块测试、宿主加载、inventory 或 port-0 探针当作 live AC-6 或真实工具 A/B。
 
 ## 5. 固定约束
 

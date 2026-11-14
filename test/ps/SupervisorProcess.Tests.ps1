@@ -29,7 +29,15 @@ try {
     $job = Get-Content -Raw $jobPath | ConvertFrom-Json
     $workerPid = [int]$job.workerPid
     Assert-True ($workerPid -gt 0) 'T6-R1: job records the worker PID'
-    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$workerPid" -ErrorAction SilentlyContinue
+    # WMI can lag process creation under a loaded serial suite. Wait for the
+    # detached worker to become visible before asserting liveness.
+    $processDeadline = (Get-Date).AddSeconds(10)
+    $process = $null
+    while ((Get-Date) -lt $processDeadline) {
+        $process = Get-CimInstance Win32_Process -Filter "ProcessId=$workerPid" -ErrorAction SilentlyContinue
+        if ($null -ne $process) { break }
+        Start-Sleep -Milliseconds 100
+    }
     Assert-True ($null -ne $process) 'T6-R1: worker remains alive after launcher exit'
     if ($process) {
         Assert-Match $process.CommandLine 'Invoke-AutoUpgradeSupervisor|AutoUpgrade.Supervisor' 'T6-R1: live PID is the supervisor, not an arbitrary process'

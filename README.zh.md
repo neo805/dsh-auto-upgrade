@@ -49,7 +49,7 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在该 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-T0–T7 工作由 **3,347 条 PowerShell 断言（52 个文件）+ 24 个 Node 测试**覆盖，
+T0–T7 工作由 **3,382 条 PowerShell 断言（54 个文件）+ 24 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
 校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC
@@ -208,8 +208,9 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
   不硬性承诺 AC-4 的 10 秒目标。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
 - 功能回归已实现 `AutoUpgrade.ToolProbe.psm1` 的同一 plan A/B 矩阵、`Invoke-AutoUpgradeToolProbe.ps1`
-  的本地 fixture 入口与 `tool-ab-v1` 证据，但
-  真实 DSH 工具 transport 与 markitdown 实机 A/B 尚未接线；它属于 **M1 未完成范围**，不是 M2。
+  的本地 fixture 入口与 `tool-ab-v1` 证据。实验性宿主内 probe 能随
+  `--patch` 加载并列出工具，但 `ctx.tools.execute` 会因 inactive context 拒绝执行，
+  所以尚未证明无模型的真实工具调用；它属于 **M1 未完成范围**，不是 M2。
 - 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。
 - Verify 必须显式给出 `Plugin` 与 `Spec`；移动 dist-tag 与没有精确目标的 `SkipInstall`
   不能成为可提升候选。

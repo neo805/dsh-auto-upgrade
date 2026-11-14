@@ -64,14 +64,18 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     "skills/dsh-auto-upgrade-apply/SKILL.md",
     "scripts/Invoke-AutoUpgradeScan.ps1",
     "scripts/Invoke-AutoUpgradeRevert.ps1",
+    "scripts/Invoke-AutoUpgradeHostToolProbe.ps1",
     "scripts/Invoke-AutoUpgradeSupervisor.ps1",
     "scripts/Invoke-AutoUpgradeToolProbe.ps1",
+    "lib/host-probe.js",
     "scripts/lib/AutoUpgrade.Core.psm1",
     "scripts/lib/AutoUpgrade.Evidence.psm1",
     "scripts/lib/AutoUpgrade.Health.psm1",
     "scripts/lib/AutoUpgrade.HostProbe.psm1",
+    "scripts/lib/AutoUpgrade.HostToolProbe.psm1",
     "scripts/lib/AutoUpgrade.Isolation.psm1",
     "scripts/lib/AutoUpgrade.LiveActivation.psm1",
+    "scripts/lib/AutoUpgrade.ProfileActivation.psm1",
     "scripts/lib/AutoUpgrade.Readiness.psm1",
     "scripts/lib/AutoUpgrade.Supervisor.psm1",
     "scripts/lib/AutoUpgrade.ToolProbe.psm1",
@@ -87,5 +91,5 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
     assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
   }
-  assert.equal(pack.entryCount, 33, "packaged file count changed; update the reviewed baseline deliberately");
+  assert.equal(pack.entryCount, 37, "packaged file count changed; update the reviewed baseline deliberately");
 });

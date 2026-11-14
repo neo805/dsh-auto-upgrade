@@ -1,0 +1,121 @@
+# Durable live-profile activation state.
+#
+# The transaction overlay is not enough: a user can start the host directly after
+# a crash. Every probed enabled set is therefore committed into the user's patch
+# layer inside a single managed block. The block is replaced atomically and never
+# touches unrelated user patch rows.
+Set-StrictMode -Version Latest
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Isolation.psm1') -Force
+
+$script:BeginMarker = '# BEGIN dsh-auto-upgrade managed activation'
+$script:EndMarker = '# END dsh-auto-upgrade managed activation'
+
+function Write-ProfileActivationText {
+    param([string]$Path, [string]$Text)
+    $parent = Split-Path -Parent $Path
+    if (-not [string]::IsNullOrWhiteSpace($parent)) { New-Item -ItemType Directory -Force -Path $parent | Out-Null }
+    $temp = Join-Path $parent ('.cordis.patch.' + [guid]::NewGuid().ToString('N') + '.tmp')
+    try {
+        [System.IO.File]::WriteAllText($temp, $Text, [System.Text.UTF8Encoding]::new($false))
+        Move-Item -LiteralPath $temp -Destination $Path -Force
+    } finally {
+        Remove-Item -LiteralPath $temp -Force -ErrorAction SilentlyContinue
+    }
+}
+
+function Get-AutoUpgradeProfileActivationPatch {
+    <# .SYNOPSIS Read the current user patch layer, or $null when absent. #>
+    [CmdletBinding()]
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    $path = Join-Path $ProfilePath 'cordis.patch.yml'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    return [System.IO.File]::ReadAllText($path)
+}
+
+function Remove-AutoUpgradeManagedActivationBlock {
+    param([AllowEmptyString()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $lines = [System.Collections.Generic.List[string]]::new()
+    $inside = $false
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -ceq $script:BeginMarker) { $inside = $true; continue }
+        if ($line -ceq $script:EndMarker) { $inside = $false; continue }
+        if (-not $inside) { $lines.Add($line) }
+    }
+    while ($lines.Count -gt 0 -and [string]::IsNullOrWhiteSpace($lines[$lines.Count - 1])) { $lines.RemoveAt($lines.Count - 1) }
+    if ($lines.Count -eq 0) { return '' }
+    return (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
+}
+
+function Set-AutoUpgradeProfileEnabledBundles {
+    <#
+    .SYNOPSIS  Commit the currently verified enabled bundle set into the live profile.
+    .DESCRIPTION  Writes one managed block listing disabled entry ids for every isolatable
+                  bundle outside the enabled set. Platform keep-list bundles are never
+                  disabled. The rest of the user's patch file is preserved byte-for-byte.
+                  The write is atomic and can be restored from the value in `PreviousText`.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [Parameter(Mandatory = $true)][AllowEmptyString()][string]$ConfigText,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$Bundles,
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][string[]]$EnabledBundles
+    )
+    $entries = @(ConvertFrom-AutoUpgradeConfigText -Text $ConfigText)
+    $isolatable = Get-AutoUpgradeIsolatableBundles -Bundles $Bundles
+    $groups = Get-AutoUpgradeBundleEntryGroups -Entries $entries -Bundles @($isolatable.bundles)
+    if (@($groups.missing).Count -gt 0) {
+        throw "live activation: bundles have no loader entry: $(@($groups.missing) -join ', ')"
+    }
+    $enabled = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($name in @($EnabledBundles)) { $null = $enabled.Add([string]$name) }
+    $disabled = [System.Collections.Generic.List[string]]::new()
+    foreach ($bundle in @($isolatable.bundles)) {
+        if (-not $enabled.Contains([string]$bundle)) {
+            foreach ($id in @(($groups.mapped | Where-Object { $_.bundle -ceq $bundle }).ids)) {
+                if (-not [string]::IsNullOrWhiteSpace([string]$id) -and -not $disabled.Contains([string]$id)) {
+                    $disabled.Add([string]$id)
+                }
+            }
+        }
+    }
+    $path = Join-Path $ProfilePath 'cordis.patch.yml'
+    $previous = if (Test-Path -LiteralPath $path -PathType Leaf) { [System.IO.File]::ReadAllText($path) } else { $null }
+    $baseText = Remove-AutoUpgradeManagedActivationBlock -Text $previous
+    $block = [System.Collections.Generic.List[string]]::new()
+    $block.Add($script:BeginMarker)
+    foreach ($id in $disabled) {
+        $escaped = ([string]$id).Replace("'", "''")
+        $block.Add("- id: '$escaped'")
+        $block.Add('  disabled: true')
+    }
+    $block.Add($script:EndMarker)
+    $text = $baseText + (($block -join [Environment]::NewLine) + [Environment]::NewLine)
+    Write-ProfileActivationText -Path $path -Text $text
+    return [pscustomobject]@{
+        ok                  = $true
+        path                = $path
+        previousText        = $previous
+        disabledEntryIds    = @($disabled.ToArray())
+        enabledBundles      = @($EnabledBundles)
+    }
+}
+
+function Restore-AutoUpgradeProfileActivationPatch {
+    <# .SYNOPSIS Restore exactly the bytes returned by Set-...previousText. #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [AllowNull()][AllowEmptyString()][string]$PreviousText
+    )
+    $path = Join-Path $ProfilePath 'cordis.patch.yml'
+    if ($null -eq $PreviousText) {
+        if (Test-Path -LiteralPath $path -PathType Leaf) { Remove-Item -LiteralPath $path -Force }
+        return $true
+    }
+    Write-ProfileActivationText -Path $path -Text $PreviousText
+    return $true
+}
+
+Export-ModuleMember -Function 'Get-AutoUpgradeProfileActivationPatch', 'Set-AutoUpgradeProfileEnabledBundles', 'Restore-AutoUpgradeProfileActivationPatch'

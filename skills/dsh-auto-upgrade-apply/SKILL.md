@@ -124,18 +124,22 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 dump/boot 的结论、耗时与错误，候选形状检查；Postcheck 要给出 attestation 路径、场景
 （`live-candidate` / `live-base`）、状态、suite 与 SHA-256；v4 还要写 inventory 的
 entryCount/activeCount。回滚还要分别写物理耗时、健康耗时和总耗时；健康失败必须写
-“生产健康未知”，不能写成“已恢复可用”。当前尚未实现工具级 A/B 探针矩阵，不得把
-dump+boot、inventory 或 Postcheck 表述成“已通过工具级 A/B”。失败时写失败门、
+“生产健康未知”，不能写成“已恢复可用”。`Invoke-AutoUpgradeToolProbe.ps1` 已提供
+相对 fixture 的确定性 A/B；实验性 host probe 仍不能执行真实工具。不得把 dump+boot、
+inventory、fixture 结果或 Postcheck 表述成“已通过真实工具级 A/B”。失败时写失败门、
 原始错误、实际反向 rename 后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成
 已自动还原，也不要把 committed revert 说成 snapshot replay。
 
-## v0.3 下一阶段边界（施工契约，未实现前不得当作现有命令）
+## v0.3 当前实现边界
 
-本体经事前审批后，下一阶段新增包外 `Invoke-AutoUpgradeSupervisor.ps1`：以
-`queue/<txnId>/job.json` 持久化任务，由独立 `pwsh` 在模型/旧宿主退出后继续静默窗口。
+包外 `Invoke-AutoUpgradeSupervisor.ps1` 已以 `queue/<txnId>/job.json` 持久化任务，
+`AutoUpgrade.Supervisor.psm1` 提供 revision、lease/fencing、heartbeat、终态幂等和
+ATTENTION 对账；生产 scan/switch handler 尚未接入，当前只有 `noop`/测试 fixture。
+`AutoUpgrade.ProfileActivation.psm1` 可原子提交/恢复 live `cordis.patch.yml` 的受管禁用块，
+但尚未由生产 Switch 调用。
+
 原子提升段仍只 rename；首次新 core 启动时第三方插件（含自身）全禁用，平台 keep-list 除外。
-随后正常 Web 宿主按每批 ≤5 启用，且每批启动前已验证启用集必须原子提交到 live profile。
-baseline 失败才回滚 core；batch 失败隔离插件并继续；final 失败保留可验证子集并报告
-`committed-degraded`，无安全子集进入 ATTENTION。检测到用户手工宿主时只记录
+`AutoUpgrade.LiveActivation.psm1` 已实现注入式 stop→commit→start→probe 与
+baseline/batch/final 失败分层，但正常 Web 宿主 adapter 未接。检测到用户手工宿主时只记录
 `CONCURRENT_HOST_DETECTED`，不杀进程、不盲回滚。现有 `-StagedActivation` 仍只是候选
-port-0 探针，不能替代上述 live AC-6 闭环；工具级 A/B 也仍是 M1 待收口项。
+port-0 探针，不能替代 live AC-6 闭环；工具级 A/B 仅有 fixture transport，真实执行仍待解决。

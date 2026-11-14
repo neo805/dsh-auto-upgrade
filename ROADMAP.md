@@ -11,9 +11,11 @@ or explicitly retired; it must not be silently dropped from a release report.
   local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
   invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. Existing `0.1.x` candidate
   evidence remains shape + dump + boot + `pluginInventory/list`; inventory visibility still proves
-  only that a bundle mounted, not that a tool can be called. Remaining work: wire a real DSH tool
-  transport and use it for a real markitdown fixture. Until then, reports must say
-  “dump+boot+inventory”, not “A/B passed”.
+  only that a bundle mounted, not that a tool can be called. A temporary `--patch` host probe now
+  loads and lists tools, but `ctx.tools.execute` is rejected in an inactive context (no active
+  agent/session); it is therefore an experimental scene runner, not a transport. Remaining work:
+  execute a real tool in an active session and use it for a real markitdown fixture. Until then,
+  reports must say “dump+boot+inventory”, not “A/B passed”.
 - **DSH-core production rollout (M2: real switch done; staged activation opt-in only).** The same
   transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
   test-shadow `web` after it disabled `dsh-lit-search`, `dsh-secret-scrub` and
@@ -28,8 +30,9 @@ or explicitly retired; it must not be silently dropped from a release report.
   core Postcheck as an opt-in after the two renames, but the default path does not run it and
   it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.1` adds the durable
   supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
-  baseline/batch/final failure layering and foreign-host ATTENTION. Remaining work: wire a
-  normal Web host adapter and production supervisor handler, run the opt-in Web acceptance,
+  baseline/batch/final failure layering and foreign-host ATTENTION. `AutoUpgrade.ProfileActivation.psm1`
+  writes/restores one managed live disable block, but is not yet called by the production Switch.
+  Remaining work: wire a normal Web host adapter and production supervisor handler, run the opt-in Web acceptance,
   make staged activation the default, and cover a proven shared-Home Desktop/CLI mixed-version
   policy plus a real Desktop transaction. Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no

@@ -55,7 +55,7 @@ completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling t
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **3,347 PowerShell assertions across 52 files plus 24 Node
+The T0–T7 tree is covered by **3,382 PowerShell assertions across 54 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
@@ -243,9 +243,11 @@ thing the version gate rejects on upgrade day.
   bounded process cleanup is included.
 - Committed revert needs the old transaction's quarantine and an unchanged live identity;
   it does not replay snapshots.
-- Functional regression detection is composition-level today (gates + evidence); a
-  tool-level A/B probe matrix is not implemented. This is outstanding **M1** scope, not M2;
-  implementation is intentionally paused.
+- Functional regression detection has a deterministic tool-level A/B matrix and
+  `tool-ab-v1` evidence, but its transport is still local fixtures. The experimental
+  in-host probe loads and lists tools, yet `ctx.tools.execute` rejects an inactive
+  context, so a real model-free tool call is not proven. That remains **M1** scope,
+  not M2; do not call inventory or fixture results a real-tool A/B.
 - Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
 - Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
   `SkipInstall` shortcut are never promotable without a verified exact target.

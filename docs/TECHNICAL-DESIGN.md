@@ -73,6 +73,9 @@ scan（只读）
 | `Invoke-AutoUpgradeVerify.ps1` | 插件或 DSH-core 候选构建、形状检查、安装、dump/boot、报告与 finalize |
 | `Invoke-AutoUpgradeSwitch.ps1` | Promote、Postcheck、Commit、Rollback |
 | `Invoke-AutoUpgradeRevert.ps1` | committed T1 → 独立 T2 |
+| `Invoke-AutoUpgradeSupervisor.ps1` | detached worker 入口、fixture/heartbeat 与 durable step |
+| `Invoke-AutoUpgradeToolProbe.ps1` | 相对 fixture 驱动的确定性工具 A/B |
+| `Invoke-AutoUpgradeHostToolProbe.ps1` | 实验性宿主内 probe 场景编排（非默认 Postcheck） |
 | `Restore-AutoUpgrade.ps1` | recovery preview / execute、CloseFailed、live-base 健康收尾 |
 | `AutoUpgrade.Core.psm1` | canonical JSON、哈希、脱敏、SemVer、journal、锁、宿主与身份读取 |
 | `AutoUpgrade.Artifacts.psm1` | 快照、报告、entry/state、owner 与 retention |
@@ -81,6 +84,12 @@ scan（只读）
 | `AutoUpgrade.Gates.psm1` | 有界进程、dump/boot 与 capture |
 | `AutoUpgrade.Health.psm1` | live-base 探针与证据 |
 | `AutoUpgrade.Readiness.psm1` | 九动作封闭 readiness 投影 |
+| `AutoUpgrade.Supervisor.psm1` | durable job、lease/fencing、heartbeat 与恢复 |
+| `AutoUpgrade.LiveActivation.psm1` | live stop→commit→start→probe 与失败分层 |
+| `AutoUpgrade.ProfileActivation.psm1` | live `cordis.patch.yml` 受管禁用块与逐字节恢复 |
+| `AutoUpgrade.ToolProbe.psm1` | same-plan 工具 A/B 分类与脱敏报告 |
+| `AutoUpgrade.HostProbe.psm1` | inventory RPC 证据（非工具调用） |
+| `AutoUpgrade.HostToolProbe.psm1` | 实验性 --patch host probe 编排 |
 
 ## 4. CLI 与副作用契约
 
@@ -375,6 +384,8 @@ pwsh -File test/ps/Run-All.ps1
 - `AutoUpgrade.LiveActivation.psm1` 已实现注入式 `CommitEnabledSet/StopHost/StartHost/ProbeHost/RollbackCore/DetectConcurrentHost`：先停宿主，再原子提交启用集，再启动和探针，按 baseline → ≤5 批次 → final 编排。临时 port-0 BootGate 仍只是候选探针，不能替代 live AC-6。
 - baseline 失败才回滚 core；batch 失败隔离有证据的插件并继续；final 失败回撤到可验证子集，部分停用报告 `committed-degraded`，无安全子集进入 ATTENTION。foreign host 只检测、记录 `CONCURRENT_HOST_DETECTED`，不 kill、不盲 rollback。
 - `AutoUpgrade.ToolProbe.psm1` 已实现同一 plan/runner 的 `tools/list` 与本地 fixture `tools/call` 矩阵；`Invoke-AutoUpgradeToolProbe.ps1` 从只允许单段相对名的 fixture 目录生成报告并按回归退出码失败。只有 B 新增回归一票否决，官方吸收、既有失败和 warning 分开记录。独立 `tool-ab-v1` / suite v5 证据保留 `boot-web-v1` v3/v4 兼容；真实 DSH transport 尚未接线，模型型探针仍在静默窗口外。
+- `AutoUpgrade.ProfileActivation.psm1` 在 live `cordis.patch.yml` 维护单个受管禁用块，写入前保留原文、原子替换、可逐字节恢复；平台 keep-list 不进入禁用集。它是“每批启动前提交启用集”的持久化原语，但尚未接入生产 Switch。
+- 实验性 `lib/host-probe.js` + `Invoke-AutoUpgradeHostToolProbe.ps1` 能通过临时 `--patch` 加载并 `tools/list`，报告已脱敏；但纯 boot 场景没有活动 agent/session，`ctx.tools.execute` 返回 `cannot get required service "tools" in inactive context`。因此它不是 M1 真实 transport，也未接入 Postcheck。
 - 正常宿主 adapter 与生产 supervisor handler 尚未落地；`test/ps/WebLive.Acceptance.ps1` 保持独立 opt-in，必须显式 `-RealWeb`、环境开关和隔离 `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。下一功能发布版本为 `0.1.3-rc.1`，尚未打包；同版本不得换内容重复 pack。
 
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在

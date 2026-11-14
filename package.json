@@ -6,6 +6,7 @@
   "main": "lib/index.js",
   "exports": {
     ".": "./lib/index.js",
+    "./host-probe": "./lib/host-probe.js",
     "./package.json": "./package.json"
   },
   "engines": {
