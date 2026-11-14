@@ -4,11 +4,11 @@
 
 ## 1. 当前基线
 
-- 当前代码基线为 `82a8d54`，工作树另有 T6-R4 的 WebHostAdapter/live supervisor 变更。T0–T5 已完成；测试影子 `web` 已运行 DSH `0.2.2-rc.2`，`dsh-markitdown 0.2.2` 与 `clearai-dsh 0.6.0` 已完成真实目录事务。历史证据见 CHANGELOG，不再在本文件展开。
+- 当前代码基线为 `5dd0851`；rc.5 收尾只修正真实 `policy.yml` 迁移与发布文档一致性，不改变运行时代码。T0–T5 已完成；测试影子 `web` 已运行 DSH `0.2.2-rc.2`，`dsh-markitdown 0.2.2` 与 `clearai-dsh 0.6.0` 已完成真实目录事务。历史证据见 CHANGELOG，不再在本文件展开。
 - 回归基线：Node 29/29、PowerShell 55/55 文件（3,392 assertions）、AST 23 个脚本/模块。后续以实际重跑结果更新，不把历史计数当作本轮验收。
 - **M1 部分完成**：`AutoUpgrade.ToolProbe.psm1` 与 `tool-ab-v1`/suite v5 证据已实现并通过模块测试；fixture CLI 可用；`lib/host-probe.js` 已能创建 scoped agent 并真实执行 `markitdown`，在测试影子完成双宿主 A/B。尚未接入 Postcheck，也未在 promoted core candidate 上运行。
 - **M2 / AC-6 仅部分完成**：`AutoUpgrade.Supervisor.psm1`、包外 CLI、`AutoUpgrade.LiveActivation.psm1`、`AutoUpgrade.WebHostAdapter.psm1`、`AutoUpgrade.ProfileActivation.psm1` 与失败分层已实现并有测试；隔离真实 Web live 验收达到 `committed`。生产 Switch 默认路径仍不执行 live 分批，promoted core candidate 上的 live A/B 仍开放。
-- T6-R0–R3 已落地：`coreImpact.skipProfiles` 与 `rollout` 只读取 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` 会 fail-closed 并提示迁移。`job.json`、`state.json` 和报告是运行状态/证据，不是配置源。当前版本为 `0.1.3-rc.4`；R4 的 WebHostAdapter/live supervisor 已落地，隔离真实 Web 验收得到 `committed`。rc.4 已打包并安装到 web/webaccept，BootGate 通过（HTTP 200，hostProbe 227/197，`include:auto-upgrade-skill` active）。
+- T6-R0–R3 已落地：`coreImpact.skipProfiles` 与 `rollout` 只读取 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` 会 fail-closed 并提示迁移。测试影子已把旧 `config.json` 的值迁移到 `policy.yml` 并移走旧文件，`Get-AutoUpgradeConfig` 可正常读取。`job.json`、`state.json` 和报告是运行状态/证据，不是配置源。当前收尾版本为 `0.1.3-rc.5`；R4 的 WebHostAdapter/live supervisor 已落地，隔离真实 Web 验收得到 `committed`。rc.5 在最终文档定稿后打包，避免包内文档指向旧构建。
 - Desktop 保持 Electron 托管与 `auto-upgrade-skill` disabled；不得用 CLI 绕过。`web` 是开发测试影子，不是生产 Desktop。
 - 需求基准已升级为 [`REQUIREMENTS.html`](./REQUIREMENTS.html) **v0.3**：审批后的静默执行、持久恢复、live 启用集提交、失败分层、人工宿主优先五组变更已获批准。
 
@@ -16,7 +16,7 @@
 
 按 **T6-R0 → T6-R1 → T6-R2 → T6-R3 → T6-R4 → M1 → T7-R** 顺序施工。每一步先运行本节指定红灯测试，再写最小生产实现；不得通过删断言、降低身份/owner/证据要求或复用 port-0 结果求绿。
 
-当前进度（2026-11-15）：R0–R3 的模块与注入式测试已完成；host-probe 与 profile activation 已落地，host-probe 通过 scoped agent 真实执行 `markitdown` 并完成测试影子双宿主 A/B；`0.1.3-rc.4` 已打包、安装到 web/webaccept，BootGate 通过。R4 的正常宿主 adapter 与隔离真实 Web live 验收已完成（`committed`，committedEnabledBundles=`dsh-auto-upgrade`）；promoted core candidate 上的 live A/B 尚未执行。
+当前进度（2026-11-15）：R0–R3 的模块与注入式测试已完成；host-probe 与 profile activation 已落地，host-probe 通过 scoped agent 真实执行 `markitdown` 并完成测试影子双宿主 A/B；`0.1.3-rc.5` 是收尾版本，在最终文档定稿后打包。R4 的正常宿主 adapter 与隔离真实 Web live 验收已完成（`committed`，committedEnabledBundles=`dsh-auto-upgrade`）；promoted core candidate 上的 live A/B 尚未执行。
 
 完成定义：
 
@@ -25,13 +25,13 @@
 3. baseline / batch / final 分别执行回滚 core / 隔离插件并续跑 / 回撤到可验证子集；部分停用时报告 `committed-degraded`。
 4. 用户手工宿主不被杀死或撤销，记录 `CONCURRENT_HOST_DETECTED` 并进入 ATTENTION。
 5. 单插件具备真实工具级 A/B；所有新增与既有测试通过，Web 实机 ≤30 分钟，Desktop 未被触碰。
-6. 使用新功能版本 `0.1.3-rc.4` 打包；禁止修改内容后继续复用 `0.1.2-rc.14` 或任何已打包版本。
+6. 使用新功能版本 `0.1.3-rc.5` 打包；禁止修改内容后继续复用 `0.1.2-rc.14` 或任何已打包版本。
 
 ## 3. 施工任务、技术路线与验收目标
 
 ### T6-R0：配置、完成度与发布身份纠偏
 
-**技术路线**：保留 `Get-AutoUpgradeConfig` 公共入口，把唯一用户配置路径改为 `$DSH_HOME/auto-upgrade/policy.yml`，读取 `coreImpact.skipProfiles` 与 `rollout.batchSize/heartbeatSeconds/recovery`。旧 `config.json` 含配置时 fail closed 并提示迁移，不静默双读。文档把 M1/M2 标为部分完成，下一发布版本固定为 `0.1.3-rc.4`。
+**技术路线**：保留 `Get-AutoUpgradeConfig` 公共入口，把唯一用户配置路径改为 `$DSH_HOME/auto-upgrade/policy.yml`，读取 `coreImpact.skipProfiles` 与 `rollout.batchSize/heartbeatSeconds/recovery`。旧 `config.json` 含配置时 fail closed 并提示迁移，不静默双读。文档把 M1/M2 标为部分完成，下一发布版本固定为 `0.1.3-rc.5`。
 
 **测试**：扩展 `CoreImpact.Tests.ps1`；新增 `ReleaseDiscipline.Tests.ps1`（需求、计划、版本与实机入口契约）。
 
@@ -83,7 +83,7 @@
 
 ### T7-R：发布与固定验收阶梯
 
-**技术路线**：功能完成后把 package 提升为 `0.1.3-rc.4`，更新 CHANGELOG、README、TECHNICAL-DESIGN、skill/runbook 和 ROADMAP。 tarball 只从最终工作树生成一次；**同一版本不得换内容重复 pack**，任何内容变化都必须递增版本，不覆盖旧 hash。按测试/打包 → Web 安装 → Web RPC 实机 → Desktop disabled 结论 → 出品人验收执行。
+**技术路线**：功能完成后把 package 提升为 `0.1.3-rc.5`，更新 CHANGELOG、README、TECHNICAL-DESIGN、skill/runbook 和 ROADMAP。 tarball 只从最终工作树生成一次；**同一版本不得换内容重复 pack**，任何内容变化都必须递增版本，不覆盖旧 hash。按测试/打包 → Web 安装 → Web RPC 实机 → Desktop disabled 结论 → 出品人验收执行。
 
 **测试**：`ReleaseDiscipline.Tests.ps1`、`RunbookContract.Tests.ps1`、完整 Node/PowerShell/AST、`git diff --check`。
 
@@ -110,7 +110,7 @@ R0–R4 与 M1 模块已实现；以下测试锁定契约，除 T7 仍待完成�
 | `test/ps/WebHostAdapter.Tests.ps1` | T6-R4 宿主识别、启用集提交与回滚 |
 | `test/ps/HostToolProbe.Tests.ps1` | 实验性宿主内 probe 的编排/脱敏契约（不证明活动 session 可执行） |
 
-当前默认 `Run-All.ps1` 会发现 **55 个 `.Tests.ps1` 文件**（原 43 个 + 本轮 12 个）；`WebLive.Acceptance.ps1` 因独立 opt-in 不计入默认套件。R0–R4/M1 的 focused 测试已转绿；T7 的 rc.4 pack/安装/BootGate 已完成，promoted candidate 的 A/B 证据仍开放。不得把模块测试、宿主加载、inventory 或 port-0 探针当作 live AC-6 或真实工具 A/B。
+当前默认 `Run-All.ps1` 会发现 **55 个 `.Tests.ps1` 文件**（原 43 个 + 本轮 12 个）；`WebLive.Acceptance.ps1` 因独立 opt-in 不计入默认套件。R0–R4/M1 的 focused 测试已转绿；T7 的 rc.5 在最终文档定稿后打包，安装/BootGate 证据记录在交接报告，promoted candidate 的 A/B 仍开放。不得把模块测试、宿主加载、inventory 或 port-0 探针当作 live AC-6 或真实工具 A/B。
 
 ## 5. 固定约束
 

@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.3-rc.4` (development candidate; T6-R0–R4 policy/supervisor/live-activation/failure-layering and the M1 tool matrix plus `tool-ab-v1` evidence are implemented and covered by tests; the host-side probe executes `markitdown` through a scoped agent and passed a real test-shadow A/B, and an isolated real-Web live acceptance reached `committed`. rc.4 is packaged and installed in the test shadow with a passing Web BootGate. Promoted-candidate A/B and the default Switch live path remain open; Desktop remains disabled. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.3-rc.5` (closeout candidate; supersedes `0.1.3-rc.4`. The code is unchanged from the reviewed rc.4 implementation; this identity completes the live `policy.yml` migration and makes the release documentation match the shipped tree. T6-R0–R4 policy/supervisor/live-activation/failure-layering and the M1 tool matrix plus `tool-ab-v1` evidence are implemented and covered by tests; the host-side probe executes `markitdown` through a scoped agent and passed a real test-shadow A/B, and an isolated real-Web live acceptance reached `committed`. Promoted-candidate A/B and the default Switch live path remain open; Desktop remains disabled. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -18,7 +18,7 @@ with a rollback that needs no network and no reinstall.
 > orchestration and failure-layering modules are implemented and unit-tested. A real
 > host-side tool probe can create a scoped agent and execute `markitdown`; the
 > normal-host activation adapter and isolated real-Web live acceptance work.
-> Promoted-candidate A/B and the default Switch live path remain planned; rc.4 packaging, Web install and BootGate are complete.
+> Promoted-candidate A/B and the default Switch live path remain planned; rc.5 is the closeout identity and is packed only after the final document pass, so the tarball and source cannot diverge.
 > The table below is the honest state, not the aspiration.
 
 ## What works today
@@ -56,10 +56,10 @@ completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling t
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-`dsh-auto-upgrade-0.1.3-rc.4.tgz` (38 files, shasum
-`8e1abfcb1d29b42e2474ec1be40f5dbffead842a`) is installed in the test-shadow
-`web` and `webaccept` profiles; the shadow Web BootGate passed with HTTP 200,
-227 inventory entries / 197 active and `include:auto-upgrade-skill` active.
+`dsh-auto-upgrade-0.1.3-rc.5.tgz` is the closeout tarball, built only after this
+final documentation pass. Installation and Web BootGate evidence for rc.5 are
+recorded in the handoff report rather than embedded here, so the documents inside
+the tarball cannot refer to an older build.
 The isolated live acceptance reached `committed` with three probe records, not
 an unconditional `SUCCEEDED`.
 The T0–T7 tree is covered by **3,392 PowerShell assertions across 55 files plus 29 Node
@@ -87,7 +87,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.5.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

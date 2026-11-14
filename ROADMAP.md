@@ -7,7 +7,7 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 - **Tool-level A/B probe matrix (M1: host transport proven in the test shadow; wiring outstanding).**
   Tool-level A/B belongs to **M1**, as the requirements state; M2 is the body single-end route,
-  not A/B. `0.1.3-rc.4` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
+  not A/B. `0.1.3-rc.5` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
   local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
   invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. The host-side
   `lib/host-probe.js` creates a scoped agent, passes it to `ctx.tools.execute`, and passed a real
@@ -28,7 +28,7 @@ or explicitly retired; it must not be silently dropped from a release report.
   enable batches of ≤5, attribute failures down to single bundles, and persist only failed
   bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
   core Postcheck as an opt-in after the two renames, but the default path does not run it and
-  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.4` adds the durable
+  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.5` adds the durable
   supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
   baseline/batch/final failure layering and foreign-host ATTENTION. `AutoUpgrade.ProfileActivation.psm1`
   writes/restores one managed live disable block, but is not yet called by the production Switch.

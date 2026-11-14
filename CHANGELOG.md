@@ -4,6 +4,37 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.3-rc.5] - 2026-11-15
+
+Release-closeout candidate. No runtime code changes from `0.1.3-rc.4`; this
+identity fixes the live configuration migration left by the rc.4 review and
+removes the release-provenance drift where the tarball carried documentation
+from an earlier build.
+
+### Fixed
+
+- The test-shadow DSH_HOME now uses only
+  `$DSH_HOME/auto-upgrade/policy.yml`. The legacy `config.json` values
+  (`coreprobe`, `conc02`, `conc03`, `r9probe`) were migrated, the legacy file
+  was moved aside, and `Get-AutoUpgradeConfig` reads the policy successfully.
+- Release documentation now matches the rc.5 identity: the stale
+  "normal-Web adapter not connected" wording and the old `82a8d54` code
+  baseline were corrected.
+- rc.5 is packed only after the final documentation pass. The package
+  deliberately does not embed its own tarball hash, so a later hash update
+  cannot make the tarball differ from the source tree.
+
+### Verified
+
+- Real plugin Verify after the policy migration:
+  `dsh-markitdown@0.2.2` on profile `web` reached `verified` /
+  `evidenceComplete=true` / `readyToPromote=true`, txn
+  `web-20261115020622-3dea14`; both dump and boot gates passed. The verified
+  candidate was then aborted, so production was never displaced.
+- Node 29/29; AST 23/23.
+- Full PowerShell suite on this final tree: 55/55 files, 3,392 assertions,
+  exit 0.
+
 ## [0.1.3-rc.4] - 2026-11-15
 
 R4 normal-Web activation adapter and isolated live acceptance. This candidate

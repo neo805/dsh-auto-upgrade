@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.3-rc.4`（开发候选；T6-R0–R4 的 policy/supervisor/live activation/失败分层，以及 M1 工具矩阵与 `tool-ab-v1` 证据已实现并有测试覆盖；宿主内 probe 已通过 scoped agent 真实执行 `markitdown`，并在测试影子完成双宿主 A/B；正常宿主 adapter 与隔离真实 Web live 验收已达到 `committed`。rc.4 已打包并安装到测试影子，Web BootGate 通过；promoted candidate 上的 A/B 与默认 Switch live 路径仍未完成，Desktop 保持禁用。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换与 `dsh-markitdown` / `clearai-dsh` 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.3-rc.5`（收尾候选；取代 `0.1.3-rc.4`。代码与已审查的 rc.4 实现相同；这个版本完成真实 `policy.yml` 迁移，并使发布文档与交付树一致。T6-R0–R4 的 policy/supervisor/live activation/失败分层，以及 M1 工具矩阵与 `tool-ab-v1` 证据已实现并有测试覆盖；宿主内 probe 已通过 scoped agent 真实执行 `markitdown`，并在测试影子完成双宿主 A/B；正常宿主 adapter 与隔离真实 Web live 验收已达到 `committed`；promoted candidate 上的 A/B 与默认 Switch live 路径仍未完成，Desktop 保持禁用。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换与 `dsh-markitdown` / `clearai-dsh` 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -14,7 +14,7 @@
 > 测试影子 `web` 的 DSH 0.2.2-rc.2 切换今天就能用。v0.3 的 policy、持久 supervisor、
 > live activation 编排与失败分层模块已实现并有单元测试；宿主内 probe 已能创建 scoped agent
 > 并真实执行 `markitdown`，正常宿主 adapter 与隔离真实 Web live 验收已达到 `committed`。
-> promoted candidate 上的 A/B、默认 Switch live 路径与双端编排仍是计划；rc.4 打包、Web 安装与 BootGate 已完成。下表是诚实的现状，不是愿景。
+> promoted candidate 上的 A/B、默认 Switch live 路径与双端编排仍是计划；rc.5 是收尾版本，在最终文档定稿后才打包，避免 tarball 与源码漂移。下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -50,11 +50,10 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在该 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-`dsh-auto-upgrade-0.1.3-rc.4.tgz`（38 个文件，shasum
-`8e1abfcb1d29b42e2474ec1be40f5dbffead842a`）已安装到测试影子 `web` 与
-`webaccept`；影子 Web 的 BootGate 通过（HTTP 200、227 个 inventory 条目、
-197 个 active、`include:auto-upgrade-skill` active）。隔离 live 验收达到
-`committed`，包含三条 probe 记录，不是无条件 `SUCCEEDED`。
+`dsh-auto-upgrade-0.1.3-rc.5.tgz` 是收尾 tarball，只在最终文档定稿后构建；
+rc.5 的安装与 Web BootGate 证据记录在交接报告中，而不写回包内文档，避免
+tarball 内文档指向旧构建。隔离 live 验收达到 `committed`，包含三条 probe
+记录，不是无条件 `SUCCEEDED`。
 T0–T7 工作由 **3,392 条 PowerShell 断言（55 个文件）+ 29 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
@@ -76,7 +75,7 @@ Postcheck 证据、`not-deployed` 扫描分类、执行器进程过滤与 runboo
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.5.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
