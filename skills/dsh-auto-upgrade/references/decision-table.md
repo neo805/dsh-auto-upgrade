@@ -62,7 +62,7 @@
 
 当前实现是**形状检查 + dump + 隔离 boot + 宿主 inventory + 内容指纹**，不是工具/槽位
 A/B 探针矩阵；inventory 只证明 bundle 已挂载。
-工具级 A/B 属 M1 范围，出品人已决定暂停；报告不得声称已做。
+工具级 A/B 属 M1 范围，当前为下一阶段收口，尚未实现；报告不得声称已做。
 
 | 现象 | 判定 |
 |---|---|
@@ -79,7 +79,7 @@ A/B 探针矩阵；inventory 只证明 bundle 已挂载。
 ## G6 切换与复验
 
 停生产 → 现役 rename `quarantine/<ts>/original` → 候选 rename 就位 → 启动 → 极简探针。
-通过则 commit；失败则反向 rename 回滚。**切换阶段不允许出现安装命令。**
+当前 rc.14 的失败仍统一反向 rename 回滚；v0.3 的 live activation 将按 baseline / batch / final 分层，不能用这段旧流程冒充 AC-6。**原子提升阶段不允许出现安装命令，激活配置提交另行受控。**
 
 回滚不是“健康通过”的同义词：物理 rename 完成后还要对恢复后的原版运行 `live-base` 探针并
 写 attestation。通过才可描述生产已恢复；失败则保留 `rolled-back` 事实、清 active、入口转

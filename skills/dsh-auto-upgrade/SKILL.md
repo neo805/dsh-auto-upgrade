@@ -64,7 +64,7 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
 core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖闭包），Node 要求读取
 候选自身 `engines.node`；dump 时**任何** bundle skip 都硬失败。全局 npm core 被多个 profile
 共享，Verify 默认会复制并 dump+boot 每个共用 profile（target 与 Desktop 除外）；可用
-`$DSH_HOME/auto-upgrade/config.json` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile，
+`$DSH_HOME/auto-upgrade/policy.yml` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile（v0.3 起为唯一用户配置源；旧 `config.json` 必须迁移，不能双读），
 跳过项会进入报告。需要定位“哪个插件会带崩新 core”时加 `-IsolateBundles`：它保留
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
 写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务可在 Postcheck
@@ -88,7 +88,7 @@ AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle
    还要有宿主 `pluginInventory/list` inventory；401 只用于无 token 探针），Commit 会拒绝
    缺失、失败、过期或身份不符的健康证据。
    回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
-   ATTENTION。工具级 A/B 探针矩阵仍属 **M1 未完成范围，出品人已决定暂停**。报告不得把现有
+   ATTENTION。工具级 A/B 探针矩阵仍属 **M1 下一阶段收口范围，尚未完成**。报告不得把现有
    闸门或 Postcheck 写成“已通过工具级 A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
@@ -97,7 +97,7 @@ AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle
 
 - **没有探针证据，不许自动停用任何插件。** 自动禁用是这套系统最危险的权力。
 - **任何生产变更之前，必须存在一个 `verified`、`readyToPromote=true` 的候选目录；
-  切换只允许由 rename 构成。** `-NoBoot` 的 `rehearsed` 结果不具备提升资格。
+  原子提升段只允许由 rename 构成；激活段的启用配置提交必须另按 v0.3 supervisor 契约执行。** `-NoBoot` 的 `rehearsed` 结果不具备提升资格。
 - 一个外层 Home 同时只能有一个非终态事务；新 Verify 在锁内发现 active/corrupt 时停止。
 - Commit 必须绑定当前 txn/live 的 passed `live-candidate` attestation，不能以“机器看起来还能
   启动”或模型叙述代替；回滚后的 `live-base` 证据不能反过来授权 Commit。

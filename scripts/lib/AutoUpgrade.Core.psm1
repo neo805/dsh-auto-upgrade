@@ -694,51 +694,331 @@ function Assert-AutoUpgradeProfileName {
     return $Profile
 }
 
+function Split-AutoUpgradeYamlComment {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Line)
+
+    $quote = [char]0
+    for ($i = 0; $i -lt $Line.Length; $i++) {
+        $char = $Line[$i]
+        if ($quote -eq [char]0) {
+            if ($char -eq "'" -or $char -eq '"') { $quote = $char; continue }
+            if ($char -eq '#' -and ($i -eq 0 -or [char]::IsWhiteSpace($Line[$i - 1]))) {
+                return $Line.Substring(0, $i)
+            }
+            continue
+        }
+        if ($quote -eq '"' -and $char -eq '\') { $i++; continue }
+        if ($char -eq $quote) {
+            if ($quote -eq "'" -and $i + 1 -lt $Line.Length -and $Line[$i + 1] -eq "'") { $i++; continue }
+            $quote = [char]0
+        }
+    }
+    return $Line
+}
+
+function Split-AutoUpgradeYamlInlineList {
+    param([Parameter(Mandatory = $true)][string]$Text)
+
+    $inner = $Text.Substring(1, $Text.Length - 2)
+    $parts = [System.Collections.Generic.List[string]]::new()
+    $start = 0
+    $quote = [char]0
+    $depth = 0
+    for ($i = 0; $i -lt $inner.Length; $i++) {
+        $char = $inner[$i]
+        if ($quote -eq [char]0) {
+            if ($char -eq "'" -or $char -eq '"') { $quote = $char; continue }
+            if ($char -eq '[') { $depth++; continue }
+            if ($char -eq ']') { $depth--; if ($depth -lt 0) { throw 'unbalanced inline list' }; continue }
+            if ($char -eq ',' -and $depth -eq 0) {
+                $parts.Add($inner.Substring($start, $i - $start).Trim())
+                $start = $i + 1
+            }
+            continue
+        }
+        if ($quote -eq '"' -and $char -eq '\') { $i++; continue }
+        if ($char -eq $quote) {
+            if ($quote -eq "'" -and $i + 1 -lt $inner.Length -and $inner[$i + 1] -eq "'") { $i++; continue }
+            $quote = [char]0
+        }
+    }
+    if ($quote -ne [char]0 -or $depth -ne 0) { throw 'unterminated quote or inline list' }
+    $tail = $inner.Substring($start).Trim()
+    if ($tail.Length -gt 0) { $parts.Add($tail) } elseif ($parts.Count -eq 0) { return @() }
+    return ,@($parts | ForEach-Object { ConvertFrom-AutoUpgradeYamlScalar -Text $_ })
+}
+
+function ConvertFrom-AutoUpgradeYamlScalar {
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+
+    $value = $Text.Trim()
+    if ($value.Length -eq 0) { return $null }
+    if ($value[0] -in @('&', '*', '!', '|', '>', '{')) {
+        throw "unsupported YAML scalar '$value'"
+    }
+    if ($value -eq '[]') { return @() }
+    if ($value.StartsWith('[')) {
+        if (-not $value.EndsWith(']')) { throw "unterminated inline list '$value'" }
+        return @(Split-AutoUpgradeYamlInlineList -Text $value)
+    }
+    if ($value.StartsWith("'")) {
+        if ($value.Length -lt 2 -or -not $value.EndsWith("'")) { throw "unterminated single-quoted scalar" }
+        return $value.Substring(1, $value.Length - 2).Replace("''", "'")
+    }
+    if ($value.StartsWith('"')) {
+        if ($value.Length -lt 2 -or -not $value.EndsWith('"')) { throw 'unterminated double-quoted scalar' }
+        try { return [string](ConvertFrom-Json -InputObject $value) }
+        catch { throw "invalid double-quoted YAML scalar: $($_.Exception.Message)" }
+    }
+    if ($value -match '^(?i:true)$') { return $true }
+    if ($value -match '^(?i:false)$') { return $false }
+    if ($value -match '^(?i:null|~)$') { return $null }
+    if ($value -match '^[+-]?[0-9]+$') {
+        $number = 0L
+        if ([long]::TryParse($value, [ref]$number)) { return $number }
+    }
+    if ($value -match '^[+-]?[0-9]+\.[0-9]+$') {
+        $number = 0.0
+        if ([double]::TryParse($value, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$number)) {
+            return $number
+        }
+    }
+    return $value
+}
+
+function Read-AutoUpgradeYamlMap {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Tokens,
+        [Parameter(Mandatory = $true)][ref]$Index,
+        [Parameter(Mandatory = $true)][int]$Indent
+    )
+
+    $map = [ordered]@{}
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    while ($Index.Value -lt $Tokens.Count) {
+        $token = $Tokens[$Index.Value]
+        if ($token.Indent -lt $Indent) { break }
+        if ($token.Indent -gt $Indent) { throw "policy.yml: unexpected indentation at line $($token.Line)" }
+        if ($token.Text -eq '-' -or $token.Text.StartsWith('- ')) {
+            throw "policy.yml: sequence item is not valid in a mapping at line $($token.Line)"
+        }
+        $match = [regex]::Match($token.Text, '^([^:]+):(?:[ ]+(.*))?$')
+        if (-not $match.Success) { throw "policy.yml: expected 'key: value' at line $($token.Line)" }
+        $key = $match.Groups[1].Value.Trim()
+        if ($key.Length -eq 0 -or $key.StartsWith('"') -or $key.StartsWith("'")) {
+            throw "policy.yml: unsupported mapping key at line $($token.Line)"
+        }
+        if (-not $seen.Add($key)) { throw "policy.yml: duplicate key '$key' at line $($token.Line)" }
+        $rest = $match.Groups[2].Value
+        if ($match.Groups[2].Success -and $rest.Trim().Length -gt 0) {
+            $map[$key] = ConvertFrom-AutoUpgradeYamlScalar -Text $rest
+            $Index.Value++
+            if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -gt $Indent) {
+                throw "policy.yml: unexpected indentation after '$key' at line $($Tokens[$Index.Value].Line)"
+            }
+            continue
+        }
+        $Index.Value++
+        if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -gt $Indent) {
+            $childIndent = $Tokens[$Index.Value].Indent
+            $map[$key] = Read-AutoUpgradeYamlBlock -Tokens $Tokens -Index $Index -Indent $childIndent
+        } else {
+            $map[$key] = $null
+        }
+    }
+    return $map
+}
+
+function Read-AutoUpgradeYamlSequence {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Tokens,
+        [Parameter(Mandatory = $true)][ref]$Index,
+        [Parameter(Mandatory = $true)][int]$Indent
+    )
+
+    $list = [System.Collections.Generic.List[object]]::new()
+    while ($Index.Value -lt $Tokens.Count) {
+        $token = $Tokens[$Index.Value]
+        if ($token.Indent -lt $Indent) { break }
+        if ($token.Indent -gt $Indent) { throw "policy.yml: unexpected indentation at line $($token.Line)" }
+        if ($token.Text -ne '-' -and -not $token.Text.StartsWith('- ')) { break }
+        $rest = if ($token.Text -eq '-') { '' } else { $token.Text.Substring(2).Trim() }
+        $Index.Value++
+        if ($rest.Length -eq 0) {
+            if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -gt $Indent) {
+                $list.Add((Read-AutoUpgradeYamlBlock -Tokens $Tokens -Index $Index -Indent $Tokens[$Index.Value].Indent))
+            } else {
+                $list.Add($null)
+            }
+            continue
+        }
+        $pair = [regex]::Match($rest, '^([^:\s][^:]*):(?:[ ]+(.*))?$')
+        if (-not $pair.Success -or $rest.StartsWith('[')) {
+            $list.Add((ConvertFrom-AutoUpgradeYamlScalar -Text $rest))
+            if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -gt $Indent) {
+                throw "policy.yml: unexpected indentation after sequence item at line $($Tokens[$Index.Value].Line)"
+            }
+            continue
+        }
+        $item = [ordered]@{}
+        $key = $pair.Groups[1].Value.Trim()
+        $itemRest = $pair.Groups[2].Value
+        if ($pair.Groups[2].Success -and $itemRest.Trim().Length -gt 0) {
+            $item[$key] = ConvertFrom-AutoUpgradeYamlScalar -Text $itemRest
+        } else {
+            if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -gt $Indent + 2) {
+                $item[$key] = Read-AutoUpgradeYamlBlock -Tokens $Tokens -Index $Index -Indent $Tokens[$Index.Value].Indent
+            } else {
+                $item[$key] = $null
+            }
+        }
+        if ($Index.Value -lt $Tokens.Count -and $Tokens[$Index.Value].Indent -eq $Indent + 2) {
+            $extra = Read-AutoUpgradeYamlMap -Tokens $Tokens -Index $Index -Indent ($Indent + 2)
+            foreach ($entry in $extra.GetEnumerator()) {
+                if ($item.Contains($entry.Key)) { throw "policy.yml: duplicate key '$($entry.Key)' in sequence item" }
+                $item[$entry.Key] = $entry.Value
+            }
+        }
+        $list.Add($item)
+    }
+    return ,$list.ToArray()
+}
+
+function Read-AutoUpgradeYamlBlock {
+    param(
+        [Parameter(Mandatory = $true)][object[]]$Tokens,
+        [Parameter(Mandatory = $true)][ref]$Index,
+        [Parameter(Mandatory = $true)][int]$Indent
+    )
+
+    $first = $Tokens[$Index.Value]
+    if ($first.Indent -ne $Indent) { throw "policy.yml: inconsistent indentation at line $($first.Line)" }
+    if ($first.Text -eq '-' -or $first.Text.StartsWith('- ')) {
+        return Read-AutoUpgradeYamlSequence -Tokens $Tokens -Index $Index -Indent $Indent
+    }
+    return Read-AutoUpgradeYamlMap -Tokens $Tokens -Index $Index -Indent $Indent
+}
+
+function ConvertFrom-AutoUpgradePolicyYaml {
+    <#
+    .SYNOPSIS  Parse the policy.yml subset used by auto-upgrade with fail-closed validation.
+    .DESCRIPTION  This is deliberately not a general YAML implementation. It supports the
+                  mapping/sequence/string/number/boolean/null forms in the documented policy
+                  schema. Unsupported constructs fail instead of being silently ignored.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+
+    $tokens = [System.Collections.Generic.List[object]]::new()
+    $lineNumber = 0
+    foreach ($line in ($Text -split "\r?\n")) {
+        $lineNumber++
+        if ($line -match '^\s*\t') { throw "policy.yml: tab indentation is not supported at line $lineNumber" }
+        $clean = (Split-AutoUpgradeYamlComment -Line $line).TrimEnd()
+        if ([string]::IsNullOrWhiteSpace($clean)) { continue }
+        $indentMatch = [regex]::Match($clean, '^( *)(.*)$')
+        $content = $indentMatch.Groups[2].Value
+        if ($content -in @('---', '...')) { throw "policy.yml: document markers are not supported at line $lineNumber" }
+        $tokens.Add([pscustomobject]@{ Indent = $indentMatch.Groups[1].Length; Text = $content; Line = $lineNumber })
+    }
+    if ($tokens.Count -eq 0) { throw 'policy.yml: empty policy document' }
+    if ($tokens[0].Indent -ne 0) { throw "policy.yml: root mapping must start at column zero (line $($tokens[0].Line))" }
+    $index = 0
+    $parsed = Read-AutoUpgradeYamlBlock -Tokens $tokens.ToArray() -Index ([ref]$index) -Indent 0
+    if ($index -ne $tokens.Count) { throw "policy.yml: unexpected content at line $($tokens[$index].Line)" }
+    if ($parsed -isnot [System.Collections.IDictionary]) { throw 'policy.yml: root value must be a mapping' }
+    return $parsed
+}
+
 function Get-AutoUpgradeConfig {
     <#
     .SYNOPSIS  Read the optional auto-upgrade configuration without weakening defaults.
-    .DESCRIPTION  The only supported file is `$DSH_HOME/auto-upgrade/config.json`.
-                  A missing file means "no skips". Malformed JSON, an unsupported schema
-                  version, or an invalid profile name fails closed instead of silently
-                  reducing the audit surface.
+    .DESCRIPTION  `$DSH_HOME/auto-upgrade/policy.yml` is the only user configuration source.
+                  A missing file means "no skips" and documented defaults. A legacy
+                  `config.json` is rejected with a migration message; malformed YAML, an
+                  unsupported schema version, or an invalid profile fails closed.
     #>
     param([Parameter(Mandatory = $true)][string]$DshHome)
 
-    $path = Join-Path (Join-Path $DshHome 'auto-upgrade') 'config.json'
+    $autoRoot = Join-Path $DshHome 'auto-upgrade'
+    $path = [System.IO.Path]::GetFullPath((Join-Path $autoRoot 'policy.yml'))
+    $legacyPath = Join-Path $autoRoot 'config.json'
+    if (Test-Path -LiteralPath $legacyPath -PathType Leaf) {
+        throw "auto-upgrade policy: legacy config.json is not a configuration source; migrate its values to policy.yml and remove config.json"
+    }
+
     $exists = Test-Path -LiteralPath $path -PathType Leaf
-    $skips = [System.Collections.Generic.List[string]]::new()
+    $skipProfiles = [System.Collections.Generic.List[string]]::new()
+    $batchSize = 5
+    $heartbeatSeconds = 5
+    $recovery = 'attention'
+    $schemaVersion = 1
     if ($exists) {
+        $text = Get-Content -LiteralPath $path -Raw
         try {
-            $parsed = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable
+            $parsed = ConvertFrom-AutoUpgradePolicyYaml -Text $text
         } catch {
-            throw "auto-upgrade config: invalid JSON at '$path': $($_.Exception.Message)"
+            throw "auto-upgrade policy: invalid YAML at '$path': $($_.Exception.Message)"
         }
-        if ($parsed -isnot [hashtable]) {
-            throw "auto-upgrade config: expected a JSON object at '$path'"
-        }
-        if ($parsed.ContainsKey('schemaVersion')) {
-            $version = 0
-            if (-not [int]::TryParse([string]$parsed['schemaVersion'], [ref]$version) -or $version -ne 1) {
-                throw "auto-upgrade config: unsupported schemaVersion '$($parsed['schemaVersion'])'"
+        if ($parsed.Contains('schemaVersion')) {
+            $schemaVersion = $parsed['schemaVersion']
+            if ($schemaVersion -isnot [long] -and $schemaVersion -isnot [int]) {
+                throw "auto-upgrade policy: schemaVersion must be the integer 1"
+            }
+            if ([long]$schemaVersion -ne 1) {
+                throw "auto-upgrade policy: unsupported schemaVersion '$schemaVersion'"
             }
         }
-        if ($parsed.ContainsKey('coreImpact')) {
+        if ($parsed.Contains('coreImpact')) {
             $coreImpact = $parsed['coreImpact']
-            if ($coreImpact -isnot [hashtable]) {
-                throw "auto-upgrade config: coreImpact must be an object"
+            if ($coreImpact -isnot [System.Collections.IDictionary]) {
+                throw 'auto-upgrade policy: coreImpact must be a mapping'
             }
-            if ($coreImpact.ContainsKey('skipProfiles')) {
+            if ($coreImpact.Contains('skipProfiles')) {
                 $raw = $coreImpact['skipProfiles']
-                if ($raw -is [string]) {
-                    $raw = @($raw)
-                } elseif ($raw -isnot [System.Collections.IEnumerable] -or $raw -is [System.Collections.IDictionary]) {
-                    throw 'auto-upgrade config: coreImpact.skipProfiles must be an array of profile names'
+                if ($null -ne $raw -and $raw -isnot [System.Collections.IList]) {
+                    throw 'auto-upgrade policy: coreImpact.skipProfiles must be an array of profile names'
                 }
                 foreach ($item in @($raw)) {
+                    if ($item -is [System.Collections.IDictionary] -or $item -is [System.Collections.IList]) {
+                        throw 'auto-upgrade policy: coreImpact.skipProfiles must contain profile names'
+                    }
                     $name = [string]$item
                     $null = Assert-AutoUpgradeProfileName -Profile $name
-                    if (-not $skips.Contains($name)) { $skips.Add($name) }
+                    if (-not $skipProfiles.Contains($name)) { $skipProfiles.Add($name) }
                 }
+            }
+        }
+        if ($parsed.Contains('rollout')) {
+            $rollout = $parsed['rollout']
+            if ($rollout -isnot [System.Collections.IDictionary]) {
+                throw 'auto-upgrade policy: rollout must be a mapping'
+            }
+            if ($rollout.Contains('batchSize')) {
+                $rawBatch = $rollout['batchSize']
+                if ($rawBatch -isnot [long] -and $rawBatch -isnot [int]) {
+                    throw 'auto-upgrade policy: rollout.batchSize must be an integer in 1..5'
+                }
+                $batchSize = [int]$rawBatch
+                if ($batchSize -lt 1 -or $batchSize -gt 5) {
+                    throw "auto-upgrade policy: rollout.batchSize must be in 1..5 (got $batchSize)"
+                }
+            }
+            if ($rollout.Contains('heartbeatSeconds')) {
+                $rawHeartbeat = $rollout['heartbeatSeconds']
+                if ($rawHeartbeat -isnot [long] -and $rawHeartbeat -isnot [int]) {
+                    throw 'auto-upgrade policy: rollout.heartbeatSeconds must be an integer in 1..3600'
+                }
+                $heartbeatSeconds = [int]$rawHeartbeat
+                if ($heartbeatSeconds -lt 1 -or $heartbeatSeconds -gt 3600) {
+                    throw "auto-upgrade policy: rollout.heartbeatSeconds must be in 1..3600 (got $heartbeatSeconds)"
+                }
+            }
+            if ($rollout.Contains('recovery')) {
+                $recovery = [string]$rollout['recovery']
+                if ($recovery -notmatch '^(?i:attention)$') {
+                    throw "auto-upgrade policy: rollout.recovery must be 'attention' (got '$recovery')"
+                }
+                $recovery = 'attention'
             }
         }
     }
@@ -748,7 +1028,12 @@ function Get-AutoUpgradeConfig {
         path          = $path
         exists        = [bool]$exists
         coreImpact    = [pscustomobject]@{
-            skipProfiles = @($skips)
+            skipProfiles = @($skipProfiles)
+        }
+        rollout       = [pscustomobject]@{
+            batchSize       = $batchSize
+            heartbeatSeconds = $heartbeatSeconds
+            recovery        = $recovery
         }
     }
 }

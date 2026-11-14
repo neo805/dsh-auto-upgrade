@@ -4,6 +4,52 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.3-rc.1] - 2026-11-14
+
+v0.3 orchestration base. This development candidate implements the approved
+policy, durable supervisor, live-activation primitive, failure layering and
+tool-A/B matrix/evidence contracts. The normal-host adapter, real DSH tool
+transport and T7 packaging/Web acceptance are not yet included; this version has
+not been packed.
+
+### Added
+
+- `AutoUpgrade.Core.psm1` reads only `$DSH_HOME/auto-upgrade/policy.yml`
+  (`schemaVersion: 1`, `coreImpact.skipProfiles`,
+  `rollout.batchSize/heartbeatSeconds/recovery`). A legacy `config.json` is
+  rejected with a migration error instead of becoming a second source.
+- `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist
+  `queue/<txnId>/job.json` with revision, lease/fencing token, heartbeat,
+  terminal idempotency and ATTENTION reconciliation for an unacknowledged
+  business intent. The launcher detaches the worker; `Start-Job` is not used as
+  a durable queue.
+- `AutoUpgrade.LiveActivation.psm1` orchestrates baseline → batches of at most
+  five → final through injected `CommitEnabledSet / StopHost / StartHost /
+  ProbeHost / RollbackCore / DetectConcurrentHost` boundaries. The managed host
+  is stopped before the enabled set is committed, and every start follows a
+  durable commit. `dsh-auto-upgrade` is activated last.
+- Failure layering: baseline failure rolls back the core; a batch failure is
+  split to individual bundles and the remaining batches continue; final failure
+  degrades to the verified subset (`committed-degraded`) or ATTENTION. A foreign
+  or PID-reused host is reported as `CONCURRENT_HOST_DETECTED` and is never
+  killed or blindly rolled back.
+- `AutoUpgrade.ToolProbe.psm1` performs a same-plan, same-request A/B matrix
+  with regression / official-absorption / pre-existing / warning /
+  invalid-evidence classification. `Invoke-AutoUpgradeToolProbe.ps1` drives the
+  matrix from relative local fixtures, rejects traversal/absolute fixture names,
+  omits credentials from the report and exits 2 on a veto when requested. A
+  passing report is written as `tool-ab-v1` suite v5; boot evidence v3/v4
+  remains readable. A real DSH tool transport is still outstanding.
+
+### Verified
+
+- Focused v0.3 suites: CoreImpact 30, LiveActivation 34, FailurePolicy 26,
+  SupervisorQueue 79, SupervisorCli 11, SupervisorProcess 8, ToolProbe 86,
+  ToolProbeCli 17, ToolEvidence 12, ReleaseDiscipline 27.
+- Node contract tests and the full PowerShell Run-All are recorded in the
+  handoff report; the release candidate is not packed until the normal-host
+  adapter and real tool transport are resolved.
+
 ## [0.1.2-rc.14] - 2026-11-14
 
 T5-B/T6 candidate-impact and bundle-isolation work. Core verification can now enumerate every
@@ -49,7 +95,7 @@ evidence remain open.
 
 ### Verified
 
-- PowerShell: 3,031 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- PowerShell: 3,347 assertions across 52 files, 52/52 files passing; AST parsing is clean.
 - Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
 - Real core candidate `core-20261113215829-30c8f2` (`0.2.2-rc.3`) completed `-IsolateBundles`:
   16 isolatable bundles, baseline plus three batches plus final all passed, `failed=[]`,

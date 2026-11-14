@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>dsh-auto-upgrade 需求规格说明书 v0.2（定稿）</title>
+<title>dsh-auto-upgrade 需求规格说明书 v0.3（已批准变更）</title>
 <style>
   :root{
     --ink:#1b1f24; --muted:#5b6673; --faint:#8b95a1;
@@ -165,12 +165,12 @@
     形态定调：<strong>bundle 装载 · skill 承载 · 脚本执行</strong>；验证定调：<strong>先验后切</strong>。</p>
 
     <dl class="meta">
-      <div><dt>文档版本</dt><dd>v0.2（定稿）</dd></div>
-      <div><dt>状态</dt><dd>已定稿 · 2026-10-18 裁决</dd></div>
+      <div><dt>文档版本</dt><dd>v0.3（已批准变更）</dd></div>
+      <div><dt>状态</dt><dd>已批准 · 2026-11-14 五组变更</dd></div>
       <div><dt>第一作者</dt><dd>deepseek-v4.1-flash-1017</dd></div>
       <div><dt>出品人</dt><dd>KEI</dd></div>
       <div><dt>基线会话</dt><dd style="font-family:var(--mono);font-size:12px">session-f88662fa…2d29</dd></div>
-      <div><dt>日期</dt><dd>2026-10-18</dd></div>
+      <div><dt>日期</dt><dd>2026-11-14</dd></div>
     </dl>
 
     <div class="statusbar">
@@ -234,9 +234,10 @@
 
 <h3>0.2 定稿与变更</h3>
 <ul>
-<li>v0.1 已于 2026-10-18 经出品人审批；§11 的 9 项裁决已并入正文，本文为 <strong>v0.2 定稿</strong>，据此撰写开发计划。</li>
-<li>定稿后不再改动条款；后续变更走「需求变更」流程，改本文并递增文档版本（v0.3、v0.4…），文档版本与产品版本无关。</li>
-<li>本轮裁决中属参数类的部分（预算默认值、巡检时点、双端顺序约束、UI 取舍、README 语言）已分别写入 §5.10、§6.3、§7.1、§8、§9，并在 §11 留一份裁决记录备查。</li>
+<li>v0.1 已于 2026-10-18 经出品人审批；§11 的 9 项裁决已并入 v0.2 正文。</li>
+<li>v0.3 于 2026-11-14 经出品人批准，新增五组契约：审批后的出进程静默执行、持久任务恢复、live 分批启用提交、失败分层保留新 core、人工宿主优先。</li>
+<li>定稿后的条款变更必须走「需求变更」流程，改本文并递增文档版本（v0.3、v0.4…），文档版本与产品版本无关。</li>
+<li>参数类裁决（预算默认值、巡检时点、双端顺序约束、UI 取舍、README 语言）分别写入 §5.10、§6.3、§7.1、§8、§9，并在 §11 留一份裁决记录备查。</li>
 </ul>
 
 <h3>0.3 术语</h3>
@@ -304,7 +305,7 @@
 <thead><tr><th style="width:9%">编号</th><th style="width:26%">目标</th><th>可度量的达成标准</th></tr></thead>
 <tbody>
 <tr><td class="num">G1</td><td>巡检零人工</td><td>存量 2 个 profile、约 40 个安装位的版本扫描在 5 分钟内产出结构化报告；扫描阶段零模型调用、零 token。</td></tr>
-<tr><td class="num">G2</td><td>先验后切成为硬约束</td><td>任何生产变更前，磁盘上存在一个通过 A/B 比对的候选目录；切换阶段只出现 rename 事件，不出现安装命令。</td></tr>
+<tr><td class="num">G2</td><td>先验后切成为硬约束</td><td>任何生产变更前，磁盘上存在一个通过 A/B 比对的候选目录；<strong>原子提升阶段</strong>只出现 rename 事件，不出现安装命令；后续激活阶段只能原子提交声明式启用/禁用配置，不得借激活安装包或扩大写入范围。</td></tr>
 <tr><td class="num">G3</td><td>切换可逆</td><td>回滚 = 反向 rename，10 秒内完成，不依赖网络与旧版本可获取性。</td></tr>
 <tr><td class="num">G4</td><td>中断可恢复</td><td>任意阶段 kill 进程后，<code>$DSH_HOME</code> 根目录入口文件仍正确描述阶段与恢复命令；恢复脚本可终止事务且不损坏 profile。</td></tr>
 <tr><td class="num">G5</td><td>自举</td><td>自身升级后，值守会话与自动化任务被重建，参数与升级前一致；重建失败时入口文件写明人工补救步骤。</td></tr>
@@ -321,7 +322,7 @@
 <tr><td class="num">NG1</td><td>不做插件市场</td><td>不集成搜索、排行、推荐、一键浏览。新装插件只接受用户<strong>明文指定包名</strong>的自然语言指令。</td></tr>
 <tr><td class="num">NG2</td><td>不做通用救援 / 修复工具</td><td>「profile 坏了怎么救」交给 <code>@linxin666/dsh-doctor</code> 一类既有实现；本项目只做「新版本要不要装、装得对不对」。</td></tr>
 <tr><td class="num">NG3</td><td>不自动做不可逆的删除</td><td>不自动卸载、不自动删除插件数据、不自动退休。重叠与淘汰只产出<strong>建议</strong>。</td></tr>
-<tr><td class="num">NG4</td><td>不做无人值守的本体升级</td><td>Desktop 的 Electron 更新只能在应用内确认；Web 的本体重启也会中断当前会话。本体升级的「最后一步」永远有人。</td></tr>
+<tr><td class="num">NG4</td><td>不做未审批的本体升级</td><td>本体恒为 <code>approve</code>。审批后的静默窗口允许 L3 出进程执行器在无模型、无宿主会话时连续完成确定性切换与探针；Desktop 的 Electron 更新仍只能在应用内由用户确认。</td></tr>
 <tr><td class="num">NG5</td><td>不承诺跨平台</td><td>一期只支持 Windows（PowerShell 7 / Win32 文件锁语义）。其他平台不保证。</td></tr>
 <tr><td class="num">NG6</td><td>不做 UI 面板（永久）</td><td>出品人的插件哲学：不设计 UI 面板，所有交互与配置都走模型会话代办。本项目对外形态固定为：会话消息 + 报告文件 + 根目录入口文件。</td></tr>
 </tbody>
@@ -353,12 +354,12 @@
 <tr><td class="num">S1</td><td>定时巡检，无更新</td><td>自动化任务到点</td><td>一条简报：扫描范围、无更新、下次检查时间。零副作用。</td></tr>
 <tr><td class="num">S2</td><td>第三方插件小版本更新（自动模式）</td><td>巡检发现可更新</td><td>影子验证 → A/B 通过 → rename 切换 → 复验 → 报告「已升级 + 功能变化」。</td></tr>
 <tr><td class="num">S3</td><td>第三方插件更新（审批模式）</td><td>巡检发现可更新</td><td>产出待审批清单（影响面、风险、回滚点）；用户一句话确认后执行。</td></tr>
-<tr><td class="num">S4</td><td>DSH 本体升级（Web 发起）</td><td>用户/巡检发现新版本</td><td>走单端路线：影子候选 → A/B → 插件全停 → 本体切换 → 渐进启用 → 报告。</td></tr>
+<tr><td class="num">S4</td><td>DSH 本体升级（Web 发起）</td><td>用户/巡检发现新版本</td><td>事前审批 → 影子候选与 A/B → 生成全禁用启动计划 → 出进程静默切换 → 正常宿主渐进启用 → 完整或降级报告。</td></tr>
 <tr><td class="num">S5</td><td>DSH 本体升级（Desktop 发起，双端）</td><td>Desktop 侧发现新版本</td><td>先升 Web 并验证 → 准备 Desktop（插件装好但全停）→ 提醒用户升级 Desktop → 重启后自动化续测 → 渐进启用 → 报告。</td></tr>
 <tr><td class="num">S6</td><td>新装一个尚未安装的插件</td><td>用户明文指令：「帮我装 dsh-xxx」</td><td>确认包名与来源 → 候选验证 → 启用 → 报告新增工具/插槽。</td></tr>
 <tr><td class="num">S7</td><td>auto-upgrade 自身升级</td><td>巡检发现自身有新版本</td><td>先升影子副本 → 契约握手 → 外部脚本替换自身 → 自检 → 重建自动化任务。</td></tr>
 <tr><td class="num">S8</td><td>中断恢复</td><td>进程被杀 / 机器重启 / 会话丢失</td><td>入口文件给出阶段、生产是否被动过、一条恢复命令；恢复脚本可安全终止或续跑。</td></tr>
-<tr><td class="num">S9</td><td>回滚</td><td>复验失败 / 用户要求</td><td>反向 rename，10 秒内回到上一态，并输出校验哈希与「已回滚」记录。</td></tr>
+<tr><td class="num">S9</td><td>回滚</td><td>core baseline 复验失败 / 用户要求 / 明确的本体故障</td><td>反向 rename，10 秒内回到上一态，并输出校验哈希与「已回滚」记录。插件批次或 final 组合失败不自动等同于本体故障。</td></tr>
 </tbody>
 </table>
 </div>
@@ -381,7 +382,7 @@
 <tr><td class="num">L0</td><td>官方 <code>dsh-schedule</code></td><td>定时向值守会话投递一条 prompt（cron 五字段 + IANA 时区）</td><td>官方已有，不自己造定时器。它只是提醒投递器，不执行、不调度模型。</td></tr>
 <tr><td class="num">L1</td><td>PowerShell 脚本</td><td>版本扫描、profile 快照、候选启动、基线采集、A/B 比对、rename 切换、回滚、报告落盘。全部输出 JSON。</td><td>确定性、可复用、可离线、零 token；也保证「判断失误不会直接变成生产事故」。</td></tr>
 <tr><td class="num">L2</td><td>Skill（+ references）</td><td>读 L1 的 JSON，按失败族、红线、FORK 账本与决策策略，给出「升 / 不升 / 开豁免 / 得改包 / 建议退休」。</td><td>判断是每版都要重算的知识，天生属于「模型 + 参考档案」，不属于代码。</td></tr>
-<tr><td class="num">L3</td><td>出进程执行器</td><td><code>dsh headless</code> / detached PowerShell / Windows 计划任务；<code>--port 0</code> 候选宿主。</td><td>替换自己所在的宿主必须离开本进程；Windows 文件锁语义也要求如此。</td></tr>
+<tr><td class="num">L3</td><td>持久出进程执行器</td><td>首选独立 detached PowerShell，必要时用 <code>dsh headless</code> / Windows 计划任务；<code>queue/&lt;txnId&gt;/job.json</code> 为唯一权威任务状态，单写者、原子迁移、heartbeat、断点恢复；候选探针仍用 <code>--port 0</code>。</td><td>替换自己所在的宿主必须离开本进程；旧宿主或模型会话退出不得终止 worker。PowerShell <code>Start-Job</code> 的进程内 job 不等于持久队列。</td></tr>
 </tbody>
 </table>
 </div>
@@ -503,9 +504,10 @@
 <table>
 <thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
 <tbody>
-<tr><td class="num">FR-5.1</td><td>本体升级前全停插件</td><td>升级 DSH 本体前 disable 全部插件（<strong>含本项目自身</strong>），确认本体可启动后再放开；启用分批次，每批跑探针。</td><td><span class="chip p0">P0</span></td></tr>
-<tr><td class="num">FR-5.2</td><td>原子提升</td><td>切换只由 rename 构成：停生产 → 现役改名 <code>.prev-&lt;ts&gt;</code> → 候选换入 → 启动。同卷 rename，毫秒级。</td><td><span class="chip p0">P0</span></td></tr>
-<tr><td class="num">FR-5.3</td><td>生产复验</td><td>切换后跑极简探针子集；<code>.prev</code> 保留到下一次升级成功。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.1</td><td>全禁用启动计划与渐进启用</td><td>旧宿主运行期间只准备计划，不要求热卸载。首次新 core 启动时第三方插件 100% disabled（<strong>含本项目自身</strong>），平台必需 keep-list 除外；随后按批启用正常宿主，每批 ≤5 并跑确定性探针。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.2</td><td>原子提升</td><td>原子提升段只由 rename 构成：停生产 → 现役改名 <code>.prev-&lt;ts&gt;</code> → 候选换入。后续激活段可原子更新声明式启用配置，但不得安装包或夹带其他生产写入。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.3</td><td>正常宿主复验与启用集提交</td><td>每次启动前先把当前已验证启用集原子提交到 live profile，不能只存在事务 overlay；随后启动正常 Web 宿主并复验。<code>.prev</code> 保留到下一次升级成功。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-5.6</td><td>静默窗口内外分工</td><td>停宿主、rename、启停正常宿主、inventory 与本地确定性探针由 L3 在静默窗口完成；需要模型理解或生成语义的 A/B 探针必须在窗口外预先完成并冻结证据。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-5.4</td><td>单插件升级不重装本体</td><td>只改 profile 依赖与 patch 层，走同一候选管线；不动全局 npm 安装。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-5.5</td><td>桌面端动作在桌面宿主内执行</td><td>Desktop profile 的插件变更由 Desktop 宿主内的会话来执行（CLI 拒绝该 profile）。</td><td><span class="chip p1">P1</span></td></tr>
 </tbody>
@@ -518,9 +520,10 @@
 <thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
 <tbody>
 <tr><td class="num">FR-6.1</td><td>一键回滚</td><td><code>Restore-AutoUpgrade.ps1</code>：反向 rename + 重启 + 校验哈希 + 记录「已回滚」。10 秒内完成，不依赖网络。</td><td><span class="chip p0">P0</span></td></tr>
-<tr><td class="num">FR-6.2</td><td>事务终止</td><td>处于候选构建/验证阶段时，恢复脚本只清理候选，不动生产；处于切换阶段时，按 journal 最后一步决定继续或回退。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-6.2</td><td>事务终止</td><td>处于候选构建/验证阶段时，恢复脚本只清理候选，不动生产；进入持久执行后，按 <code>job.json</code> 的阶段、revision、live 启用集与 journal 最后一步决定继续、回退或 ATTENTION。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-6.3</td><td>快照保留策略</td><td>保留最近 N 份（默认 5）profile 快照与最近 30 份报告；超出按时间清理，清理动作入 journal。</td><td><span class="chip p1">P1</span></td></tr>
 <tr><td class="num">FR-6.4</td><td>回滚点可见</td><td>报告与入口文件都写明当前可回滚到哪个时间点、目录在哪、命令是什么。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-6.5</td><td>失败分层与降级提交</td><td>baseline 失败回滚 core；插件批次失败只隔离有探针证据的失败插件并继续；final 失败按最近已验证启用集回撤、重试并保留可通过的子集。保留新 core 但停用部分插件时终态为 <code>committed-degraded</code>，不得写成全成功。</td><td><span class="chip p0">P0</span></td></tr>
 </tbody>
 </table>
 </div>
@@ -536,6 +539,7 @@
 <tr><td class="num">FR-7.4</td><td>插件升级账本</td><td><code>ledger/&lt;plugin&gt;.yml</code>：来源、版本史、本地修改、fork 基线 commit、社区对齐方法、最近验证结论。社区发新版时据此判断「能否直接升」。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-7.5</td><td>升级完成报告</td><td>三段式：<strong>插件状态</strong>（前/后、启用/停用、版本）+ <strong>功能变化</strong>（新增/消失的工具、槽位、配置项）+ <strong>待决事项</strong>（需用户拍板的条目、原因、可选动作）。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-7.6</td><td>报告不含凭据</td><td>报告生成时做凭据/密钥/绝对路径脱敏；路径用 <code>$DSH_HOME</code> 等占位。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-7.7</td><td>持久任务与人工介入记录</td><td><code>queue/&lt;txnId&gt;/job.json</code> 记录阶段、revision、worker、heartbeat、已提交启用集、失败分层、下一步与终态；人工宿主事件写 <code>CONCURRENT_HOST_DETECTED</code>。状态文件原子替换，journal 只追加，恢复不依赖会话历史。</td><td><span class="chip p0">P0</span></td></tr>
 </tbody>
 </table>
 </div>
@@ -546,9 +550,9 @@
 <thead><tr><th style="width:9%">编号</th><th style="width:31%">需求</th><th>关键行为 / 验收要点</th><th style="width:7%">优先级</th></tr></thead>
 <tbody>
 <tr><td class="num">FR-8.1</td><td>周期可配</td><td>检查周期（cron + 时区）由用户确定；未配置时用默认值并在首次报告中声明。</td><td><span class="chip p0">P0</span></td></tr>
-<tr><td class="num">FR-8.2</td><td>模式可配</td><td>按范围分别配置「自动升级 / 审批后升级」：本体、第三方插件、自身、新装。默认：插件=自动，本体=审批，自身=自动，新装=必须明文指令。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-8.2</td><td>模式可配</td><td>按范围分别配置「自动升级 / 审批后升级」：本体、第三方插件、自身、新装。默认：插件=自动，本体=审批，自身=自动，新装=必须明文指令。本体审批是静默窗口的入口闸门，审批后不要求模型逐步在线。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-8.3</td><td>范围可配</td><td>可开关是否检查本体 / 插件 / 自身；可 pin 某插件到当前版本；可排除清单。</td><td><span class="chip p1">P1</span></td></tr>
-<tr><td class="num">FR-8.4</td><td>配置来源单一</td><td>所有配置在 <code>policy.yml</code>；插件设置随 profile 走，升级插件包本身不覆盖用户配置。</td><td><span class="chip p0">P0</span></td></tr>
+<tr><td class="num">FR-8.4</td><td>配置来源单一</td><td>所有用户配置（含 <code>coreImpact.skipProfiles</code>、批次大小、探针与恢复参数）只在 <code>policy.yml</code>；<code>job.json</code>/<code>state.json</code> 是运行状态，<code>report.json</code> 是证据，均不得成为第二配置源。插件设置随 profile 走，升级插件包本身不覆盖用户配置。</td><td><span class="chip p0">P0</span></td></tr>
 <tr><td class="num">FR-8.5</td><td>自然语言改配置</td><td>用户可说「改成每周一早上检查」「插件升级前先问我」，由模型改 <code>policy.yml</code> 并回显生效值。</td><td><span class="chip p1">P1</span></td></tr>
 </tbody>
 </table>
@@ -644,8 +648,8 @@
 
 <div class="callout">
 <div class="ct">唯一硬约束（可被脚本检查）</div>
-<p><strong>任何一次生产变更之前，必须存在一个已经通过 A/B diff 的候选目录；切换只允许由 rename 构成。</strong></p>
-<p class="small">它把「确保没异常再升级」从一句意愿变成三条可检查的约束：候选必须存在、必须有基线对照、切换方法必须是可逆的目录操作。</p>
+<p><strong>任何一次生产变更之前，必须存在一个已经通过 A/B diff 的候选目录；目录原子提升只允许由 rename 构成。</strong></p>
+<p class="small">它把「确保没异常再升级」从一句意愿变成三条可检查的约束：候选必须存在、必须有基线对照、目录提升必须是可逆操作。后续激活段的启用配置单独原子提交，不得与 rename 段混写。</p>
 </div>
 
 <h3 id="s6-3">6.3 G0 · 环境与预算（前置门）</h3>
@@ -656,6 +660,7 @@
   <thead><tr><th style="width:26%">检查项</th><th>不满足时的动作</th></tr></thead>
   <tbody>
   <tr><td>无并发的升级事务（<code>upgrade.lock</code>）</td><td>本次跳过，journal 记 <code>skipped:locked</code>，不排入队列</td></tr>
+  <tr><td>无不受任务管理的同 profile 宿主</td><td>不杀进程、不撤销用户操作；写 <code>CONCURRENT_HOST_DETECTED</code> 与现场，停止后续自动变更并进入 ATTENTION</td></tr>
   <tr><td>磁盘空间 ≥ 快照与候选所需（默认 2×profile 体积）</td><td>只产出报告，不建候选；入口文件标注空间不足</td></tr>
   <tr><td>回滚点可用（上一态快照存在）</td><td>先补快照；补不上则不做本体变更</td></tr>
   <tr><td>时间预算够（<strong>产品运行期参数，可配</strong>：候选验证默认 15 分钟、被测目标的 Web 验证默认 60 分钟）</td><td>排期到下一窗口，报告写明预算不足；预算可调，上调需说明理由</td></tr>
@@ -814,21 +819,29 @@ C = 上游新版本
 
 <h3 id="s6-9">6.9 G6 · 切换、复验与回滚</h3>
 <div class="gate">
-  <div class="ghead"><div class="gnum">G6</div><div class="gt">把候选换上去，然后证明它真的活着</div><div class="gq">原则：切换只有 rename</div></div>
+  <div class="ghead"><div class="gnum">G6</div><div class="gt">把候选换上去，然后证明正常宿主真的活着</div><div class="gq">原则：原子提升只有 rename；激活配置单独提交</div></div>
   <div class="gbody">
   <div class="pipe">
-    <div class="pstep"><b>1</b>停生产</div><div class="parrow">→</div>
-    <div class="pstep"><b>2</b>现役改名 .prev</div><div class="parrow">→</div>
-    <div class="pstep"><b>3</b>候选换入</div><div class="parrow">→</div>
-    <div class="pstep"><b>4</b>启动</div><div class="parrow">→</div>
-    <div class="pstep"><b>5</b>极简探针复验</div><div class="parrow">→</div>
-    <div class="pstep exit"><b>6</b>保留 .prev / 报告</div>
+    <div class="pstep"><b>1</b>持久任务启动</div><div class="parrow">→</div>
+    <div class="pstep"><b>2</b>停旧宿主</div><div class="parrow">→</div>
+    <div class="pstep"><b>3</b>两次 rename</div><div class="parrow">→</div>
+    <div class="pstep"><b>4</b>全禁用 baseline</div><div class="parrow">→</div>
+    <div class="pstep"><b>5</b>分批提交并重启</div><div class="parrow">→</div>
+    <div class="pstep exit"><b>6</b>final / 终态与报告</div>
   </div>
+  <p>「切换只由 rename 构成」约束的是现役 <code>.prev</code> 与候选目录的原子提升段。之后每批启用配置必须先在 live profile 原子提交，再启动正常宿主；事务 overlay 可用于探针，但不能代替崩溃后仍生效的 live 启用状态。</p>
+  <div class="tw"><table>
+  <thead><tr><th style="width:22%">失败层</th><th style="width:38%">判定</th><th>固定动作</th></tr></thead>
+  <tbody>
+  <tr><td><strong>baseline</strong></td><td>第三方插件全禁用、平台 keep-list 保留时仍不能启动</td><td>认定 core 级失败；反向 rename，重启旧 core，校验哈希，报告「已回滚」</td></tr>
+  <tr><td><strong>batch</strong></td><td>某插件批次或拆单探针失败</td><td>保留新 core；仅把有证据的失败插件提交为 disabled，继续其余批次</td></tr>
+  <tr><td><strong>final</strong></td><td>组合复验失败，不能把单独通过的插件全部判坏</td><td>从最近已验证启用集回撤/重试，保留可通过的子集；无法恢复安全子集则进入 ATTENTION</td></tr>
+  </tbody></table></div>
   <div class="branch">
-    <div class="bcol yes"><div class="bh"><span class="dot"></span>复验通过</div>保留 <code>.prev-&lt;ts&gt;</code> 到下一次升级成功；写完成报告；更新入口文件为「空闲」。</div>
-    <div class="bcol no"><div class="bh"><span class="dot"></span>复验失败</div>反向 rename 回到 <code>.prev</code>，重启，校验哈希，输出「已回滚」；报告写失败证据。<strong>回滚不依赖网络与版本可获取性。</strong></div>
+    <div class="bcol yes"><div class="bh"><span class="dot"></span>完整或降级提交</div>全部启用写「已完成」；保留新 core 但部分插件 disabled 写 <code>committed-degraded</code>，列出停用项与证据，不冒充全成功。</div>
+    <div class="bcol no"><div class="bh"><span class="dot"></span>core 回滚或人工介入</div>回滚不依赖网络。检测到用户手工宿主时只记录 <code>CONCURRENT_HOST_DETECTED</code>，停止后续自动变更，不杀进程，恢复入口为 ATTENTION。</div>
   </div>
-  <p class="small">本体切换的额外要求：切换前 100% 插件 disabled（含自身）；切换后先确认本体可启动，再按批次启用插件，每批跑探针，任一批失败即停在该批并报告。</p>
+  <p class="small">首次新 core 启动前，第三方插件 100% disabled（含自身）；每批 ≤5，启动前提交启用集，每批保留正常宿主的探针记录。模型型探针不得安排在无模型静默窗口内。</p>
   </div>
 </div>
 
@@ -846,7 +859,7 @@ C = 上游新版本
 <tr><td><strong>G4 本地改</strong></td><td>profile patch 层三方合并 + SDK link 复核</td><td><code>FORK.md</code> 重放</td><td>无（自身即源头）</td><td>入 vendor 归档</td></tr>
 <tr><td><strong>G5 候选</strong></td><td>影子 home 候选宿主</td><td>候选宿主或 headless</td><td>影子副本 + N/N+1 三方</td><td>候选宿主</td></tr>
 <tr><td><strong>G6 切换</strong></td><td>全停 → 本体 → 渐进启用</td><td>rename 切换 + 复验</td><td>外部脚本替换 + 自检</td><td>候选 → 启用</td></tr>
-<tr><td><strong>默认</strong></td><td>审批（不可无人值守）</td><td>自动 / 审批可配</td><td>自动（通过后）</td><td>必须明文指令</td></tr>
+<tr><td><strong>默认</strong></td><td>事前审批；审批后可出进程静默执行</td><td>自动 / 审批可配</td><td>自动（通过后）</td><td>必须明文指令</td></tr>
 </tbody>
 </table>
 </div>
@@ -860,10 +873,10 @@ C = 上游新版本
 <li>采集基线；建立候选（本体包 + 当前插件集合）。</li>
 <li>目标版本静态闸门；插件逐项过 G1–G4（有些会被新版判死）。</li>
 <li>候选宿主启动 + A/B（含 Web 层与工具层）。</li>
-<li><strong>全停插件</strong>（含 auto-upgrade 自身）→ 记录停用清单。</li>
-<li>切换本体 → 确认宿主可启动（<code>dsh web: &lt;url&gt;</code> 行 + 15 秒后仍在）。</li>
-<li>分批次启用插件：每批 ≤5 个，每批跑探针；失败即停在该批。</li>
-<li>完成报告（插件状态 / 功能变化 / 待决）+ 保留回滚点。</li>
+<li>生成<strong>全禁用启动计划</strong>与停用清单；事前审批后启动持久出进程执行器。</li>
+<li>停旧宿主 → 两次 rename → 首次新 core 以第三方插件 100% disabled 启动 baseline。</li>
+<li>正常宿主分批启用：每批 ≤5；启动前原子提交启用集，每批跑探针；批次失败隔离失败项并继续，final 失败回撤到可验证子集。</li>
+<li>完成或 <code>committed-degraded</code> 报告（插件状态 / 功能变化 / 待决）+ 保留回滚点；人工宿主事件进入 ATTENTION。</li>
 </ol>
 <div class="fin">天花板：Electron 本体与原生二进制无法预验证，只能「装后立即健康检查 + 可回滚」。</div>
 </div>
@@ -947,9 +960,11 @@ C = 上游新版本
   <div class="pstep">CANDIDATE</div><div class="parrow">→</div>
   <div class="pstep">VERIFYING</div><div class="parrow">→</div>
   <div class="pstep">AWAITING</div><div class="parrow">→</div>
+  <div class="pstep">QUEUED</div><div class="parrow">→</div>
   <div class="pstep gate">SWITCHING</div><div class="parrow">→</div>
   <div class="pstep">POSTCHECK</div><div class="parrow">→</div>
-  <div class="pstep exit">DONE</div>
+  <div class="pstep">ACTIVATING</div><div class="parrow">→</div>
+  <div class="pstep exit">DONE / DEGRADED / ATTENTION</div>
 </div>
 <div class="tw">
 <table>
@@ -958,11 +973,15 @@ C = 上游新版本
 <tr><td>SCANNING / PLANNING</td><td>未动</td><td>直接重跑；清理半成品报告</td><td>「只读阶段，生产未动，可安全重跑」</td></tr>
 <tr><td>CANDIDATE / VERIFYING</td><td>未动</td><td>删除影子目录；可选重试一次</td><td>「候选阶段，生产未动；候选在 shadow/&lt;ts&gt;，可直接删除」</td></tr>
 <tr><td>AWAITING（等审批）</td><td>未动</td><td>保留候选与审批清单；超时按保守处置（不升）</td><td>「等待确认；不确认则不会变更生产」</td></tr>
-<tr><td>SWITCHING</td><td><strong>已动，可能停在中间</strong></td><td>按 journal 最后一步：rename 未完 → 反向补完；已完成 → 走 POSTCHECK</td><td>「生产已动；一条恢复命令 + 当前 rename 到哪一步」</td></tr>
-<tr><td>POSTCHECK</td><td>已切换</td><td>复验失败 → 回滚；成功 → 补写报告</td><td>「已切换，正在复验；回滚命令在此」</td></tr>
+<tr><td>QUEUED</td><td>未动</td><td>校验 job revision 与单写者 lease；重复投递不重复执行，旧宿主/模型退出不影响 worker</td><td>「任务已持久化；执行器、heartbeat 与一条恢复命令」</td></tr>
+<tr><td>SWITCHING</td><td><strong>已动，可能停在中间</strong></td><td>按 job.json 与 journal 最后一步：rename 未完 → 反向补完；已完成 → 走 POSTCHECK</td><td>「生产已动；一条恢复命令 + 当前 rename 到哪一步」</td></tr>
+<tr><td>POSTCHECK / ACTIVATING</td><td>新 core 已切换，启用集以 live 提交为准</td><td>baseline 失败回滚；批次失败隔离并续跑；final 失败回撤到可验证子集；恢复时先核对 live 启用集和宿主身份</td><td>「当前批次、已提交启用集、失败分层、下一条恢复命令」</td></tr>
+<tr><td>ATTENTION</td><td>以 job.json 现场为准</td><td>人工宿主只检测记录，不杀进程；核对 <code>CONCURRENT_HOST_DETECTED</code>、heartbeat 与最后提交后选择常态续跑或非常态恢复</td><td>「需要人工判断；不得盲目重启或重复 rename」</td></tr>
 </tbody>
 </table>
 </div>
+<p><strong>持久执行契约：</strong><code>queue/&lt;txnId&gt;/job.json</code> 是任务唯一权威状态；每次迁移递增 revision 并以同目录临时文件 + rename 原子替换。worker 以 lease/heartbeat 证明单写者，崩溃恢复必须验证 lease、宿主身份、live 启用集与最后 journal，不能仅凭内存阶段继续。旧宿主或模型会话退出不得终止 worker；只有机器断电、执行器异常或用户强介入才进入恢复路径。</p>
+<p><strong>人工介入契约：</strong>手工启动或停止宿主被视为用户最高权限操作。工具不得杀该进程或撤销其配置，只记录 <code>CONCURRENT_HOST_DETECTED</code>、进程身份、时间和当前阶段，停止后续自动变更并转 ATTENTION。</p>
 <div class="callout bad">
 <div class="ct">入口文件是最后一道保险</div>
 <p>自动化工作流中断、需要用户介入或第三方 Agent 修复时，<code>$DSH_HOME/AUTO-UPGRADE-START-HERE.md</code> 必须能在<strong>不看任何会话记录</strong>的情况下回答四件事：现在到哪一步了、生产面动没动、一条恢复命令是什么、证据在哪。它每次状态迁移都原子重写，不依赖 DSH 能否启动。</p>
@@ -998,6 +1017,14 @@ budget:
   webRealMachineMinutes: 60  <span># 产品运行期：验证被测目标时的预算（可配）</span>
   probeTimeoutSeconds: 60
 
+coreImpact:
+  skipProfiles: []           <span># 显式跳过不常用的共享 core profile；跳过证据入报告</span>
+
+rollout:
+  batchSize: 5               <span># 1..5</span>
+  heartbeatSeconds: 5
+  recovery: attention        <span># 人工介入或无法判定时进入 ATTENTION</span>
+
 retention:
   snapshots: 5
   reports: 30
@@ -1018,12 +1045,28 @@ knownUnknowns: []            <span># U4 白名单：探过之后才加入</span>
   "activeTransaction": null
 }</code></pre>
 
-<h3>7.3 <code>journal.jsonl</code> · 事务日志</h3>
+<h3>7.3 <code>queue/&lt;txnId&gt;/job.json</code> · 持久任务</h3>
+<pre><code>{
+  "schemaVersion": 1,
+  "jobId": "core-&lt;txnId&gt;",
+  "revision": 7,
+  "phase": "ACTIVATING",
+  "worker": { "pid": 12345, "heartbeatAt": "...", "contractVersion": 1 },
+  "committedEnabledBundles": ["dsh-markitdown"],
+  "failedBundles": [],
+  "lastStep": "batch.commit",
+  "nextAction": "batch.start",
+  "terminal": null,
+  "intervention": null
+}</code></pre>
+<p class="small">该文件是运行状态而非用户配置。提交、恢复与报告都读取同一 job；原子替换与 revision 防止半写状态，lease/heartbeat 防止双写者。敏感命令行、token 与 cookie 不得进入 job。</p>
+
+<h3>7.4 <code>journal.jsonl</code> · 事务日志</h3>
 <pre><code>{"ts":"...","phase":"CANDIDATE","target":"dsh-lit-search@0.1.4","action":"shadow.create","result":"ok","evidence":"shadow/lit-20261018-0902"}
 {"ts":"...","phase":"VERIFYING","target":"dsh-lit-search@0.1.4","action":"ab.diff","result":"regression:0 warn:1","evidence":"reports/...-ab.json"}
 {"ts":"...","phase":"SWITCHING","target":"dsh-lit-search@0.1.4","action":"rename","result":"ok","evidence":"profiles/web.prev-20261018-0914"}</code></pre>
 
-<h3>7.4 <code>ledger/&lt;plugin&gt;.yml</code> · 插件账本</h3>
+<h3>7.5 <code>ledger/&lt;plugin&gt;.yml</code> · 插件账本</h3>
 <pre><code>name: "@goodandready/dsh-shadow-auditor"
 source: vendor/dsh-shadow-auditor-local
 installed: 0.2.35-local.1
@@ -1039,7 +1082,7 @@ lastVerified: { at: "2026-10-18", probes: 6, result: "pass" }
 retireSuggested: false</code></pre>
 <p class="small">账本分两层：仓库内 <code>forks/&lt;plugin&gt;.md</code> 是<strong>声明</strong>（可公开、入 git、供他人 fork 后继承），运行时 <code>ledger/&lt;plugin&gt;.yml</code> 是<strong>证据</strong>（机器态、哈希、最近验证，留在 <code>$DSH_HOME</code>）。两者按包名关联。</p>
 
-<h3>7.5 报告结构</h3>
+<h3>7.6 报告结构</h3>
 <div class="tw">
 <table>
 <thead><tr><th style="width:14%">报告</th><th style="width:24%">时机</th><th>必备内容</th></tr></thead>
@@ -1052,7 +1095,7 @@ retireSuggested: false</code></pre>
 </table>
 </div>
 
-<h3>7.6 根目录入口文件内容规范</h3>
+<h3>7.7 根目录入口文件内容规范</h3>
 <pre><code><span># DSH 自动升级 · 当前状态</span>
 更新时间：2026-10-18 21:07 (+08:00)
 阶段：SWITCHING（生产已动，正卡在第 2 步 rename）
@@ -1081,8 +1124,8 @@ pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
 <thead><tr><th style="width:9%">编号</th><th style="width:20%">类别</th><th>要求</th></tr></thead>
 <tbody>
 <tr><td class="num">NF-1</td><td>安全（硬约束）</td><td>任何生产变更前必须存在通过 A/B 的候选；没有探针证据不得自动停用任何插件；不得把凭据写入报告或日志。</td></tr>
-<tr><td class="num">NF-2</td><td>可逆性</td><td>切换只由 rename 构成；回滚 10 秒内完成且不依赖网络；<code>.prev</code> 保留到下一次成功升级。</td></tr>
-<tr><td class="num">NF-3</td><td>幂等与并发</td><td>单实例锁防并发升级；同一时间窗重复触发不产生二次升级；重复投递按「已处理」丢弃并记录。</td></tr>
+<tr><td class="num">NF-2</td><td>可逆性</td><td>原子提升段只由 rename 构成；激活段的启用配置原子提交且可反向恢复；core 回滚 10 秒内完成且不依赖网络；<code>.prev</code> 保留到下一次成功升级。</td></tr>
+<tr><td class="num">NF-3</td><td>幂等、并发与人工优先</td><td>单实例锁与 supervisor lease 防并发升级和双写者；重复投递按 jobId/revision 去重。用户手工宿主只检测记录，不杀进程；写 <code>CONCURRENT_HOST_DETECTED</code> 后停止后续自动变更并转 ATTENTION。</td></tr>
 <tr><td class="num">NF-4</td><td>预算</td><td>扫描零 token；单次判定模型调用有上限。候选验证与 Web 验证预算（默认 15 / 60 分钟）是<strong>产品运行期</strong>给被测目标留的余量，可配置；本项目<strong>开发验收</strong>的 Web 实机预算固定为 30 分钟/版本（见协作规范 §4），两者不互相放宽。</td></tr>
 <tr><td class="num">NF-5</td><td>可审计</td><td>每次动作在 journal 有一行；报告带证据路径；结论可被第三方复核。</td></tr>
 <tr><td class="num">NF-6</td><td>可删除性</td><td>删 bundle 行 + 删 <code>auto-upgrade/</code> 目录即完全消失，无残留注册、无残留定时任务。删前须撤销自动化任务与计划任务。</td></tr>
@@ -1112,10 +1155,10 @@ pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
 <tr><td class="num">AC-2</td><td>任一候选升级，磁盘上存在 <code>shadow/&lt;ts&gt;/</code> 与 <code>baseline/&lt;ts&gt;.json</code>；未通过时生产 profile 前后哈希一致</td><td>前后 <code>Get-FileHash</code> 比对 + 目录存在性</td></tr>
 <tr><td class="num">AC-3</td><td>切换阶段 journal 只有 rename 类事件，没有安装命令；<code>.prev-&lt;ts&gt;</code> 存在且可启动</td><td>journal 关键词扫描 + 目录检查</td></tr>
 <tr><td class="num">AC-4</td><td>回滚 10 秒内完成，输出校验哈希；回滚后生产可用</td><td>计时 + 哈希比对 + 健康检查</td></tr>
-<tr><td class="num">AC-5</td><td>在 SCANNING / CANDIDATE / SWITCHING 三个时点各 kill 一次，入口文件仍正确描述阶段，恢复脚本可安全终止或续跑</td><td>三次故障注入测试</td></tr>
-<tr><td class="num">AC-6</td><td>本体升级前插件 100% disabled（含自身）；升级后按批次启用，每批有探针记录</td><td>升级前后插件清单快照对比</td></tr>
+<tr><td class="num">AC-5</td><td>在 SCANNING / CANDIDATE / SWITCHING / ACTIVATING 各 kill 一次，并额外停止旧 Web 与模型会话；job.json、入口文件与 heartbeat 仍正确，独立 worker 不被连带终止，恢复可安全续跑或终止</td><td>故障注入 + 真实进程存活/恢复测试</td></tr>
+<tr><td class="num">AC-6</td><td>首次新 core 启动时第三方插件 100% disabled（含自身）；正常宿主按 ≤5 分批启用，启动前 live 启用集已提交，每批有探针记录；最终状态与启用清单一致</td><td>升级前后清单、每批提交顺序、正常宿主 RPC 与探针记录对比</td></tr>
 <tr><td class="num">AC-7</td><td>自更新：N 通过 CLI 契约驱动 N+1，握手失败时不切换、旧版仍可用</td><td>契约版本不匹配注入测试</td></tr>
-<tr><td class="num">AC-8</td><td>完成报告包含「插件状态 / 功能变化 / 待决事项」三段，且不含凭据与真实用户名</td><td>报告结构校验 + 脱敏正则扫描</td></tr>
+<tr><td class="num">AC-8</td><td>完成报告包含「插件状态 / 功能变化 / 待决事项」三段；baseline 回滚、batch 隔离、final 回撤与人工介入均有证据；部分插件停用时标 <code>committed-degraded</code>，不含凭据与真实用户名</td><td>报告结构、失败分层与脱敏检查</td></tr>
 <tr><td class="num">AC-9</td><td>本版本 Web 实机测试总时长 ≤30 分钟（<strong>开发验收预算</strong>，见协作规范 §4）；超时被中断并如实记录</td><td>测试日志计时汇总</td></tr>
 <tr><td class="num">AC-10</td><td>自动化任务在自身升级后被重建，参数与升级前一致；重建失败时入口文件含人工命令</td><td>升级前后 <code>policy.yml</code> 与任务清单对比</td></tr>
 </tbody>
@@ -1157,7 +1200,7 @@ pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
 <tr><td class="num">D1</td><td>值守会话</td><td><strong>专用会话</strong>；失效时由根目录入口文件引导重建。</td><td>FR-1.4、§7.1 <code>dutySession: dedicated</code></td></tr>
 <tr><td class="num">D2</td><td>运行期数据是否入 git</td><td><strong>分两层</strong>：状态与证据留在 <code>$DSH_HOME/auto-upgrade/</code>，<strong>不入 git</strong>；「本地修改声明」单列为仓库内 <code>forks/&lt;plugin&gt;.md</code>，<strong>入 git</strong>。见下方说明。</td><td>§4.2、§7.4</td></tr>
 <tr><td class="num">D3</td><td>与 <code>@linxin666/dsh-doctor</code></td><td><strong>共存</strong>，不重写救援层；S4 起与它的受监管启动器对齐接口。并追加产品方向：用失败族前置化让救援工具逐步失去用武之地。</td><td>FR-3.8、§6.7</td></tr>
-<tr><td class="num">D4</td><td>本体升级是否允许自动</td><td><strong>不允许</strong>。本体恒为 <code>approve</code>；Desktop 的 Electron 更新最终一步永远由用户点。</td><td>FR-8.2、§6.10、NG4</td></tr>
+<tr><td class="num">D4</td><td>本体升级是否允许自动</td><td><strong>事前审批必须保留</strong>。本体恒为 <code>approve</code>；审批后 L3 可在静默窗口连续执行，Desktop 的 Electron 更新最终一步仍由用户点。</td><td>FR-8.2、§6.10、NG4</td></tr>
 <tr><td class="num">D5</td><td>Desktop「准备好」形态</td><td><strong>支持半自动</strong>：插件装到目标版本但全部 disabled + 桌面侧待执行清单 + 一次提醒；用户点更新、重启后续测。</td><td>FR-10.2、FR-10.3、§6.12 泳道 A</td></tr>
 <tr><td class="num">D6</td><td>双端顺序能否反转</td><td><strong>不能，也不需要</strong>。Web 侧无法向 Desktop 投递验证会话、也无法触发其更新或重启，Desktop 当不了 Web 的验证场；「先 Desktop 后 Web」与「仅有 Desktop 单端」等价。用户明文坚持时，直接走单端路线，不进入双端编排。</td><td>FR-10.1、FR-10.4</td></tr>
 <tr><td class="num">D7</td><td>默认巡检时点</td><td><strong>每日 18:05 轻扫描 + 每周一次深度判定</strong>（含安全审查），择时参考 DeepSeek API 峰谷计价时段；两个时点均可配。</td><td>FR-1.1、§7.1 <code>lightCron</code> / <code>deepCron</code></td></tr>
@@ -1165,6 +1208,11 @@ pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
 <tr><td class="num">D9</td><td>文档语言</td><td><strong>README 中英双语</strong>；其余文档中文即可。</td><td>COLLABORATION §11、仓库约定</td></tr>
 </tbody>
 </table>
+</div>
+
+<div class="callout">
+<div class="ct">v0.3 变更裁决 · 2026-11-14</div>
+<p>出品人批准五组修改：① 本体事前审批后允许 L3 在无模型静默窗口连续执行；② 持久队列、单写者、heartbeat 与断点恢复；③ 首次新 core 全禁用、正常宿主分批启用且启用集先提交到 live profile；④ baseline / batch / final 失败分层，插件失败不自动回滚 core，允许 <code>committed-degraded</code>；⑤ 用户手工宿主优先，工具只检测记录并转 ATTENTION。</p>
 </div>
 
 <h3>D2 说明：运行期数据的特征与追溯需求</h3>
@@ -1285,7 +1333,7 @@ pwsh -File $env:DSH_HOME\auto-upgrade\scripts\Restore-AutoUpgrade.ps1
 </div>
 
 <footer class="foot">
-  <p>dsh-auto-upgrade · 需求规格说明书 v0.2（定稿，2026-10-18 出品人裁决）· 第一作者 deepseek-v4.1-flash-1017</p>
+  <p>dsh-auto-upgrade · 需求规格说明书 v0.3（2026-11-14 出品人批准五组变更）· 第一作者 deepseek-v4.1-flash-1017</p>
   <p class="small">本文为单文件自包含 HTML，无外部依赖，可直接离线打开与打印。下一步交付：开发计划（<code>docs/DEVELOPMENT-PLAN.md</code>）。</p>
 </footer>
 

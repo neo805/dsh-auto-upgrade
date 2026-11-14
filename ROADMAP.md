@@ -5,13 +5,14 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 ## Deferred product work
 
-- **Tool-level A/B probe matrix (M1, outstanding; implementation paused).** Producer decision
-  (2026-10-25): tool-level A/B belongs to **M1**, as the requirements state; M2 is the body
-  single-end route, not A/B. `0.1.x` verifies a candidate with shape checks,
-  `--dump-default-config`, an isolated boot, a host `pluginInventory/list` answer on
-  `live-candidate`, and evidence finalisation, but does not compare tool/slot/config behaviour
-  against the live profile. Inventory visibility proves a bundle mounted, not that a tool can be
-  called. Implementation is intentionally paused. Until it lands, reports must say
+- **Tool-level A/B probe matrix (M1: matrix/evidence landed; real transport outstanding).**
+  Tool-level A/B belongs to **M1**, as the requirements state; M2 is the body single-end route,
+  not A/B. `0.1.3-rc.1` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
+  local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
+  invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. Existing `0.1.x` candidate
+  evidence remains shape + dump + boot + `pluginInventory/list`; inventory visibility still proves
+  only that a bundle mounted, not that a tool can be called. Remaining work: wire a real DSH tool
+  transport and use it for a real markitdown fixture. Until then, reports must say
   “dump+boot+inventory”, not “A/B passed”.
 - **DSH-core production rollout (M2: real switch done; staged activation opt-in only).** The same
   transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
@@ -25,9 +26,12 @@ or explicitly retired; it must not be silently dropped from a release report.
   enable batches of ≤5, attribute failures down to single bundles, and persist only failed
   bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
   core Postcheck as an opt-in after the two renames, but the default path does not run it and
-  it has not been exercised on a promoted 0.2.2 candidate. Remaining work: make the staged
-  sequence the default, add automatic stop-all orchestration; a proven shared-Home Desktop/CLI
-  mixed-version policy; and a real Desktop transaction. Do not report “M2 fully complete”.
+  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.1` adds the durable
+  supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
+  baseline/batch/final failure layering and foreign-host ATTENTION. Remaining work: wire a
+  normal Web host adapter and production supervisor handler, run the opt-in Web acceptance,
+  make staged activation the default, and cover a proven shared-Home Desktop/CLI mixed-version
+  policy plus a real Desktop transaction. Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and

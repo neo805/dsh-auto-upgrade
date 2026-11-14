@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文描述 `0.1.2-rc.14` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 本文描述 `0.1.3-rc.1` 的现行实现契约与有意约束，不记录逐轮施工历史。
 > 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -279,7 +279,7 @@ pwsh -File test/ps/Run-All.ps1
 
 ## 10. R15 终态与宿主证据契约
 
-本节描述 `0.1.2-rc.14` 已具备的行为；第 1–9 节仍是总体契约。
+本节描述 `0.1.3-rc.1` 已具备的行为；第 1–9 节仍是总体契约。
 
 ### 10.1 判定层次与持久事实
 
@@ -328,8 +328,10 @@ pwsh -File test/ps/Run-All.ps1
 
 ### 11.1 配置与选择
 
-- `$DSH_HOME/auto-upgrade/config.json` 的 `coreImpact.skipProfiles` 是唯一的跳过来源；
-  缺文件表示不跳过。`schemaVersion` 只接受 `1`，profile 名按现有 profile 命名规则校验。
+- 自 T6-R0 起，唯一用户配置源是 `$DSH_HOME/auto-upgrade/policy.yml`；其
+  `coreImpact.skipProfiles` 是唯一的跳过来源，缺文件表示不跳过。`schemaVersion` 只接受 `1`，
+  profile 名按现有 profile 命名规则校验。旧 `config.json` 已存在即 fail-closed 并提示迁移，
+  不再双读。
 - Core Verify 排除 target 自身与 Electron 独占的 `desktop`；其余带 `package.json` 的
   profile 全部进入影响域。被配置跳过的 profile 和 Desktop 都写入
   `coreImpact.selection.excluded` 及原因，不能从报告里消失。
@@ -362,6 +364,19 @@ pwsh -File test/ps/Run-All.ps1
   失败使 Postcheck gate 失败并走既有 rollback。该开关是 opt-in，默认路径仍只有一次 BootGate，
   因此不是 AC-6 的默认闭环。
 - Desktop 不参与本机制。
+
+## 12. v0.3 静默窗口与 live activation（当前实现边界）
+
+本节记录已落地的 v0.3 原语与仍然开放的接线，不改变上面 rc.14 的历史实现记录：
+
+- T6-R0 已把唯一用户配置源迁到 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` fail-closed 并提示迁移，不能双读。T6-R1 已加入包外 supervisor 模块与 CLI。
+- `AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 已实现持久 job、单写者、原子保存、lease/fencingToken、heartbeat、终态幂等和未确认 intent 的 ATTENTION 对账；生产 scan/switch handler 尚未接入，当前只有 `noop`/测试 fixture。
+- 原子提升段仍只 rename。首次新 core 启动前，第三方插件（含 auto-upgrade 自身）100% disabled，平台 keep-list 除外。激活段每个正常 Web 批次启动前，已验证启用集必须原子提交到 live profile；事务 overlay 不能是唯一启用状态。auto-upgrade 自身放最后一批。
+- `AutoUpgrade.LiveActivation.psm1` 已实现注入式 `CommitEnabledSet/StopHost/StartHost/ProbeHost/RollbackCore/DetectConcurrentHost`：先停宿主，再原子提交启用集，再启动和探针，按 baseline → ≤5 批次 → final 编排。临时 port-0 BootGate 仍只是候选探针，不能替代 live AC-6。
+- baseline 失败才回滚 core；batch 失败隔离有证据的插件并继续；final 失败回撤到可验证子集，部分停用报告 `committed-degraded`，无安全子集进入 ATTENTION。foreign host 只检测、记录 `CONCURRENT_HOST_DETECTED`，不 kill、不盲 rollback。
+- `AutoUpgrade.ToolProbe.psm1` 已实现同一 plan/runner 的 `tools/list` 与本地 fixture `tools/call` 矩阵；`Invoke-AutoUpgradeToolProbe.ps1` 从只允许单段相对名的 fixture 目录生成报告并按回归退出码失败。只有 B 新增回归一票否决，官方吸收、既有失败和 warning 分开记录。独立 `tool-ab-v1` / suite v5 证据保留 `boot-web-v1` v3/v4 兼容；真实 DSH transport 尚未接线，模型型探针仍在静默窗口外。
+- 正常宿主 adapter 与生产 supervisor handler 尚未落地；`test/ps/WebLive.Acceptance.ps1` 保持独立 opt-in，必须显式 `-RealWeb`、环境开关和隔离 `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。下一功能发布版本为 `0.1.3-rc.1`，尚未打包；同版本不得换内容重复 pack。
+
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
   baseline、3 个批次和 final 中全部通过，`failed=[]`、`patchApplied=false`；该候选只做
   Verify，已 abort，未提升。同一轮 T5-B 包含 `corecanary`/`webaccept` 两个 web-boot

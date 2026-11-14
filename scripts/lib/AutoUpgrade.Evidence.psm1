@@ -16,6 +16,8 @@ Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
 $script:PostcheckSuiteVersion = 4
+$script:ToolProbeSuiteId = 'tool-ab-v1'
+$script:ToolProbeSuiteVersion = 5
 $script:PostcheckScene = 'live-candidate'
 
 function Get-EvidenceField {
@@ -138,6 +140,64 @@ function New-AutoUpgradePostcheckPlanSeed {
     }
 }
 
+function ConvertTo-ToolProbeEvidence {
+    <# .SYNOPSIS  Accept only a passed, complete tool A/B report and strip unknown fields. #>
+    param([Parameter(Mandatory = $true)][object]$Report)
+    $summary = Get-EvidenceField -Value $Report -Name 'summary'
+    if ($null -eq $summary) { throw 'postcheck tool probe report is missing its summary' }
+    $veto = Get-EvidenceField -Value $summary -Name 'veto'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $veto)) { throw 'postcheck tool probe summary.veto must be a JSON boolean' }
+    if ([bool]$veto) { throw 'postcheck tool probe report vetoes promotion' }
+    $passed = Get-EvidenceField -Value $summary -Name 'passed'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $passed) -or -not [bool]$passed) {
+        throw 'postcheck tool probe report is not passed'
+    }
+    $totalValue = Get-EvidenceField -Value $summary -Name 'total'
+    $total = 0
+    if (-not [int]::TryParse([string]$totalValue, [ref]$total) -or $total -lt 1) {
+        throw "postcheck tool probe report has an invalid total '$totalValue'"
+    }
+    $rawProbes = Get-EvidenceField -Value $Report -Name 'probes'
+    if ($null -eq $rawProbes) {
+        throw 'postcheck tool probe report probes must be an array'
+    }
+    # A single-element array is unrolled by PowerShell property access. Bind it
+    # back to a list so one-probe fixtures do not become a scalar report.
+    $probes = @($rawProbes)
+    if ($probes.Count -ne $total) { throw 'postcheck tool probe report total does not match its probes' }
+    $safeProbes = @()
+    foreach ($probe in $probes) {
+        $probeVeto = Get-EvidenceField -Value $probe -Name 'veto'
+        if (-not (Test-AutoUpgradeJsonBoolean -Value $probeVeto)) { throw 'postcheck tool probe probe.veto must be a JSON boolean' }
+        if ([bool]$probeVeto) { throw 'postcheck tool probe report contains a vetoed probe' }
+        $safeProbes += [ordered]@{
+            id             = [string](Get-EvidenceField -Value $probe -Name 'id')
+            tool           = [string](Get-EvidenceField -Value $probe -Name 'tool')
+            classification = [string](Get-EvidenceField -Value $probe -Name 'classification')
+            veto           = $false
+            warningReasons = @(Get-EvidenceField -Value $probe -Name 'warningReasons' | ForEach-Object { [string]$_ })
+            fixture        = [string](Get-EvidenceField -Value $probe -Name 'fixture')
+            durationMsA    = [double](Get-EvidenceField -Value $probe -Name 'durationMsA')
+            durationMsB    = [double](Get-EvidenceField -Value $probe -Name 'durationMsB')
+        }
+    }
+    return [ordered]@{
+        schemaVersion = 1
+        kind          = 'tool-ab-v1'
+        summary       = [ordered]@{
+            total = $total
+            passed = $true
+            veto = $false
+            regressions = [int](Get-EvidenceField -Value $summary -Name 'regressions')
+            warnings = [int](Get-EvidenceField -Value $summary -Name 'warnings')
+            preExisting = [int](Get-EvidenceField -Value $summary -Name 'preExisting')
+            officialAbsorptions = [int](Get-EvidenceField -Value $summary -Name 'officialAbsorptions')
+            invalidEvidence = [int](Get-EvidenceField -Value $summary -Name 'invalidEvidence')
+        }
+        probes = @($safeProbes)
+    }
+}
+
 function Write-AutoUpgradePostcheckAttestation {
     <#
     .SYNOPSIS  Persist raw evidence plus one immutable postcheck attestation.
@@ -152,10 +212,20 @@ function Write-AutoUpgradePostcheckAttestation {
         [AllowNull()][string]$AttemptId,
         [string]$Now,
         [ValidateSet('live-candidate', 'live-base')][string]$Scene = 'live-candidate',
-        [switch]$RequireHostProbe
+        [switch]$RequireHostProbe,
+        [AllowNull()][object]$ToolProbe,
+        [switch]$RequireToolProbe
     )
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
+    $suiteId = $script:PostcheckSuiteId
     $suiteVersion = if ($RequireHostProbe) { $script:PostcheckSuiteVersion } else { 3 }
+    if ($RequireToolProbe) {
+        if ($null -eq $ToolProbe) { throw 'postcheck tool probe report is required' }
+        $suiteId = $script:ToolProbeSuiteId
+        $suiteVersion = $script:ToolProbeSuiteVersion
+    }
+    $toolProbeEvidence = $null
+    if ($null -ne $ToolProbe) { $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe }
     $gateOk = Get-EvidenceField -Value $Gate -Name 'ok'
     $gateTimedOut = Get-EvidenceField -Value $Gate -Name 'timedOut'
     $gateMarker = Get-EvidenceField -Value $Gate -Name 'marker'
@@ -237,6 +307,7 @@ function Write-AutoUpgradePostcheckAttestation {
         livePath      = [string]$Record.livePath
     }
     $safeGate = ConvertTo-PostcheckGateEvidence -Gate $Gate
+    if ($null -ne $toolProbeEvidence) { $safeGate['toolProbe'] = $toolProbeEvidence }
     $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMdd-HHmmss-fff')
     $baseName = "$($Record.txnId)-$stamp-postcheck"
     $rawPath = Join-Path $txDir "$baseName-raw.json"
@@ -257,7 +328,7 @@ function Write-AutoUpgradePostcheckAttestation {
 
     $status = if ([bool]$gateOk) { 'passed' } else { 'failed' }
     $planSeed = New-AutoUpgradePostcheckPlanSeed -TxnId ([string]$Record.txnId) -Profile ([string]$Record.profile) `
-        -Scene $Scene -Suite $script:PostcheckSuiteId -HostExecutable $descriptorDocument.executable `
+        -Scene $Scene -Suite $suiteId -HostExecutable $descriptorDocument.executable `
         -HostVersion $descriptorDocument.version -HostSource $descriptorDocument.source `
         -HostPackageRoot $descriptorDocument.packageRoot -LiveOwnership $liveOwnership
     $planHash = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $planSeed) -Length 64
@@ -276,7 +347,7 @@ function Write-AutoUpgradePostcheckAttestation {
         hostDescriptor   = $descriptorDocument
         artifactIdentity = $artifactIdentity
         probeSuite       = [ordered]@{
-            id      = $script:PostcheckSuiteId
+            id      = $suiteId
             version = $suiteVersion
             planHash = $planHash
         }
@@ -288,6 +359,8 @@ function Write-AutoUpgradePostcheckAttestation {
             durationMs = [int]$Gate.durationMs
             hostProbeStatus = if ($null -eq $gateProbe) { $null } else { [string]$gateProbe.status }
             hostProbeEntryCount = if ($null -eq $gateProbe) { $null } else { [int]$gateProbe.entryCount }
+            toolProbeStatus = if ($null -eq $toolProbeEvidence) { $null } else { 'passed' }
+            toolProbeTotal = if ($null -eq $toolProbeEvidence) { $null } else { [int]$toolProbeEvidence.summary.total }
             error      = $Gate.error
         }
         rawEvidencePath  = $rawPath
@@ -301,7 +374,7 @@ function Write-AutoUpgradePostcheckAttestation {
         type      = 'postcheck'
         path      = $path
         sha256    = $hash
-        suiteId   = $script:PostcheckSuiteId
+        suiteId   = $suiteId
         status    = $status
         scene     = $Scene
         attemptId = if ([string]::IsNullOrWhiteSpace($AttemptId)) { $null } else { $AttemptId }
@@ -379,9 +452,10 @@ function Test-AutoUpgradePostcheckEvidence {
         $problems.Add('postcheck attestation hash does not match the transaction reference')
         return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
     }
+    $referenceSuiteId = [string]$reference.suiteId
     if ([string]$reference.status -cne 'passed' -or [string]$reference.scene -cne $Scene -or
-        [string]$reference.suiteId -cne $script:PostcheckSuiteId) {
-        $problems.Add("postcheck reference does not describe a passed $Scene boot-web-v1 attestation")
+        $referenceSuiteId -notin @($script:PostcheckSuiteId, $script:ToolProbeSuiteId)) {
+        $problems.Add("postcheck reference does not describe a passed $Scene postcheck attestation")
     }
     $document = $null
     try { $document = Get-JsonFile -Path $path } catch {
@@ -465,15 +539,17 @@ function Test-AutoUpgradePostcheckEvidence {
 
     $probeSuite = Get-EvidenceField -Value $document -Name 'probeSuite'
     $suiteId = [string](Get-EvidenceField -Value $probeSuite -Name 'id')
-    if ($suiteId -cne $script:PostcheckSuiteId) {
-        $problems.Add("postcheck suite '$suiteId' is not $($script:PostcheckSuiteId)")
+    $isToolSuite = $suiteId -ceq $script:ToolProbeSuiteId
+    if ($suiteId -cne $script:PostcheckSuiteId -and -not $isToolSuite) {
+        $problems.Add("postcheck suite '$suiteId' is not $($script:PostcheckSuiteId) or $($script:ToolProbeSuiteId)")
     }
     $suiteVersionValue = Get-EvidenceField -Value $probeSuite -Name 'version'
     $suiteVersion = 0
-    $suiteVersionNumeric = $suiteVersionValue -is [int] -or $suiteVersionValue -is [long]
-    if (-not $suiteVersionNumeric -or -not [int]::TryParse([string]$suiteVersionValue, [ref]$suiteVersion) -or
-        $suiteVersion -notin @(3, $script:PostcheckSuiteVersion)) {
-        $problems.Add("postcheck suite version '$suiteVersionValue' is not 3 or $($script:PostcheckSuiteVersion)")
+    $allowedVersions = if ($isToolSuite) { @($script:ToolProbeSuiteVersion) } else { @(3, $script:PostcheckSuiteVersion) }
+    if (-not ($suiteVersionValue -is [int] -or $suiteVersionValue -is [long]) -or
+        -not [int]::TryParse([string]$suiteVersionValue, [ref]$suiteVersion) -or
+        $suiteVersion -notin $allowedVersions) {
+        $problems.Add("postcheck suite version '$suiteVersionValue' is not valid for suite '$suiteId'")
     }
     $planHash = [string](Get-EvidenceField -Value $probeSuite -Name 'planHash')
     if ($planHash -notmatch '^[0-9a-f]{64}$') {
@@ -605,6 +681,46 @@ function Test-AutoUpgradePostcheckEvidence {
                         if ($null -eq $probeEntries -or $probeEntries -isnot [System.Collections.IList]) {
                             $problems.Add('postcheck v4 raw evidence hostProbe.entries is not an array')
                         }
+                    }
+                }
+                if ($isToolSuite) {
+                    $rawToolProbe = Get-EvidenceField -Value $rawGate -Name 'toolProbe'
+                    if ($null -eq $rawToolProbe) {
+                        $problems.Add('postcheck tool-ab-v1 raw evidence is missing gate.toolProbe')
+                    } else {
+                        $toolSummary = Get-EvidenceField -Value $rawToolProbe -Name 'summary'
+                        if ($null -eq $toolSummary) {
+                            $problems.Add('postcheck tool-ab-v1 raw evidence is missing toolProbe.summary')
+                        } else {
+                            $toolVeto = Get-EvidenceField -Value $toolSummary -Name 'veto'
+                            if (-not (Test-AutoUpgradeJsonBoolean -Value $toolVeto)) {
+                                $problems.Add('postcheck tool-ab-v1 raw evidence toolProbe.summary.veto is not a JSON boolean')
+                            } elseif ([bool]$toolVeto) {
+                                $problems.Add('postcheck tool-ab-v1 raw evidence toolProbe.summary.veto is true')
+                            }
+                            $toolPassed = Get-EvidenceField -Value $toolSummary -Name 'passed'
+                            if (-not (Test-AutoUpgradeJsonBoolean -Value $toolPassed) -or -not [bool]$toolPassed) {
+                                $problems.Add('postcheck tool-ab-v1 raw evidence toolProbe.summary.passed is not true')
+                            }
+                            $toolTotal = 0
+                            if (-not [int]::TryParse([string](Get-EvidenceField -Value $toolSummary -Name 'total'), [ref]$toolTotal) -or $toolTotal -lt 1) {
+                                $problems.Add('postcheck tool-ab-v1 raw evidence toolProbe.summary.total is invalid')
+                            } elseif ([int](Get-EvidenceField -Value $result -Name 'toolProbeTotal') -ne $toolTotal) {
+                                $problems.Add('postcheck tool-ab-v1 result.toolProbeTotal does not match raw evidence')
+                            }
+                        }
+                        $rawToolProbes = $null
+                        if ($rawToolProbe -is [System.Collections.IDictionary]) {
+                            $rawToolProbes = $rawToolProbe['probes']
+                        } else {
+                            $rawToolProbes = $rawToolProbe.PSObject.Properties['probes'].Value
+                        }
+                        if ($rawToolProbes -isnot [System.Collections.IList]) {
+                            $problems.Add('postcheck tool-ab-v1 raw evidence toolProbe.probes is not an array')
+                        }
+                    }
+                    if ([string](Get-EvidenceField -Value $result -Name 'toolProbeStatus') -cne 'passed') {
+                        $problems.Add('postcheck tool-ab-v1 result.toolProbeStatus is not passed')
                     }
                 }
                 $rawHost = Get-EvidenceField -Value $raw -Name 'hostDescriptor'

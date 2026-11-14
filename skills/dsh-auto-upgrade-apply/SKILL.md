@@ -17,7 +17,7 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
    `shadow/<txnId>/core/packageRoot/`；不要按旧文案自己拼路径。
    插件提升会拒绝“同一 profile 仍有 DSH 宿主进程”的场景；本体切换会拒绝“目标
    packageRoot 仍有宿主进程”的场景。切换前先停目标宿主，切换后再按平时方式启动。
-   共享 Desktop Home 的兼容证据尚未建立，本阶段本体生产切换只允许隔离 Home/prefix 的 canary。
+   共享 Desktop Home 的兼容证据尚未建立；Desktop 保持 Electron 托管和本技能 disabled。`web` 只是开发测试影子，不能把 Web 证据外推为 Desktop 证据。
 2. `-NoBoot` 产生的 `rehearsed` 不是候选：它只能用于排练，Switch 会拒绝提升。
 3. 快照只是审计证据，不是切换硬门：确认 `snapshots/<profile>.<ts>-<hash>/manifest.json`
    可校验；真正的回滚权威是提升后的 `quarantine/<txnId>/original`，本版不做快照自动 replay。
@@ -36,7 +36,7 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 # 1) 预演：只打印将要发生的 rename，不动文件
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 
-# 2) 真实切换并写出 Postcheck attestation（只允许 rename；切换期间不得出现安装命令）
+# 2) 真实切换并写出 Postcheck attestation（原子提升段只允许 rename；切换期间不得出现安装命令）
 #    未带 -Postcheck 时，成功输出的 next 会指向独立复验，而不是直接 Commit。
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 
@@ -128,3 +128,14 @@ entryCount/activeCount。回滚还要分别写物理耗时、健康耗时和总�
 dump+boot、inventory 或 Postcheck 表述成“已通过工具级 A/B”。失败时写失败门、
 原始错误、实际反向 rename 后的 live 状态、原版所在 quarantine 与校验哈希；不要把快照说成
 已自动还原，也不要把 committed revert 说成 snapshot replay。
+
+## v0.3 下一阶段边界（施工契约，未实现前不得当作现有命令）
+
+本体经事前审批后，下一阶段新增包外 `Invoke-AutoUpgradeSupervisor.ps1`：以
+`queue/<txnId>/job.json` 持久化任务，由独立 `pwsh` 在模型/旧宿主退出后继续静默窗口。
+原子提升段仍只 rename；首次新 core 启动时第三方插件（含自身）全禁用，平台 keep-list 除外。
+随后正常 Web 宿主按每批 ≤5 启用，且每批启动前已验证启用集必须原子提交到 live profile。
+baseline 失败才回滚 core；batch 失败隔离插件并继续；final 失败保留可验证子集并报告
+`committed-degraded`，无安全子集进入 ATTENTION。检测到用户手工宿主时只记录
+`CONCURRENT_HOST_DETECTED`，不杀进程、不盲回滚。现有 `-StagedActivation` 仍只是候选
+port-0 探针，不能替代上述 live AC-6 闭环；工具级 A/B 也仍是 M1 待收口项。

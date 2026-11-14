@@ -1,4 +1,4 @@
-# Core impact-domain selection: all shared profiles by default, config may skip some.
+# Core impact-domain selection and the v0.3 single policy.yml source.
 # Run: pwsh -File test/ps/CoreImpact.Tests.ps1
 
 $ErrorActionPreference = 'Stop'
@@ -24,19 +24,30 @@ try {
                 dsh = @{ profile = @{ bundles = @('@deepseek-ai/dsh-base') } }
             } | ConvertTo-Json -Depth 6)
     }
-    # A directory that merely exists under profiles/ is not a profile.
     New-Item -ItemType Directory -Force -Path (Join-Path $profiles 'notes') | Out-Null
 
-    $configPath = Join-Path $homeDir 'auto-upgrade\config.json'
-    New-Item -ItemType Directory -Force -Path (Split-Path -Parent $configPath) | Out-Null
-    Set-Content -LiteralPath $configPath -Encoding utf8 -Value (@{
-            schemaVersion = 1
-            coreImpact = @{ skipProfiles = @('coreprobe') }
-        } | ConvertTo-Json -Depth 6)
+    $autoRoot = Join-Path $homeDir 'auto-upgrade'
+    New-Item -ItemType Directory -Force -Path $autoRoot | Out-Null
+    $policyPath = Join-Path $autoRoot 'policy.yml'
+    $legacyPath = Join-Path $autoRoot 'config.json'
+    Set-Content -LiteralPath $policyPath -Encoding utf8 -Value @'
+schemaVersion: 1
+coreImpact:
+  skipProfiles:
+    - coreprobe
+rollout:
+  batchSize: 3
+  heartbeatSeconds: 7
+  recovery: attention
+'@
 
     $config = Get-AutoUpgradeConfig -DshHome $homeDir
-    Assert-Equal 1 $config.schemaVersion 'core-impact: config schema version'
-    Assert-Equal 'coreprobe' (@($config.coreImpact.skipProfiles) -join ',') 'core-impact: skip list is read'
+    Assert-Equal 1 $config.schemaVersion 'T6-R0: policy schema version'
+    Assert-Equal $policyPath $config.path 'T6-R0: policy.yml is the only user config path'
+    Assert-Equal 'coreprobe' (@($config.coreImpact.skipProfiles) -join ',') 'T6-R0: skip list is read from policy.yml'
+    Assert-Equal 3 $config.rollout.batchSize 'T6-R0: rollout batch size is read from policy.yml'
+    Assert-Equal 7 $config.rollout.heartbeatSeconds 'T6-R0: heartbeat is read from policy.yml'
+    Assert-Equal 'attention' $config.rollout.recovery 'T6-R0: recovery policy is explicit'
 
     $selection = Get-AutoUpgradeCoreImpactProfiles -DshHome $homeDir -TargetProfile 'web' -SkipProfiles @($config.coreImpact.skipProfiles)
     Assert-Equal 'headless' (@($selection.profiles | ForEach-Object name) -join ',') 'core-impact: shared profiles are included'
@@ -49,19 +60,46 @@ try {
     Assert-Equal 'web-boot' (Get-AutoUpgradeCoreImpactRuntime -Bundles @('@deepseek-ai/dsh-base', '@deepseek-ai/dsh-web-app')) 'core-impact: web profile gets a boot probe'
     Assert-Equal 'config-only' (Get-AutoUpgradeCoreImpactRuntime -Bundles @('@deepseek-ai/dsh-base')) 'core-impact: headless profile is config-only'
 
-    # Missing config is the normal case: no skip list, all shared profiles still included.
-    Remove-Item -LiteralPath $configPath -Force
+    Remove-Item -LiteralPath $policyPath -Force
     $defaultConfig = Get-AutoUpgradeConfig -DshHome $homeDir
-    Assert-Equal 0 (@($defaultConfig.coreImpact.skipProfiles).Count) 'core-impact: missing config means no skips'
+    Assert-Equal 0 (@($defaultConfig.coreImpact.skipProfiles).Count) 'T6-R0: missing policy means no skips'
+    Assert-Equal 5 $defaultConfig.rollout.batchSize 'T6-R0: default batch size is five'
+    Assert-Equal 5 $defaultConfig.rollout.heartbeatSeconds 'T6-R0: default heartbeat is explicit'
+    Assert-Equal 'attention' $defaultConfig.rollout.recovery 'T6-R0: default recovery is ATTENTION'
     $defaultSelection = Get-AutoUpgradeCoreImpactProfiles -DshHome $homeDir -TargetProfile 'web'
     Assert-Equal 'coreprobe,headless' (@($defaultSelection.profiles | ForEach-Object name) -join ',') 'core-impact: default selection includes shared profiles'
 
-    # A malformed skip entry must fail closed, not silently weaken the impact domain.
-    Set-Content -LiteralPath $configPath -Encoding utf8 -Value '{"schemaVersion":1,"coreImpact":{"skipProfiles":["..\\escape"]}}'
-    $threw = $false
-    try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $threw = $true; $message = $_.Exception.Message }
-    Assert-True $threw 'core-impact: invalid skip profile fails closed'
-    Assert-Match $message 'invalid profile name' 'core-impact: invalid skip profile names the rule'
+    Set-Content -LiteralPath $legacyPath -Encoding utf8 -Value '{"schemaVersion":1,"coreImpact":{"skipProfiles":["coreprobe"]}}'
+    $legacyThrew = $false
+    try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $legacyThrew = $true; $legacyMessage = $_.Exception.Message }
+    Assert-True $legacyThrew 'T6-R0: legacy config.json is not silently accepted as a second source'
+    Assert-Match $legacyMessage 'config\.json.*policy\.yml|policy\.yml.*config\.json' 'T6-R0: legacy config error names the migration target'
+    Remove-Item -LiteralPath $legacyPath -Force
+
+    Set-Content -LiteralPath $policyPath -Encoding utf8 -Value "coreImpact:`n  skipProfiles: ["
+    $badYaml = $false
+    try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $badYaml = $true; $yamlMessage = $_.Exception.Message }
+    Assert-True $badYaml 'T6-R0: malformed YAML fails closed'
+    Assert-Match $yamlMessage 'policy\.yml|YAML|yaml' 'T6-R0: malformed YAML names the policy file'
+
+    Set-Content -LiteralPath $policyPath -Encoding utf8 -Value "schemaVersion: 2`ncoreImpact:`n  skipProfiles: []"
+    $badSchema = $false
+    try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $badSchema = $true }
+    Assert-True $badSchema 'T6-R0: unsupported policy schema fails closed'
+
+    Set-Content -LiteralPath $policyPath -Encoding utf8 -Value "coreImpact:`n  skipProfiles:`n    - '..\\escape'"
+    $badProfile = $false
+    try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $badProfile = $true; $profileMessage = $_.Exception.Message }
+    Assert-True $badProfile 'T6-R0: invalid skip profile fails closed'
+    Assert-Match $profileMessage 'invalid profile name' 'T6-R0: invalid skip profile names the rule'
+
+    foreach ($size in @(0, 6)) {
+        Set-Content -LiteralPath $policyPath -Encoding utf8 -Value "rollout:`n  batchSize: $size"
+        $badBatch = $false
+        try { $null = Get-AutoUpgradeConfig -DshHome $homeDir } catch { $badBatch = $true; $batchMessage = $_.Exception.Message }
+        Assert-True $badBatch "T6-R0: batchSize $size fails closed"
+        Assert-Match $batchMessage 'batchSize.*1\.\.5|batchSize.*1.*5' "T6-R0: batchSize $size error names the allowed range"
+    }
 } finally {
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue
 }

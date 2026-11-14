@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.2-rc.14`（T0–T7 除工具级 A/B 矩阵与默认 staged activation 外已交付；DSH 基线已升到 `0.2.2-rc.2`；插件候选完整状态复制、core 路径与证据绑定、启动日志增量证据、宿主 RPC Postcheck 证据、`dsh-markitdown` 与 `clearai-dsh` 真实升级、测试影子 `web` 的 DSH 0.2.2-rc.2 切换、Web RPC 扫描实机验收、代码化多 profile core 影响域、候选 bundle 隔离与 opt-in `-StagedActivation`；默认 Switch 路径尚未启用该序列）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.3-rc.1`（开发候选；T6-R0–R3 的 policy/supervisor/live activation/失败分层，以及 M1 工具矩阵与 `tool-ab-v1` 证据已实现并有测试覆盖；正常宿主 adapter、真实工具 transport、T7 打包与 Web 验收仍未完成。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换与 `dsh-markitdown` / `clearai-dsh` 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -11,8 +11,9 @@
 也不需要重装。
 
 > **开发中。** 当前是 `0.1.x`：只读扫描、插件与 DSH 本体候选流水线、可逆切换，以及真实的
-> 测试影子 `web` 的 DSH 0.2.2-rc.2 切换今天就能用；Switch 的 opt-in staged activation 已可用，
-> 而 M1 的工具级探针矩阵、默认 staged activation、双端编排与定时自更新仍是计划。下表是诚实的现状，不是愿景。
+> 测试影子 `web` 的 DSH 0.2.2-rc.2 切换今天就能用。v0.3 的 policy、持久 supervisor、
+> live activation 编排与失败分层模块已实现并有单元测试，但正常宿主 adapter 尚未接线，
+> M1 仍缺真实工具 transport；T7 打包与 Web 验收、双端编排仍是计划。下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -32,10 +33,13 @@
 | 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖；每个 profile 先过 bundle 层 dump 与 merged `--dump-config` 配置门，声明 `dsh-web-app` 的再追加 boot；headless-only 标为 config-only。任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
 | 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify |
 | Switch staged activation：`-StagedActivation` 仅对 core 事务，在两次 rename 后重复“全禁用 → 分批启用 → final”，probe 证据写入 `shadow/<txn>/staged/`，失败走 rollback | ✅ opt-in；默认路径仍是单次 boot |
+| 持久 supervisor：`AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 以 `queue/<txnId>/job.json` 保存 revision、lease/fencing、heartbeat，终态幂等重放，未确认 intent 显式进入 ATTENTION 对账 | ✅ 模块/CLI 已测；尚无生产 scan/switch handler |
+| Live activation 与失败分层：`AutoUpgrade.LiveActivation.psm1` 先停受管宿主，再提交启用集，随后启动并探针；baseline 回滚 core，batch 隔离失败插件，final 回撤到已验证子集，foreign host 永不 kill | ✅ 注入回调的编排已测；正常宿主 adapter 未接 |
+| 工具级 A/B 矩阵：`AutoUpgrade.ToolProbe.psm1` 用同一 plan/scene 比较，分类 regression / official absorption / pre-existing / warning / invalid evidence；`Invoke-AutoUpgradeToolProbe.ps1` 可从相对路径的本地 fixture 驱动并写出 `tool-ab-v1` | ✅ 模块 + fixture CLI 测试；真实 DSH tool transport 仍开放 |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
 | 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
-| 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 未完成（已决定暂缓开工） |
+| 功能探针矩阵（工具级 A/B 对照现役） | ⏳ M1 矩阵/证据 + fixture CLI 已实现；真实 DSH transport 待补 |
 | 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
 | 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
@@ -45,7 +49,7 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在该 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-T0–T7 工作由 **3,031 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
+T0–T7 工作由 **3,347 条 PowerShell 断言（52 个文件）+ 24 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
 校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC
@@ -66,7 +70,7 @@ Postcheck 证据、`not-deployed` 扫描分类、执行器进程过滤与 runboo
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.2-rc.14.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.1.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -88,6 +92,15 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 
 # 6) Committed 后想回退：创建独立反向事务，再走 DryRun/Confirm/Postcheck/Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
+```
+
+工具级 A/B 可用相对 fixture（`<FixtureRoot>/<scene>/<fixture>.json`，含 `tools` 与 `results`）
+在不调用模型的情况下生成报告；fixture 名拒绝目录穿越/绝对路径，`-FailOnVeto` 时回归以退出码 2
+失败。该入口是 M1 矩阵/证据路径，**仍不是真实 DSH tool transport**：
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeToolProbe.ps1 `
+  -PlanPath .\tool-plan.json -FixtureRoot .\tool-fixtures -OutPath .\tool-report.json -FailOnVeto
 ```
 
 DSH 本体候选走同一条流水线，只需 `-TargetType Core`；当前只接受已证明的 global-npm
@@ -189,12 +202,14 @@ Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed �
 - 本体提升只接受已证明的 global-npm `packageRoot` 闭包；portable-runtime/Desktop 形态在
   闭包被证明前一律 fail-closed。Commit 在提升前使用 Verify 的 base 宿主身份，提升后使用
   记录的 promotion 宿主身份；revert 没有 promotion 身份，由 Postcheck 绑定。
-- Postcheck 当前是 `boot-web-v1` 级健康证据——suite v4 增加宿主 `pluginInventory/list` 应答，
-  仍不等于工具级 A/B、正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。
-  rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
+- Postcheck 默认仍是 `boot-web-v1` 级健康证据——suite v4 增加宿主 `pluginInventory/list` 应答；
+  当提供工具矩阵时可用 `tool-ab-v1` suite v5。仍不等于正常宿主完整功能或 Desktop 健康；
+  回滚后的 `live-base` 也受同一限制。rc.5 记录物理/健康/总耗时，但把有界进程清理计入后，
+  不硬性承诺 AC-4 的 10 秒目标。
 - Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
-- 功能回归目前只做到组合层（闸门 + 证据）；工具级 A/B 探针矩阵还没实现。它属于
-  **M1 未完成范围**，不是 M2；当前已决定暂缓开工。
+- 功能回归已实现 `AutoUpgrade.ToolProbe.psm1` 的同一 plan A/B 矩阵、`Invoke-AutoUpgradeToolProbe.ps1`
+  的本地 fixture 入口与 `tool-ab-v1` 证据，但
+  真实 DSH 工具 transport 与 markitdown 实机 A/B 尚未接线；它属于 **M1 未完成范围**，不是 M2。
 - 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。
 - Verify 必须显式给出 `Plugin` 与 `Spec`；移动 dist-tag 与没有精确目标的 `SkipInstall`
   不能成为可提升候选。
