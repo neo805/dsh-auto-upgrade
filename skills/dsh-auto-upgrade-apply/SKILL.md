@@ -142,4 +142,6 @@ ATTENTION 对账；生产 scan/switch handler 尚未接入，当前只有 `noop`
 `AutoUpgrade.LiveActivation.psm1` 已实现注入式 stop→commit→start→probe 与
 baseline/batch/final 失败分层，但正常 Web 宿主 adapter 未接。检测到用户手工宿主时只记录
 `CONCURRENT_HOST_DETECTED`，不杀进程、不盲回滚。现有 `-StagedActivation` 仍只是候选
-port-0 探针，不能替代 live AC-6 闭环；工具级 A/B 仅有 fixture transport，真实执行仍待解决。
+port-0 探针，不能替代 live AC-6 闭环。工具级 A/B 已有真实宿主 transport：`host-probe`
+创建 scoped agent 执行工具，并在测试影子完成双宿主 A/B；但它尚未接入 Postcheck，也未在
+promoted core candidate 上运行，不能据此宣称 promoted-candidate live A/B。

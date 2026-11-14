@@ -5,17 +5,17 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 ## Deferred product work
 
-- **Tool-level A/B probe matrix (M1: matrix/evidence landed; real transport outstanding).**
+- **Tool-level A/B probe matrix (M1: host transport proven in the test shadow; wiring outstanding).**
   Tool-level A/B belongs to **M1**, as the requirements state; M2 is the body single-end route,
-  not A/B. `0.1.3-rc.1` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
+  not A/B. `0.1.3-rc.2` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
   local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
-  invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. Existing `0.1.x` candidate
-  evidence remains shape + dump + boot + `pluginInventory/list`; inventory visibility still proves
-  only that a bundle mounted, not that a tool can be called. A temporary `--patch` host probe now
-  loads and lists tools, but `ctx.tools.execute` is rejected in an inactive context (no active
-  agent/session); it is therefore an experimental scene runner, not a transport. Remaining work:
-  execute a real tool in an active session and use it for a real markitdown fixture. Until then,
-  reports must say “dump+boot+inventory”, not “A/B passed”.
+  invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. The host-side
+  `lib/host-probe.js` creates a scoped agent, passes it to `ctx.tools.execute`, and passed a real
+  two-host test-shadow A/B of `markitdown`; it is still not wired into Postcheck and has not run
+  against a promoted 0.2.2 candidate. Existing candidate evidence remains shape + dump + boot +
+  `pluginInventory/list`; inventory visibility proves only that a bundle mounted. Remaining work:
+  run the probe against the promoted candidate, write its report into Postcheck evidence, and
+  keep every report clearly labelled “test-shadow host A/B” until then.
 - **DSH-core production rollout (M2: real switch done; staged activation opt-in only).** The same
   transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
   test-shadow `web` after it disabled `dsh-lit-search`, `dsh-secret-scrub` and
@@ -28,7 +28,7 @@ or explicitly retired; it must not be silently dropped from a release report.
   enable batches of ≤5, attribute failures down to single bundles, and persist only failed
   bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
   core Postcheck as an opt-in after the two renames, but the default path does not run it and
-  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.1` adds the durable
+  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.2` adds the durable
   supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
   baseline/batch/final failure layering and foreign-host ATTENTION. `AutoUpgrade.ProfileActivation.psm1`
   writes/restores one managed live disable block, but is not yet called by the production Switch.

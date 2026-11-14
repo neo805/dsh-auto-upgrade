@@ -71,6 +71,72 @@ test("host probe executes the requested tools and writes a sanitized report", as
   assert.equal(JSON.stringify(report).includes("token"), false);
 });
 
+test("host probe executes tools in a scoped agent and disposes it", async (t) => {
+  const root = mkdtempSync(join(tmpdir(), "au-host-probe-"));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const requestPath = join(root, "request.json");
+  const outPath = join(root, "report.json");
+  writeFileSync(
+    requestPath,
+    JSON.stringify({
+      schemaVersion: 1,
+      scene: "A",
+      hostIdentity: "host-agent",
+      candidateHash: "candidate-agent",
+      outPath,
+      probes: [{ id: "p1", tool: "markitdown", arguments: { input: "fixture.txt" } }],
+    }),
+  );
+  let disposed = false;
+  let seenAgent = null;
+  const agent = {
+    ctx: {
+      tools: {
+        definitions: () => [{ name: "markitdown" }],
+        execute: async () => assert.fail("agent definitions must be used by the root executor"),
+      },
+    },
+  };
+  const ctx = {
+    get: (name) => {
+      if (name === "agents") {
+        return {
+          create: async () => ({
+            agent,
+            dispose: async () => {
+              disposed = true;
+            },
+          }),
+        };
+      }
+      if (name === "agentDefaultModel") {
+        return { currentSelection: () => ({ provider: "probe", model: "probe" }) };
+      }
+      return undefined;
+    },
+    tools: {
+      definitions: () => [],
+      execute: async (input) => {
+        seenAgent = input.agent;
+        return {
+          results: [{ callId: input.calls[0].id, result: { content: [{ type: "text", text: "hello" }], isError: false } }],
+        };
+      },
+    },
+  };
+  const prior = process.env.DSH_AU_HOST_PROBE_REQUEST;
+  process.env.DSH_AU_HOST_PROBE_REQUEST = requestPath;
+  t.after(() => {
+    if (prior === undefined) delete process.env.DSH_AU_HOST_PROBE_REQUEST;
+    else process.env.DSH_AU_HOST_PROBE_REQUEST = prior;
+  });
+  apply(ctx);
+  const report = await waitFor(outPath);
+  assert.equal(report.probes[0].ok, true);
+  assert.equal(seenAgent, agent);
+  assert.equal(disposed, true);
+});
+
 test("host probe records a missing tool without calling the executor", async (t) => {
   const root = mkdtempSync(join(tmpdir(), "au-host-probe-"));
   t.after(() => rmSync(root, { recursive: true, force: true }));

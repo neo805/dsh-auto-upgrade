@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.3-rc.1` (development candidate; T6-R0–R3 policy/supervisor/live-activation/failure layering and the M1 tool matrix plus `tool-ab-v1` evidence are implemented and covered by tests; the normal-host adapter, real tool transport, T7 packaging and Web acceptance are still open. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.3-rc.2` (development candidate; T6-R0–R3 policy/supervisor/live-activation/failure layering and the M1 tool matrix plus `tool-ab-v1` evidence are implemented and covered by tests; the host-side probe now executes `markitdown` through a scoped agent and passed a real test-shadow A/B. The normal-host adapter, promoted-candidate A/B, T7 packaging and Web acceptance are still open. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -15,8 +15,9 @@ with a rollback that needs no network and no reinstall.
 > **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and DSH-core
 > candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 switch in the
 > shadow profile work today. The v0.3 policy, durable supervisor, live-activation
-> orchestration and failure-layering modules are implemented and unit-tested, but the
-> normal-host adapter is not yet wired and M1 still needs its real tool transport.
+> orchestration and failure-layering modules are implemented and unit-tested. A real
+> host-side tool probe can create a scoped agent and execute `markitdown`; the
+> normal-host activation adapter and promoted-candidate A/B are still open.
 > T7 packaging, Web acceptance and dual-end orchestration remain planned.
 > The table below is the honest state, not the aspiration.
 
@@ -40,11 +41,11 @@ with a rollback that needs no network and no reinstall.
 | Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; default path still single-boot |
 | Durable supervisor: `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist one `queue/<txnId>/job.json` with revision, lease/fencing, heartbeat, idempotent terminal replay and explicit ATTENTION reconciliation | ✅ module/CLI tested; no production scan/switch handler yet |
 | Live activation and failure layering: `AutoUpgrade.LiveActivation.psm1` stops the managed host, commits the enabled set, starts and probes it; baseline rolls back core, batch isolates failed plugins, final degrades to a verified subset, and a foreign host is never killed | ✅ orchestration tested with injected callbacks; normal-host adapter not wired |
-| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v1` suite v5; `Invoke-AutoUpgradeToolProbe.ps1` drives it from relative local fixtures | ✅ module + fixture CLI tested; real DSH tool transport still open |
+| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v1` suite v5; `Invoke-AutoUpgradeToolProbe.ps1` drives it from relative local fixtures | ✅ module + fixture CLI tested |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
-| Functional probe matrix (tool-level A/B diff against the live profile) | ⏳ M1 matrix/evidence + fixture CLI implemented; real DSH transport outstanding |
+| Functional probe matrix (tool-level A/B diff against the live profile) | ✅ real host transport in test shadow; promoted-candidate and Postcheck wiring outstanding |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
 | Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
@@ -55,7 +56,7 @@ completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling t
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **3,382 PowerShell assertions across 54 files plus 24 Node
+The T0–T7 tree is covered by **3,382 PowerShell assertions across 54 files plus 29 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
@@ -80,7 +81,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.2.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -104,7 +105,7 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
 
-A deterministic tool-A/B report can be produced without a model from relative fixtures
+A deterministic tool-A/B report can be produced from relative fixtures
 (`<FixtureRoot>/<scene>/<fixture>.json`, each with `tools` and `results`). The CLI rejects
 traversal/absolute fixture names and exits `2` on a veto when `-FailOnVeto` is set:
 
@@ -113,7 +114,9 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeToolProbe.ps1 `
   -PlanPath .\tool-plan.json -FixtureRoot .\tool-fixtures -OutPath .\tool-report.json -FailOnVeto
 ```
 
-This is the M1 matrix/evidence path; it is **not** a real DSH tool transport yet.
+The real host path is `lib/host-probe.js`: it creates a scoped agent, executes tools and
+disposes the agent. It has passed a two-isolated-`web` `markitdown` A/B in the test shadow;
+fixture mode remains the deterministic fallback. Neither path is wired into Postcheck yet.
 
 A DSH-core candidate is the same pipeline with `-TargetType Core`, but only a proven
 global-npm `packageRoot` closure is accepted. Until the production profile's bundles are
@@ -244,10 +247,11 @@ thing the version gate rejects on upgrade day.
 - Committed revert needs the old transaction's quarantine and an unchanged live identity;
   it does not replay snapshots.
 - Functional regression detection has a deterministic tool-level A/B matrix and
-  `tool-ab-v1` evidence, but its transport is still local fixtures. The experimental
-  in-host probe loads and lists tools, yet `ctx.tools.execute` rejects an inactive
-  context, so a real model-free tool call is not proven. That remains **M1** scope,
-  not M2; do not call inventory or fixture results a real-tool A/B.
+  `tool-ab-v1` evidence. The host-side probe now boots a real `dsh web`, creates a
+  scoped agent, executes `markitdown` and disposes the agent; a two-host test-shadow
+  A/B passed. It is not yet wired into Postcheck and has not run against a promoted
+  core candidate, so do not call inventory, fixture results or this shadow run a
+  promoted-candidate live A/B.
 - Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
 - Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
   `SkipInstall` shortcut are never promotable without a verified exact target.

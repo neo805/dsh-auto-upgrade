@@ -62,7 +62,9 @@
 
 当前实现是**形状检查 + dump + 隔离 boot + 宿主 inventory + 内容指纹**，不是工具/槽位
 A/B 探针矩阵；inventory 只证明 bundle 已挂载。
-工具级 A/B 属 M1 范围，当前为下一阶段收口，尚未实现；报告不得声称已做。
+工具级 A/B 属 M1 范围；矩阵/证据与真实宿主 transport 已实现，并在测试影子完成
+`markitdown` 双宿主 A/B，但尚未接入 Postcheck，也未在 promoted core candidate 上运行；
+报告不得把测试影子结果或 inventory 写成 promoted-candidate live A/B。
 
 | 现象 | 判定 |
 |---|---|

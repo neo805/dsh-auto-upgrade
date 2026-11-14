@@ -4,13 +4,13 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
-## [0.1.3-rc.1] - 2026-11-14
+## [0.1.3-rc.2] - 2026-11-14
 
 v0.3 orchestration base. This development candidate implements the approved
 policy, durable supervisor, live-activation primitive, failure layering and
-tool-A/B matrix/evidence contracts. The normal-host adapter, real DSH tool
-transport and T7 packaging/Web acceptance are not yet included; this version has
-not been packed.
+tool-A/B matrix/evidence contracts, and adds the real host-side tool transport.
+The normal-host activation adapter and a promoted-candidate live A/B remain open.
+`0.1.3-rc.1` was never published; this identity supersedes it before release.
 
 ### Added
 
@@ -44,11 +44,13 @@ not been packed.
   live profile's `cordis.patch.yml`, atomically, and can restore the exact prior
   bytes. It keeps the platform keep-list enabled and refuses a profile without a
   loader entry.
-- Experimental `lib/host-probe.js` and `Invoke-AutoUpgradeHostToolProbe.ps1`
-  load the probe through a temporary `--patch` overlay, list tools and emit a
-  sanitized scene report. The probe currently fails real execution with
-  `cannot get required service "tools" in inactive context`; it is not wired
-  into Postcheck and is not a substitute for a real tool transport.
+- `lib/host-probe.js` and `Invoke-AutoUpgradeHostToolProbe.ps1` load an
+  auto-upgrade subpath plugin through a temporary `--patch` overlay and create a
+  scoped Agent before calling `ctx.tools.execute`. The agent is disposed after
+  the scene. A real test-shadow A/B of `markitdown` passed with identical
+  `tool-ab-v1` evidence; it is not yet wired into Postcheck and has not run
+  against a promoted core candidate, so it is not a substitute for the live
+  activation adapter.
 
 ### Verified
 
@@ -56,10 +58,17 @@ not been packed.
   SupervisorQueue 79, SupervisorCli 11, SupervisorProcess 8, ToolProbe 86,
   ToolProbeCli 17, ToolEvidence 12, ProfileActivation 18, HostToolProbe 17,
   ReleaseDiscipline 27.
-- Full PowerShell Run-All: 54/54 files, 3,382 assertions, exit 0; Node 24/24;
+- Full PowerShell Run-All: 54/54 files, 3,382 assertions, exit 0; Node 29/29;
   AST parsing clean for 22 scripts/modules.
-- The release candidate is not packed until the normal-host adapter and real
-  tool transport are resolved.
+- Real test-shadow host A/B: two isolated `web` hosts, scoped agent created and
+  disposed, `markitdown` both sides passed (`tool-ab-v1`, 0 veto). This proves
+  the transport, not a promoted-candidate A/B or live AC-6.
+- `dsh-auto-upgrade-0.1.3-rc.2.tgz` (37 files, shasum
+  `2e84a87b80d81170cbfb5e319175cd58c3c84e1f`) installed into `web` and
+  `webaccept`. The test-shadow `web` BootGate passed with HTTP 200, 227
+  inventory entries / 197 active and `include:auto-upgrade-skill` active.
+- The normal-host activation adapter remains open; the WebLive acceptance script
+  is still explicitly opt-in.
 
 ## [0.1.2-rc.14] - 2026-11-14
 

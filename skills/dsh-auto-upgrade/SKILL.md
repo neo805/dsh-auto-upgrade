@@ -88,8 +88,9 @@ AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle
    还要有宿主 `pluginInventory/list` inventory；401 只用于无 token 探针），Commit 会拒绝
    缺失、失败、过期或身份不符的健康证据。
    回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
-   ATTENTION。工具级 A/B 探针矩阵仍属 **M1 下一阶段收口范围，尚未完成**。报告不得把现有
-   闸门或 Postcheck 写成“已通过工具级 A/B”。
+   ATTENTION。工具级 A/B 已有 `tool-ab-v1` 矩阵和真实宿主 transport，且在测试影子完成
+   `markitdown` 双宿主 A/B；但它尚未接入 Postcheck，也未在 promoted core candidate 上运行。
+   报告不得把现有闸门、inventory 或该测试影子 A/B 写成“promoted-candidate live A/B”。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 

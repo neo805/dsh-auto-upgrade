@@ -143,7 +143,7 @@ function Invoke-AutoUpgradeHostProbeScene {
         $env:DSH_HOME = [System.IO.Path]::GetFullPath($DshHome)
         $env:DSH_PROFILE = $profileName
         $env:DSH_AU_HOST_PROBE_REQUEST = $requestPath
-        $arguments = @('--profile', $profileName, '--patch', $overlayPath, 'web', '--port', '0', '--no-open')
+        $arguments = @('--profile', $profileName, '--patch', $overlayPath, '--port', '0', '--no-open')
         $process = Start-Process -FilePath $DshCommand -ArgumentList $arguments -PassThru -NoNewWindow `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
