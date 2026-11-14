@@ -83,15 +83,32 @@ function Set-AutoUpgradeProfileEnabledBundles {
     $path = Join-Path $ProfilePath 'cordis.patch.yml'
     $previous = if (Test-Path -LiteralPath $path -PathType Leaf) { [System.IO.File]::ReadAllText($path) } else { $null }
     $baseText = Remove-AutoUpgradeManagedActivationBlock -Text $previous
-    $block = [System.Collections.Generic.List[string]]::new()
-    $block.Add($script:BeginMarker)
-    foreach ($id in $disabled) {
-        $escaped = ([string]$id).Replace("'", "''")
-        $block.Add("- id: '$escaped'")
-        $block.Add('  disabled: true')
+    # A top-level `[]` is a complete flow sequence. Appending list items after it
+    # produces two documents without a separator, which dsh rejects. Drop the
+    # empty-sequence marker and re-emit it only when the managed block stays empty.
+    $baseLines = [System.Collections.Generic.List[string]]::new()
+    foreach ($line in ($baseText -split "`r?`n")) {
+        if ($line.Trim() -ceq '[]') { continue }
+        $baseLines.Add($line)
     }
-    $block.Add($script:EndMarker)
-    $text = $baseText + (($block -join [Environment]::NewLine) + [Environment]::NewLine)
+    $baseText = (($baseLines -join [Environment]::NewLine).TrimEnd() + [Environment]::NewLine)
+    if ([string]::IsNullOrWhiteSpace(($baseLines -join ''))) { $baseText = '' }
+    $hasUserEntries = [bool]($baseText -match '(?m)^\s*-\s')
+    $block = [System.Collections.Generic.List[string]]::new()
+    if ($disabled.Count -gt 0 -or -not $hasUserEntries) {
+        $block.Add($script:BeginMarker)
+        if ($disabled.Count -eq 0) {
+            $block.Add('[]')
+        } else {
+            foreach ($id in $disabled) {
+                $escaped = ([string]$id).Replace("'", "''")
+                $block.Add("- id: '$escaped'")
+                $block.Add('  disabled: true')
+            }
+        }
+        $block.Add($script:EndMarker)
+    }
+    $text = if ($block.Count -eq 0) { $baseText } elseif ($baseText) { $baseText + (($block -join [Environment]::NewLine) + [Environment]::NewLine) } else { (($block -join [Environment]::NewLine) + [Environment]::NewLine) }
     Write-ProfileActivationText -Path $path -Text $text
     return [pscustomobject]@{
         ok                  = $true

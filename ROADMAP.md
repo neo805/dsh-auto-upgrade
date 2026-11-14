@@ -7,7 +7,7 @@ or explicitly retired; it must not be silently dropped from a release report.
 
 - **Tool-level A/B probe matrix (M1: host transport proven in the test shadow; wiring outstanding).**
   Tool-level A/B belongs to **M1**, as the requirements state; M2 is the body single-end route,
-  not A/B. `0.1.3-rc.2` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
+  not A/B. `0.1.3-rc.4` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
   local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
   invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. The host-side
   `lib/host-probe.js` creates a scoped agent, passes it to `ctx.tools.execute`, and passed a real
@@ -28,13 +28,14 @@ or explicitly retired; it must not be silently dropped from a release report.
   enable batches of ≤5, attribute failures down to single bundles, and persist only failed
   bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
   core Postcheck as an opt-in after the two renames, but the default path does not run it and
-  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.2` adds the durable
+  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.4` adds the durable
   supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
   baseline/batch/final failure layering and foreign-host ATTENTION. `AutoUpgrade.ProfileActivation.psm1`
   writes/restores one managed live disable block, but is not yet called by the production Switch.
-  Remaining work: wire a normal Web host adapter and production supervisor handler, run the opt-in Web acceptance,
-  make staged activation the default, and cover a proven shared-Home Desktop/CLI mixed-version
-  policy plus a real Desktop transaction. Do not report “M2 fully complete”.
+  Remaining work: wire the live adapter into the production Switch, run the tool A/B against a
+  promoted candidate and write it into Postcheck evidence, make staged activation the default,
+  and cover a proven shared-Home Desktop/CLI mixed-version policy plus a real Desktop transaction.
+  Do not report “M2 fully complete”.
 - **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
   real Desktop transaction is claimed until the producer runs one.
 - **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and

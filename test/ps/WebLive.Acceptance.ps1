@@ -66,7 +66,7 @@ try {
     $env:DSH_PROFILE = $Profile
     $deadline = (Get-Date).AddSeconds($TimeoutSeconds)
     $jobPath = Join-Path $queue "$txn\job.json"
-    & pwsh -NoProfile -File $supervisor -Start -Once -Confirm -QueueRoot $autoRoot -TxnId $txn -Profile $Profile -DshHome $dshHome -CandidatePackageRoot $candidate -FixtureProfile $profilePath
+    & pwsh -NoProfile -File $supervisor -Start -Once -Confirm -Kind live -QueueRoot $autoRoot -TxnId $txn -Profile $Profile -DshHome $dshHome -CandidatePackageRoot $candidate -FixtureProfile $profilePath
     if ($LASTEXITCODE -ne 0) { throw "supervisor exited $LASTEXITCODE" }
     while ((Get-Date) -lt $deadline) {
         if (Test-Path $jobPath) {
@@ -84,6 +84,11 @@ try {
     Assert-True ($null -ne $job.failedBundles) 'T6-R4: failed set is persisted'
     if ($job.state -eq 'committed-degraded') {
         Assert-True (@($job.failedBundles).Count -gt 0) 'T6-R4: degraded success names isolated plugins'
+    }
+    if ($script:Failures.Count -gt 0) {
+        Write-Host "FAIL web-live acceptance: $($script:Failures.Count) assertion(s) failed" -ForegroundColor Red
+        $script:Failures | ForEach-Object { Write-Host "  $_" -ForegroundColor Red }
+        exit 1
     }
     Write-Host "PASS web-live acceptance: $($job.state), txn=$txn, budget=$TimeoutSeconds seconds"
 } finally {

@@ -97,6 +97,7 @@ $result = Invoke-LiveCase -Callbacks $callbacks
 Assert-True ([bool]$result.ok) 'T6-R2: happy path succeeds'
 Assert-Equal 'committed' $result.terminal 'T6-R2: complete live activation has committed terminal state'
 Assert-Equal 0 (@($result.failedBundles).Count) 'T6-R2: no plugin is blamed on the happy path'
+Assert-Equal 4 (@($result.probes).Count) 'T6-R2: baseline, both batches and final probes are retained as evidence'
 Assert-Equal 'plugin-one,plugin-two,plugin-three,plugin-four,plugin-five,plugin-six' (@($result.committedEnabledBundles) -join ',') 'T6-R2: all healthy plugins are enabled'
 Assert-True (@($events | Where-Object { $_ -eq 'start:baseline:' }).Count -eq 1) 'T6-R2: first new-core host is a third-party-disabled baseline'
 Assert-True (@($events | Where-Object { $_ -like 'commit:baseline:*' }).Count -eq 1) 'T6-R2: baseline disabled set is committed before baseline start'

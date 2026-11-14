@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文描述 `0.1.3-rc.2` 的现行实现契约与有意约束，不记录逐轮施工历史。
+> 本文描述 `0.1.3-rc.4` 的现行实现契约与有意约束，不记录逐轮施工历史。
 > 第 10 节是 R15 已落地的终态与宿主证据语义；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -288,7 +288,7 @@ pwsh -File test/ps/Run-All.ps1
 
 ## 10. R15 终态与宿主证据契约
 
-本节描述 `0.1.3-rc.2` 已具备的行为；第 1–9 节仍是总体契约。
+本节描述 `0.1.3-rc.4` 已具备的行为；第 1–9 节仍是总体契约。
 
 ### 10.1 判定层次与持久事实
 
@@ -379,14 +379,15 @@ pwsh -File test/ps/Run-All.ps1
 本节记录已落地的 v0.3 原语与仍然开放的接线，不改变上面 rc.14 的历史实现记录：
 
 - T6-R0 已把唯一用户配置源迁到 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` fail-closed 并提示迁移，不能双读。T6-R1 已加入包外 supervisor 模块与 CLI。
-- `AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 已实现持久 job、单写者、原子保存、lease/fencingToken、heartbeat、终态幂等和未确认 intent 的 ATTENTION 对账；生产 scan/switch handler 尚未接入，当前只有 `noop`/测试 fixture。
+- `AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 已实现持久 job、单写者、原子保存、lease/fencingToken、heartbeat、终态幂等和未确认 intent 的 ATTENTION 对账；`-Kind live` 已接正常 Web 宿主 adapter，生产 Switch 默认路径仍未接入。
 - 原子提升段仍只 rename。首次新 core 启动前，第三方插件（含 auto-upgrade 自身）100% disabled，平台 keep-list 除外。激活段每个正常 Web 批次启动前，已验证启用集必须原子提交到 live profile；事务 overlay 不能是唯一启用状态。auto-upgrade 自身放最后一批。
 - `AutoUpgrade.LiveActivation.psm1` 已实现注入式 `CommitEnabledSet/StopHost/StartHost/ProbeHost/RollbackCore/DetectConcurrentHost`：先停宿主，再原子提交启用集，再启动和探针，按 baseline → ≤5 批次 → final 编排。临时 port-0 BootGate 仍只是候选探针，不能替代 live AC-6。
 - baseline 失败才回滚 core；batch 失败隔离有证据的插件并继续；final 失败回撤到可验证子集，部分停用报告 `committed-degraded`，无安全子集进入 ATTENTION。foreign host 只检测、记录 `CONCURRENT_HOST_DETECTED`，不 kill、不盲 rollback。
 - `AutoUpgrade.ToolProbe.psm1` 已实现同一 plan/runner 的 `tools/list` 与本地 fixture `tools/call` 矩阵；`Invoke-AutoUpgradeToolProbe.ps1` 从只允许单段相对名的 fixture 目录生成报告并按回归退出码失败。只有 B 新增回归一票否决，官方吸收、既有失败和 warning 分开记录。独立 `tool-ab-v1` / suite v5 证据保留 `boot-web-v1` v3/v4 兼容；模型型探针仍在静默窗口外。
 - `AutoUpgrade.ProfileActivation.psm1` 在 live `cordis.patch.yml` 维护单个受管禁用块，写入前保留原文、原子替换、可逐字节恢复；平台 keep-list 不进入禁用集。它是“每批启动前提交启用集”的持久化原语，但尚未接入生产 Switch。
 - `lib/host-probe.js` + `Invoke-AutoUpgradeHostToolProbe.ps1` 通过临时 `--patch` 加载，用 `ctx.get("agents")` 创建 scoped Agent，把它传给 `ctx.tools.execute`，完成后 `dispose`。测试影子中两个隔离 `web` 宿主对 `markitdown` 的 A/B 通过，报告为 `tool-ab-v1`，A/B `hostIdentity` 不同；报告已脱敏。它尚未接入 Postcheck，也未在 promoted core candidate 上运行，不能标成 promoted-candidate live A/B。
-- 正常宿主 adapter 与生产 supervisor handler 尚未落地；`test/ps/WebLive.Acceptance.ps1` 保持独立 opt-in，必须显式 `-RealWeb`、环境开关和隔离 `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。下一功能发布版本为 `0.1.3-rc.2`，尚未打包；同版本不得换内容重复 pack。
+- `AutoUpgrade.WebHostAdapter.psm1` 把 supervisor 的 live kind 接到真实 Web 宿主：只识别实际 `dsh` 进程，排除 supervisor 自身；先停宿主，再提交启用集，启动 `--profile <name> --port 0 --no-open`，从 stdout 解析完整 token URL，调用 `pluginInventory/list` 并要求已启用 bundle 的 module 为 active；回滚恢复原文。`test/ps/WebLive.Acceptance.ps1` 已改为检查失败计数并传 `-Kind live`；隔离真实 Web 验收达到 `committed`，job 记录 `committedEnabledBundles=["dsh-auto-upgrade"]` 与 `LIVE_ACTIVATION_COMMITTED`，未遗留宿主。
+- 正常宿主 adapter 已落地并通过隔离真实 Web 验收；生产 Switch 默认路径仍不执行 live 分批，promoted core candidate 上的 A/B 仍未执行。`WebLive.Acceptance.ps1` 保持独立 opt-in，必须显式 `-RealWeb`、环境开关和隔离 `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前版本 `0.1.3-rc.4` 已打包并安装到测试影子 web/webaccept；同版本不得换内容重复 pack。
 
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
   baseline、3 个批次和 final 中全部通过，`failed=[]`、`patchApplied=false`；该候选只做

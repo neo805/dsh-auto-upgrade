@@ -68,6 +68,17 @@ try {
     $plainText = Get-Content -LiteralPath (Join-Path $noBlock 'cordis.patch.yml') -Raw
     Assert-True ($plainText.Contains($plain.Trim())) 'M2: a no-op commit preserves the original comment'
     Assert-True ($plainText.Contains('# BEGIN dsh-auto-upgrade managed activation')) 'M2: a no-op commit leaves an explicit managed block'
+
+    $empty = Join-Path $temp 'empty'
+    New-Item -ItemType Directory -Force -Path $empty | Out-Null
+    [System.IO.File]::WriteAllText((Join-Path $empty 'cordis.patch.yml'), "[]`n", [System.Text.UTF8Encoding]::new($false))
+    $null = Set-AutoUpgradeProfileEnabledBundles -ProfilePath $empty -ConfigText $config -Bundles $bundles -EnabledBundles @('alpha-plugin')
+    $emptyText = Get-Content -LiteralPath (Join-Path $empty 'cordis.patch.yml') -Raw
+    Assert-True (-not ($emptyText -split "`r?`n" | Where-Object { $_.Trim() -eq '[]' })) 'M2: a committed patch has no empty flow sequence'
+    Assert-True ($emptyText.Contains("- id: 'beta-entry'")) 'M2: an empty flow sequence is replaced by the disable list'
+    $null = Set-AutoUpgradeProfileEnabledBundles -ProfilePath $empty -ConfigText $config -Bundles $bundles -EnabledBundles @('alpha-plugin', 'beta-plugin')
+    $emptyText2 = Get-Content -LiteralPath (Join-Path $empty 'cordis.patch.yml') -Raw
+    Assert-True (($emptyText2 -split "`r?`n" | Where-Object { $_.Trim() -eq '[]' }).Count -eq 1) 'M2: an empty enabled set emits one valid flow sequence'
 } finally {
     Remove-Item -LiteralPath $temp -Recurse -Force -ErrorAction SilentlyContinue
 }

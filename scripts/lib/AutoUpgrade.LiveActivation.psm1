@@ -188,6 +188,7 @@ function Invoke-AutoUpgradeLiveStagedActivation {
     $failed = [System.Collections.Generic.List[string]]::new()
     $knownGood = [System.Collections.Generic.List[string]]::new()
     $events = [System.Collections.Generic.List[object]]::new()
+    $probes = [System.Collections.Generic.List[object]]::new()
 
     $observation = & $DetectConcurrentHost @{ phase = 'preflight' }
     $decision = Get-AutoUpgradeConcurrentHostDecision -Observation $observation
@@ -242,6 +243,7 @@ function Invoke-AutoUpgradeLiveStagedActivation {
         & $commit 'baseline' @()
         $null = & $start 'baseline' @()
         $baselineProbe = & $probe 'baseline' @()
+        $probes.Add($baselineProbe)
         if ([bool](Get-LiveOptional -Object $baselineProbe -Name 'ok') -ne $true) {
             $failure = Resolve-AutoUpgradeActivationFailure -Phase baseline -ProbeResult $baselineProbe
             $null = & $RollbackCore @{ phase = 'baseline'; reason = $failure.reasonCode }
@@ -266,11 +268,12 @@ function Invoke-AutoUpgradeLiveStagedActivation {
                 & $commit "batch-$batchNumber" $trial
                 $null = & $start "batch-$batchNumber" $trial
                 $batchProbe = & $probe "batch-$batchNumber" $trial
+                $probes.Add($batchProbe)
             } catch {
                 return [pscustomobject]@{
                     ok = $false; terminal = 'attention'; reasonCode = 'LIVE_COMMIT_FAILED'
                     committedEnabledBundles = @($knownGood); failedBundles = @($failed)
-                    probes = @(); events = @($events); intervention = $true; error = $_.Exception.Message
+                    probes = @($probes); events = @($events); intervention = $true; error = $_.Exception.Message
                 }
             }
             if ([bool](Get-LiveOptional -Object $batchProbe -Name 'ok') -eq $true) {
@@ -289,6 +292,7 @@ function Invoke-AutoUpgradeLiveStagedActivation {
                     & $commit "batch-$batchNumber-single-$name" $singleTrial
                     $null = & $start "batch-$batchNumber-single-$name" $singleTrial
                     $singleProbe = & $probe "batch-$batchNumber-single-$name" $singleTrial
+                    $probes.Add($singleProbe)
                     if ([bool](Get-LiveOptional -Object $singleProbe -Name 'ok') -eq $true) {
                         $knownGood.Add([string]$name)
                     } else {
@@ -317,11 +321,12 @@ function Invoke-AutoUpgradeLiveStagedActivation {
             & $commit 'final' @($knownGood)
             $null = & $start 'final' @($knownGood)
             $finalProbe = & $probe 'final' @($knownGood)
+            $probes.Add($finalProbe)
         } catch {
             return [pscustomobject]@{
                 ok = $false; terminal = 'attention'; reasonCode = 'LIVE_COMMIT_FAILED'
                 committedEnabledBundles = @($knownGood); failedBundles = @($failed)
-                probes = @(); events = @($events); intervention = $true; error = $_.Exception.Message
+                probes = @($probes); events = @($events); intervention = $true; error = $_.Exception.Message
             }
         }
         if ([bool](Get-LiveOptional -Object $finalProbe -Name 'ok') -ne $true) {
@@ -333,19 +338,19 @@ function Invoke-AutoUpgradeLiveStagedActivation {
                 ok = ($failure.terminal -eq 'committed-degraded')
                 terminal = $failure.terminal; reasonCode = $failure.reasonCode
                 committedEnabledBundles = @($failure.committedEnabledBundles); failedBundles = @($failed)
-                probes = @($finalProbe); events = @($events); intervention = ($failure.terminal -eq 'attention')
+                probes = @($probes); events = @($events); intervention = ($failure.terminal -eq 'attention')
             }
         }
         return [pscustomobject]@{
             ok = $true; terminal = 'committed'; reasonCode = 'LIVE_ACTIVATION_COMMITTED'
             committedEnabledBundles = @($knownGood); failedBundles = @($failed)
-            probes = @(); events = @($events); intervention = $false
+            probes = @($probes); events = @($events); intervention = $false
         }
     } catch {
         return [pscustomobject]@{
             ok = $false; terminal = 'attention'; reasonCode = 'LIVE_ACTIVATION_ATTENTION'
             committedEnabledBundles = @($knownGood); failedBundles = @($failed)
-            probes = @(); events = @($events); intervention = $true; error = $_.Exception.Message
+            probes = @($probes); events = @($events); intervention = $true; error = $_.Exception.Message
         }
     }
 }

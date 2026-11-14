@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.3-rc.4] - 2026-11-15
+
+R4 normal-Web activation adapter and isolated live acceptance. This candidate
+wires the durable supervisor's `live` kind to real `dsh` hosts: it stops the
+managed host, atomically commits the enabled set into the live profile, starts
+the host, probes `pluginInventory/list`, and restores the prior patch on
+rollback. The isolated Web acceptance now reaches `committed` instead of the
+previous unconditional `SUCCEEDED`. `0.1.3-rc.3` was an unpublished local
+candidate superseded by this identity before commit.
+
+### Added
+
+- `AutoUpgrade.WebHostAdapter.psm1` supplies the six live-activation callbacks
+  for a real Web profile. It identifies only actual `dsh` hosts (excluding its
+  own supervisor), parses the authenticated URL without swallowing the log
+  prefix, and can be tested with injected process rows.
+- `Invoke-AutoUpgradeSupervisor.ps1 -Kind live` copies a fixture profile into an
+  isolated home, reads its bundle list and policy batch size, runs
+  `Invoke-AutoUpgradeLiveStagedActivation`, and persists `committed` /
+  `committed-degraded` / `rolled-back` as the job terminal state.
+- `AutoUpgrade.ProfileActivation.psm1` replaces a top-level YAML `[]` with a
+  valid managed sequence and restores the exact prior bytes on rollback.
+- `test/ps/WebHostAdapter.Tests.ps1` covers host identification, candidate
+  commit, valid empty-sequence replacement and byte-exact rollback.
+
+### Verified
+
+- Focused suites: ProfileActivation 21, WebHostAdapter 6, SupervisorQueue 79,
+  SupervisorCli 11, SupervisorProcess 8, LiveActivation 35, FailurePolicy 26,
+  ToolEvidence 12, ReleaseDiscipline 27.
+- Isolated real-Web acceptance:
+  `PASS web-live acceptance: committed, txn=live-0695ba0454e2446e9d96b7e4b634afcc`;
+  the job recorded `committedEnabledBundles=["dsh-auto-upgrade"]`,
+  `checkpoint.probes=3` and `reasonCode=LIVE_ACTIVATION_COMMITTED`, with no
+  orphan host left behind.
+- `dsh-auto-upgrade-0.1.3-rc.4.tgz` (38 files, 232,825 bytes, shasum
+  `8e1abfcb1d29b42e2474ec1be40f5dbffead842a`) installed into `web` and
+  `webaccept`; the shadow `web` BootGate passed with HTTP 200, 227 inventory
+  entries / 197 active, `include:auto-upgrade-skill` active, in 44,341 ms.
+- Full PowerShell Run-All on this code: 55/55 files, 3,392 assertions, exit 0;
+  Node 29/29; AST 23/23.
+- This validates the normal-host adapter in the test shadow. It does not yet
+  prove a promoted-core-candidate A/B or the default Switch path; both remain
+  open.
+
 ## [0.1.3-rc.2] - 2026-11-14
 
 v0.3 orchestration base. This development candidate implements the approved

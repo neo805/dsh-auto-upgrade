@@ -10,6 +10,10 @@ param(
     [string]$WorkerId = ('supervisor-' + [guid]::NewGuid().ToString('n')),
     [string]$Profile = 'web',
     [string]$DshHome,
+    [string]$DshCommand,
+    [string]$CandidatePackageRoot,
+    [string]$FixtureProfile,
+    [int]$TimeoutSeconds = 1800,
     [string]$Kind = 'noop',
     [string]$FixtureMode,
     [switch]$Start,
@@ -22,13 +26,97 @@ param(
 $ErrorActionPreference = 'Stop'
 $modulePath = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Supervisor.psm1'
 Import-Module $modulePath -Force
+$liveModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.LiveActivation.psm1'
+$webAdapterModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.WebHostAdapter.psm1'
+$gatesModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1'
+$coreModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1'
 
 function Invoke-SupervisorWorker {
     param([switch]$SingleStep)
 
-    $null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload @{ fixtureMode = $FixtureMode }
+    $payload = @{
+        fixtureMode         = $FixtureMode
+        candidatePackageRoot = $CandidatePackageRoot
+        fixtureProfile      = $FixtureProfile
+        dshCommand          = $DshCommand
+        timeoutSeconds      = $TimeoutSeconds
+    }
+    $null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload $payload
     $handler = {
         param($Context)
+        if ($Kind -eq 'live') {
+            Import-Module $liveModule -Force -Global
+            Import-Module $webAdapterModule -Force -Global
+            Import-Module $gatesModule -Force -Global
+            Import-Module $coreModule -Force -Global
+            if ([string]::IsNullOrWhiteSpace($DshHome) -or [string]::IsNullOrWhiteSpace($FixtureProfile) -or [string]::IsNullOrWhiteSpace($CandidatePackageRoot)) {
+                return @{
+                    outcome = 'permanent'
+                    error = 'live supervisor requires DshHome, FixtureProfile and CandidatePackageRoot'
+                    lastStep = 'live-validation'
+                    failedBundles = @()
+                }
+            }
+            $candidate = [System.IO.Path]::GetFullPath($CandidatePackageRoot)
+            $fixture = [System.IO.Path]::GetFullPath($FixtureProfile)
+            if (-not (Test-Path -LiteralPath (Join-Path $candidate 'package.json') -PathType Leaf) -or
+                -not (Test-Path -LiteralPath $fixture -PathType Container)) {
+                return @{
+                    outcome = 'permanent'
+                    error = 'live supervisor candidate or fixture path is invalid'
+                    lastStep = 'live-validation'
+                    failedBundles = @()
+                }
+            }
+            $dsh = if (-not [string]::IsNullOrWhiteSpace($DshCommand)) { $DshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+            $home = [System.IO.Path]::GetFullPath($DshHome)
+            $targetProfile = Join-Path (Join-Path $home 'profiles') $Profile
+            New-Item -ItemType Directory -Force -Path $targetProfile | Out-Null
+            Copy-Item -Path (Join-Path $fixture '*') -Destination $targetProfile -Recurse -Force
+            $manifest = Get-Content -LiteralPath (Join-Path $targetProfile 'package.json') -Raw | ConvertFrom-Json
+            $bundles = @($manifest.dsh.profile.bundles)
+            if ($bundles.Count -eq 0) {
+                return @{ outcome = 'permanent'; error = 'live supervisor fixture has no dsh.profile.bundles'; lastStep = 'live-validation'; failedBundles = @() }
+            }
+            $configText = Get-AutoUpgradeConfigText -DshCommand $dsh -Profile $Profile -DshHome $home -TimeoutMs 120000
+            $policy = Get-AutoUpgradeConfig -DshHome $home
+            $adapter = New-AutoUpgradeWebHostAdapter -DshCommand $dsh -DshHome $home -Profile $Profile -ProfilePath $targetProfile -ConfigText $configText -Bundles $bundles -TimeoutSeconds ([Math]::Min($TimeoutSeconds, 120))
+            $result = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $configText -Bundles $bundles -BatchSize ([int]$policy.rollout.batchSize) `
+                -CommitEnabledSet $adapter.CommitEnabledSet -StopHost $adapter.StopHost -StartHost $adapter.StartHost `
+                -ProbeHost $adapter.ProbeHost -RollbackCore $adapter.RollbackCore -DetectConcurrentHost $adapter.DetectConcurrentHost
+            $state = [string]$result.terminal
+            if ($state -in @('committed', 'committed-degraded')) {
+                return @{
+                    outcome = 'success'
+                    terminalState = $state
+                    lastStep = 'live-activation'
+                    nextAction = 'NONE'
+                    committedEnabledBundles = @($result.committedEnabledBundles)
+                    failedBundles = @($result.failedBundles)
+                    checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode; probes = @($result.probes).Count }
+                }
+            }
+            if ($state -eq 'rolled-back') {
+                return @{
+                    outcome = 'success'
+                    terminalState = 'rolled-back'
+                    lastStep = 'live-activation'
+                    nextAction = 'NONE'
+                    committedEnabledBundles = @()
+                    failedBundles = @($result.failedBundles)
+                    checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
+                }
+            }
+            return @{
+                outcome = 'attention'
+                lastStep = 'live-activation'
+                nextAction = 'INTERVENTION'
+                error = "live activation ended in $state ($($result.reasonCode))"
+                committedEnabledBundles = @($result.committedEnabledBundles)
+                failedBundles = @($result.failedBundles)
+                checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
+            }
+        }
         if ($Kind -eq 'noop' -and $FixtureMode -eq 'heartbeat') {
             return @{ outcome = 'continue'; checkpoint = @{ fixture = 'heartbeat' }; lastStep = 'heartbeat'; nextAction = 'CONTINUE' }
         }
@@ -98,7 +186,14 @@ if ($Resume) {
     exit 0
 }
 
-$null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload @{ fixtureMode = $FixtureMode }
+$payload = @{
+    fixtureMode          = $FixtureMode
+    candidatePackageRoot = $CandidatePackageRoot
+    fixtureProfile       = $FixtureProfile
+    dshCommand           = $DshCommand
+    timeoutSeconds       = $TimeoutSeconds
+}
+$null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload $payload
 $childArgs = @(
     '-NoProfile', '-File', $PSCommandPath,
     '-Worker', '-Confirm',
@@ -110,6 +205,10 @@ $childArgs = @(
 )
 if ($Once) { $childArgs += '-Once' }
 if ($DshHome) { $childArgs += @('-DshHome', $DshHome) }
+if ($DshCommand) { $childArgs += @('-DshCommand', $DshCommand) }
+if ($CandidatePackageRoot) { $childArgs += @('-CandidatePackageRoot', $CandidatePackageRoot) }
+if ($FixtureProfile) { $childArgs += @('-FixtureProfile', $FixtureProfile) }
+if ($TimeoutSeconds -ne 1800) { $childArgs += @('-TimeoutSeconds', [string]$TimeoutSeconds) }
 if ($FixtureMode) { $childArgs += @('-FixtureMode', $FixtureMode) }
 $argumentLine = ($childArgs | ForEach-Object { ConvertTo-SupervisorArgument -Value $_ }) -join ' '
 

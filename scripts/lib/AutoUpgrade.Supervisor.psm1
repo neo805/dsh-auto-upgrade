@@ -300,7 +300,7 @@ function Invoke-AutoUpgradeSupervisorStep {
             throw 'supervisor: handler must return an outcome object'
         }
         $outcome = [string](Get-SupervisorOptional -Object $result -Name 'outcome')
-        if ($outcome -notin @('continue', 'success', 'retry', 'permanent', 'unacknowledged')) {
+        if ($outcome -notin @('continue', 'success', 'retry', 'permanent', 'unacknowledged', 'attention')) {
             throw "supervisor: unknown handler outcome '$outcome'"
         }
         $resultCheckpoint = Get-SupervisorOptional -Object $result -Name 'checkpoint'
@@ -311,6 +311,7 @@ function Invoke-AutoUpgradeSupervisorStep {
         $resultIntent = Get-SupervisorOptional -Object $result -Name 'intentId'
         $resultRecovery = Get-SupervisorOptional -Object $result -Name 'recoveryOf'
         $resultNextAction = Get-SupervisorOptional -Object $result -Name 'nextAction'
+        $resultTerminalState = Get-SupervisorOptional -Object $result -Name 'terminalState'
         if ($resultCheckpoint) { $job.checkpoint = $resultCheckpoint }
         if ($null -ne $resultCommitted) { $job.committedEnabledBundles = @($resultCommitted) }
         if ($null -ne $resultFailed) { $job.failedBundles = @($resultFailed) }
@@ -327,10 +328,10 @@ function Invoke-AutoUpgradeSupervisorStep {
                 $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'CONTINUE' }
             }
             'success' {
-                $job.state = 'SUCCEEDED'
+                $job.state = if ($resultTerminalState) { [string]$resultTerminalState } else { 'SUCCEEDED' }
                 $job.terminal = $true
                 $job.intervention = $false
-                $job.nextAction = 'NONE'
+                $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'NONE' }
                 $job.recoverable = $false
             }
             'retry' {
@@ -344,6 +345,14 @@ function Invoke-AutoUpgradeSupervisorStep {
                 $job.terminal = $true
                 $job.intervention = $true
                 $job.nextAction = 'INTERVENTION'
+            }
+            'attention' {
+                $job.state = 'ATTENTION'
+                $job.terminal = $true
+                $job.intervention = $true
+                $job.nextAction = 'INTERVENTION'
+                $job.recoverable = $true
+                $job.deliveryGuarantee = 'at-least-once'
             }
             'unacknowledged' {
                 $job.state = 'ATTENTION'
