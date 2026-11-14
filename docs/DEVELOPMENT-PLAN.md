@@ -73,7 +73,7 @@ global-npm core 被多个 profile 共享。`scripts/Invoke-AutoUpgradeVerify.ps1
 
 ### 2.4 T7：打包、实机阶梯与文档（Web/核心已验收；Desktop 待决）
 
-1. 已完成：Node 24/24、PowerShell 43/43 文件（3,029 assertions）、AST 14 个文件、双语文档契约与 `git diff --check` 均通过。
+1. 已完成：Node 24/24、PowerShell 43/43 文件（3,031 assertions）、AST 14 个文件、双语文档契约与 `git diff --check` 均通过。
 2. 已完成：rc.11 候选打包 27 files 并安装到独立 `webaccept` profile；BootGate 通过（hostProbe 194/166），真实 RPC `session/create` + `skills/list` + 只读扫描 prompt 生成 `20261112-183134-311-scan.json`（completed，未升级、未切换）。rc.12 重新打包后已安装到 `web`/`webaccept`，并修复了升级后 pnpm `virtualStoreDir` 指向 shadow 路径导致的 `ERR_PNPM_UNEXPECTED_VIRTUAL_STORE`。
 3. 已完成真实 core 0.2.2：候选 `core-20261113073549-4df916` verified、0 skip；测试影子 `web` 切换 committed，`dsh --version=0.2.2-rc.2`。rc.12 安装在正常宿主上复验 inventory 227/198，`include:auto-upgrade-skill` active。
 4. 已完成真实插件升级（0.2.2 上）：`dsh-markitdown 0.2.2`（txn `web-20261113003623-7c03cc`）与 `clearai-dsh 0.5.6→0.6.0`（txn `web-20261113081412-c38877`）均 Promote→Postcheck→Commit；后者验证了 0.2.2 上插件升级链路。

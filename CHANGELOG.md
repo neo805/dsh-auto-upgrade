@@ -41,14 +41,15 @@ evidence remain open.
   boot probe.
 - `Invoke-AutoUpgradeSwitch.ps1 -StagedActivation` runs that sequence inside Postcheck after
   the two renames for core transactions only: the promoted core profile is booted with all isolatable bundles disabled,
-  then in batches of at most five. Probe records are stored under the transaction's
+  then in batches of at most five. Probe records and before/after bundle snapshots
+  (`snapshot.before`/`snapshot.after`) are stored under the transaction's
   `shadow/<txn>/staged/` directory. A failed stage fails Postcheck and follows the existing
   rollback path. The flag is opt-in; a plain `-Confirm`/`-Postcheck` still performs only the
   single boot gate.
 
 ### Verified
 
-- PowerShell: 3,029 assertions across 43 files, 43/43 files passing; AST parsing is clean.
+- PowerShell: 3,031 assertions across 43 files, 43/43 files passing; AST parsing is clean.
 - Node: 24/24; packed surface now includes `AutoUpgrade.Isolation.psm1` (28 files).
 - Real core candidate `core-20261113215829-30c8f2` (`0.2.2-rc.3`) completed `-IsolateBundles`:
   16 isolatable bundles, baseline plus three batches plus final all passed, `failed=[]`,

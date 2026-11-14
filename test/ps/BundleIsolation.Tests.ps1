@@ -109,6 +109,8 @@ try {
         param([string[]]$PatchPaths)
         return @($PatchPaths).Count -le 1
     }
+    Assert-Equal '@deepseek-ai/dsh-base,dsh-markitdown,@scope/pkg,@deepseek-ai/dsh-web-app' (@($staged.declared) -join ',') 'staged: declared bundle snapshot is preserved'
+    Assert-Equal 'dsh-markitdown,@scope/pkg' (@($staged.active) -join ',') 'staged: active bundle snapshot is preserved'
     Assert-Equal 'dsh-markitdown,@scope/pkg' (@($staged.enabled) -join ',') 'staged: every isolatable bundle is enabled after the matrix'
     Assert-Equal '@deepseek-ai/dsh-base,@deepseek-ai/dsh-web-app' (@($staged.kept) -join ',') 'staged: platform keep-list is reported'
     Assert-Equal 3 (@($staged.probes).Count) 'staged: baseline + one batch + final are recorded'

@@ -45,7 +45,7 @@
 DSH 本体 `0.2.1-rc.2 → 0.2.2-rc.2` 真实切换（切换前在该 profile 停用三个不兼容
 bundle），随后又完成 `dsh-markitdown 0.2.0 → 0.2.2` 与 `clearai-dsh 0.5.6 → 0.6.0`
 两次插件升级，均含 Postcheck inventory 证据与 Commit。
-T0–T7 工作由 **3,029 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
+T0–T7 工作由 **3,031 条 PowerShell 断言（43 个文件）+ 24 个 Node 测试**覆盖，
 在 R15 的 `closed-unverified` 持久化重试、owner 感知终态恢复、Preview-or-Apply Postcheck、
 DSH 0.2.2 bundle skip/启动证据、registry 回退与显式选择策略、reparse 拒绝、保留证据 shape
 校验与 TEMP 脱敏之外，新增候选完整状态复制、core 路径/证据绑定、启动日志增量、宿主 RPC

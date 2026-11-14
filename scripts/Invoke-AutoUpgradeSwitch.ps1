@@ -173,6 +173,20 @@ function Invoke-SwitchStagedActivation {
         kept          = @($result.kept)
         inactive      = @($result.inactive)
         probes        = @($result.probes)
+        snapshot      = [ordered]@{
+            before = [ordered]@{
+                declared = @($result.declared)
+                active   = @($result.active)
+                kept     = @($result.kept)
+                inactive = @($result.inactive)
+            }
+            after  = [ordered]@{
+                enabled  = @($result.enabled)
+                failed   = @($result.failed)
+                kept     = @($result.kept)
+                inactive = @($result.inactive)
+            }
+        }
         lastBootError = if ($null -ne $state.lastGate) { $state.lastGate.error } else { $null }
     }
     $evidencePath = Join-Path $stagedDir 'staged-activation.json'

@@ -352,13 +352,15 @@ pwsh -File test/ps/Run-All.ps1
 - 失败 bundle 的 entry 以 `disabled: true` 写入候选 profile 的 `cordis.patch.yml`，其余
   bundle 保持启用；报告记录 `coreIsolation`。
 - `Invoke-AutoUpgradeStagedActivation` 把同一“全禁用 → 分批启用 → final”序列抽成不触碰
-  宿主/路径的编排原语：调用方提供 `OverlayWriter` 与 `BootProbe`，helper 只返回
-  `enabled/failed/probes/kept/inactive`。`BundleIsolation.Tests.ps1` 覆盖成功、失败拆单、
-  空启用集合与平台 keep-list。
+  宿主/路径的编排原语：调用方提供 `OverlayWriter` 与 `BootProbe`，helper 返回
+  `declared/active/enabled/failed/probes/kept/inactive`。`BundleIsolation.Tests.ps1` 覆盖成功、
+  失败拆单、空启用集合与平台 keep-list。
 - Switch 的 `-StagedActivation` 只在 core 事务的 Postcheck 中复用该原语：两次 rename 后先跑
   全禁用基线，再按 ≤5 分批启用，最后才做常规 BootGate；每次 probe 都启动/清理独立宿主，证据
-  写入事务 `shadow/<txn>/staged/staged-activation.json`。失败使 Postcheck gate 失败并走既有
-  rollback。该开关是 opt-in，默认路径仍只有一次 BootGate，因此不是 AC-6 的默认闭环。
+  写入事务 `shadow/<txn>/staged/staged-activation.json`；证据含 `snapshot.before`（声明/active/
+  keep-list/inactive）与 `snapshot.after`（启用/失败/keep-list/inactive），可做前后清单对比。
+  失败使 Postcheck gate 失败并走既有 rollback。该开关是 opt-in，默认路径仍只有一次 BootGate，
+  因此不是 AC-6 的默认闭环。
 - Desktop 不参与本机制。
 - 真实演练：`0.2.2-rc.3` 候选 `core-20261113215829-30c8f2` 的 16 个可隔离 bundle 在
   baseline、3 个批次和 final 中全部通过，`failed=[]`、`patchApplied=false`；该候选只做

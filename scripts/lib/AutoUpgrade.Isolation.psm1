@@ -313,6 +313,8 @@ function Invoke-AutoUpgradeStagedActivation {
 
     $result = Invoke-AutoUpgradeBundleIsolation -Bundles $active -Groups $groups -BatchSize $BatchSize -Probe $probe
     return [pscustomobject]@{
+        declared  = @($Bundles)
+        active    = @($active)
         enabled   = @($result.enabled)
         failed    = @($result.failed)
         probes    = @($result.probes)

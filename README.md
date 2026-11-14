@@ -51,7 +51,7 @@ completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling t
 incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
 and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
 Commit.
-The T0–T7 tree is covered by **3,029 PowerShell assertions across 43 files plus 24 Node
+The T0–T7 tree is covered by **3,031 PowerShell assertions across 43 files plus 24 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
