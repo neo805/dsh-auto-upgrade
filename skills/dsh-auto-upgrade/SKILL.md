@@ -106,6 +106,26 @@ AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle
   用 snapshot replay 冒充目录回滚。
 - 任何一项不确定 → 按最保守处置（不动），把「缺什么信息、谁能补」写进报告。
 - 覆盖与淘汰只产出建议，不执行卸载、不删插件数据。
+- **Desktop 核心升级只能由用户点击应用更新完成。** 插件不做 Desktop 核心替换，
+  也不直接改写 Electron 独占的 Desktop profile；它只负责"预演插件清单 → 准备清单 →
+  重启后续测"。
+
+## 4.5 Desktop 单端：预演 + 准备 + 续测
+
+Desktop 的 profile 被 Electron 独占（外部 `--profile desktop` 会被拒绝），核心在只读
+`app.asar` 内，因此不能走 Verify/Promote 那套目录替换。做法是：
+
+1. `scripts/Invoke-AutoUpgradeDesktopRehearse.ps1`：把源 profile 复制成隔离的 `deskprep`
+   （`node_modules` 用目录联接指回），用目标核心跑 dump 门与真实宿主探针，输出
+   `desktop-roster-plan.latest.json`（哪些插件可启用、哪些不兼容、每阶段探针证据）。
+2. `scripts/Invoke-AutoUpgradeDesktopPrepare.ps1`：把预演结论变成
+   `desktop-upgrade-pending.json`、备份与根级提醒 `DESKTOP-UPGRADE-READY.md`；启用清单
+   分批写入，`dsh-auto-upgrade` 自身保持启用，其余可隔离插件先停用。
+3. 用户点击应用更新并重启后，新会话按 pending 清单用 `plugin_manager` 分批启用并
+   验证 `fiberPhase=active`；失败停在该批、给 ATTENTION，不盲目继续。
+
+顺序不可反转：预演未 `committed` 就不得准备；准备未完成就不得让用户点更新；用户未
+重启就不得续测。详见 `references/desktop-upgrade.md`。
 
 ## 5. 报告怎么说话
 
@@ -131,3 +151,4 @@ git 是**可选**的。没有安装 git 时：
 - `references/decision-table.md` —— 六道门的分支表与默认动作
 - `references/failure-families.md` —— 失败族：症状 → 检查 → 判据
 - `references/report-format.md` —— 报告与入口文件的字段规范
+- `references/desktop-upgrade.md` —— Desktop 预演 / 准备 / 续测协议

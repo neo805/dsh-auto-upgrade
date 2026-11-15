@@ -92,5 +92,5 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
     assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
   }
-  assert.equal(pack.entryCount, 38, "packaged file count changed; update the reviewed baseline deliberately");
+  assert.equal(pack.entryCount, 41, "packaged file count changed; update the reviewed baseline deliberately");
 });
