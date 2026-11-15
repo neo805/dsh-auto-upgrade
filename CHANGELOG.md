@@ -4,6 +4,69 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.4-rc.1] - 2026-11-15
+
+Feature candidate for the real Web acceptance. This identity replaces the
+planning-only gap tracked in `docs/DEVELOPMENT-PLAN.md`: the tool A/B matrix,
+host identity direction, durable supervisor, live activation policy and the
+web host adapter are now one tested chain instead of fixtures that only proved
+the primitives.
+
+### Added
+
+- `tool-ab-v1` pre-change evidence is a hard gate: Verify refuses a staged
+  candidate without it, a rehearsed fresh install may attach it right before
+  the first rename, and Promote/Postcheck/Commit refuse any upgrade that has
+  no matrix naming the candidate. Attestations are suite v5 and their
+  `planHash` covers the full matrix (scenes, probe ids, tools, argument
+  hashes); boot-only v3/v4 evidence can never commit an upgrade.
+- Reverts accept `-ToolProbePath`; a revert may defer its matrix at creation,
+  but Promote/Postcheck/Commit still require it.
+- The supervisor persists immutable intent (kind/profile/payload), rejects a
+  changed re-submission, restores persisted live intent on Resume, serialises
+  one profile across transactions with a lease, and fences out a late owner.
+  Unknown handler outcomes become durable ATTENTION instead of a silent throw.
+- The live supervisor accepts only a promoted core transaction and drives the
+  real transaction journal; the web host adapter proves stops, redacts
+  tokens/cookies/absolute paths, keeps the final host alive and reports
+  durable `candidateVersion` / `finalHost` evidence. Hosts owned by another
+  auto-upgrade rollout are recognized instead of treated as a user host.
+
+### Changed
+
+- Core Postcheck, Confirm Postcheck, StagedActivation and revert creation
+  re-resolve the host identity from the actual package root: an upgrade
+  commits only the promoted artifact and a revert only the restored base.
+- Batch activation failure rolls back and re-probes, isolates single culprits
+  with a solo probe, never commits a set that was never probed as a set, and
+  treats start/commit/stop exceptions as infrastructure ATTENTION rather than
+  plugin evidence.
+- Rehearsal semantics: a fresh install stays `rehearsed` (not promotable)
+  until staged tool A/B evidence is attached at promotion time.
+
+### Fixed
+
+- A declared bundle with no loader entry now fails closed unless the user's
+  own patch explicitly disabled it (pre-disabled bundles stay a no-op).
+- Legacy test fixtures that built verified reports by hand now carry the
+  same tool matrix as production reports.
+
+### Verified
+
+- Model-delivered DSH Web sessions produced the acceptance evidence: a read-only
+  scan (`session-e1306cf8-4911-4be8-9184-1b668c32c2b0`, 24 skills,
+  `dsh-auto-upgrade-apply` still `modelInvocable=false`), a core upgrade
+  `0.2.2-rc.2 → 0.2.2-rc.3` (`session-0f9e3094-0957-49d7-8e28-2b09da58dd03`,
+  committed), and `@changfenhuang/dsh-genui` `0.14.0 → 0.16.0`
+  (`session-fbbfbefa-5d6c-4e7a-9824-88ffd24a7f7d`, committed). Each upgrade
+  carried a real two-host `tool-ab-v1` matrix run against the promoted core
+  candidate; no fixture evidence was used for the final decision.
+- `dsh-tool-ocr` `0.1.3` was refused by the boot gate: it imports
+  `installSettingsSection` from `@deepseek-ai/dsh-settings`, which the 0.2.2
+  core no longer exports. The candidate was aborted and the live profile stays
+  on `0.1.1` — the gate did what it is for.
+- Full suites: 60 PowerShell files / 3,666 assertions and 36 Node tests pass.
+
 ## [0.1.3-rc.5] - 2026-11-15
 
 Release-closeout candidate. No runtime code changes from `0.1.3-rc.4`; this

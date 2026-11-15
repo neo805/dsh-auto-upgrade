@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.3-rc.5` (closeout candidate; supersedes `0.1.3-rc.4`. The code is unchanged from the reviewed rc.4 implementation; this identity completes the live `policy.yml` migration and makes the release documentation match the shipped tree. T6-R0–R4 policy/supervisor/live-activation/failure-layering and the M1 tool matrix plus `tool-ab-v1` evidence are implemented and covered by tests; the host-side probe executes `markitdown` through a scoped agent and passed a real test-shadow A/B, and an isolated real-Web live acceptance reached `committed`. Promoted-candidate A/B and the default Switch live path remain open; Desktop remains disabled. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.4-rc.1` (feature candidate for real Web acceptance; supersedes the packed `0.1.3-rc.5`, which is not reusable). The N1–N5 chain now runs as one tested system rather than fixtures proving primitives: `tool-ab-v1` evidence is a hard gate for Verify/Promote/Postcheck/Commit and its v5 attestation hashes the full matrix; core identity is re-resolved from the actual package root after every switch, so upgrades commit the promoted artifact and reverts the restored base; the supervisor persists immutable intent, fences late owners and requires approval on every worker entry; the live supervisor accepts only a promoted core transaction, proves host stops, redacts credentials and paths, and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence; batch activation failure rolls back, re-probes, isolates single culprits and turns infrastructure exceptions into ATTENTION. Web real-machine acceptance is the next step; Desktop remains disabled until the producer reviews the Web session evidence. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -35,28 +35,32 @@ with a rollback that needs no network and no reinstall.
 | Per-action readiness: `Get-AutoUpgradeReadiness` returns a closed `ready / deny / model-required` envelope for the nine standard actions, and refuses unknown actions, unsupported schemas, missing facts or evaluation errors | ✅ |
 | Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
 | Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.2 |
+| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.3 |
 | Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
 | Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify |
 | Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; default path still single-boot |
-| Durable supervisor: `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist one `queue/<txnId>/job.json` with revision, lease/fencing, heartbeat, idempotent terminal replay and explicit ATTENTION reconciliation | ✅ module/CLI tested; no production scan/switch handler yet |
+| Durable supervisor: `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist one `queue/<txnId>/job.json` with immutable intent, revision, lease/fencing, heartbeat, idempotent terminal replay and explicit ATTENTION reconciliation | ✅ module/CLI tested; the `live` handler consumes a promoted core transaction, while scan/verify handlers are still unwired |
 | Live activation and failure layering: `AutoUpgrade.LiveActivation.psm1` stops the managed host, commits the enabled set, starts and probes it; baseline rolls back core, batch isolates failed plugins, final degrades to a verified subset, and a foreign host is never killed | ✅ injected callbacks and a real isolated-Web adapter; default Switch path still uses the single-boot Postcheck |
-| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v1` suite v5; `Invoke-AutoUpgradeToolProbe.ps1` drives it from relative local fixtures | ✅ module + fixture CLI tested |
+| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v1` suite v5 whose `planHash` covers the matrix; it is a hard gate for Verify, Promote, Postcheck and Commit | ✅ module + fixture CLI tested; real A/B executed against the promoted core candidate |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
-| Functional probe matrix (tool-level A/B diff against the live profile) | ✅ real host transport in test shadow; promoted-candidate and Postcheck wiring outstanding |
+| Functional probe matrix (tool-level A/B diff against the live profile) | ✅ real host transport, bound into promoted-candidate Postcheck and Commit |
 | Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ planned (M3) |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
 | Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
 
 Earlier releases were tested end to end on Web with two real upgrades
 (`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0). This release
-completed a real test-shadow `web` switch to DSH `0.2.2-rc.2` (after disabling three
-incompatible bundles in the shadow profile) and then upgraded `dsh-markitdown` 0.2.0 → 0.2.2
-and `clearai-dsh` 0.5.6 → 0.6.0 on that new core, each with Postcheck inventory evidence and
-Commit.
-`dsh-auto-upgrade-0.1.3-rc.5.tgz` is the closeout tarball, built only after this
+completed a real test-shadow `web` switch to DSH `0.2.2-rc.3` from `0.2.2-rc.2` and then
+upgraded `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 on that new core, each with a genuine
+`tool-ab-v1` matrix, Postcheck inventory evidence and Commit. `dsh-tool-ocr` 0.1.3 was refused
+by the boot gate instead of being forced: it imports `installSettingsSection` from
+`@deepseek-ai/dsh-settings`, an export the 0.2.2 core no longer provides, so the live profile
+stays on 0.1.1 and the failed candidate was aborted. Both upgrades were driven from
+model-delivered DSH Web sessions whose reports are reviewed by the producer before any
+Desktop step; machine evidence stays under `$DSH_HOME/auto-upgrade/`.
+`dsh-auto-upgrade-0.1.4-rc.1.tgz` is the feature-verification tarball, built only after this
 final documentation pass. Installation and Web BootGate evidence for rc.5 are
 recorded in the handoff report rather than embedded here, so the documents inside
 the tarball cannot refer to an older build.
@@ -76,7 +80,7 @@ The Desktop side is not covered by a real transaction yet.
 
 - Windows 10/11 with PowerShell 7.
 - A DSH install whose profile you want to maintain (developed and tested against
-  `0.2.1-rc.2` and `0.2.2-rc.2`; test-shadow `web` is now on `0.2.2-rc.2`;
+  `0.2.1-rc.2`, `0.2.2-rc.2` and `0.2.2-rc.3`; test-shadow `web` is now on `0.2.2-rc.3`;
   `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
 - `pnpm` on `PATH` — the plugin candidate build installs into an isolated profile.
 - For a DSH-core candidate: a Node version satisfying the candidate's own `engines.node`, and
@@ -87,7 +91,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.3-rc.5.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.4-rc.1.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
@@ -235,29 +239,32 @@ thing the version gate rejects on upgrade day.
 
 ## Known limits
 
-- A plugin update covers one plugin at a time. DSH-core upgrade/revert is now proven on the
-  real `web` profile: three incompatible bundles were disabled in that shadow profile, the
-  core was switched to `0.2.2-rc.2`, and two plugin upgrades were then committed on the new
-  core. Batch enable/disable and automatic full-host orchestration are still not complete, so
-  M2 is not claimed in its full form. Desktop application updates and shared-Home mixed-version
-  operation remain out of scope (M3).
+- A plugin update covers one plugin at a time. DSH-core upgrade is proven on the real `web`
+  profile: the core was switched from `0.2.2-rc.2` to `0.2.2-rc.3`, then
+  `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 was committed on the new core.
+  `dsh-tool-ocr` 0.1.3 was refused by the boot gate (it imports an export the 0.2.2 core
+  removed) and its candidate was aborted, so the live profile keeps 0.1.1. Batch
+  enable/disable, failure isolation and subset degradation are implemented and covered by
+  `FailurePolicy` / `LiveActivationClosure`; the default Switch path still uses the single-boot
+  Postcheck. Desktop application updates and shared-Home mixed-version operation remain out of
+  scope (M3).
 - Core promotion intentionally accepts only a proven global-npm `packageRoot` closure. A
   portable-runtime/Desktop installation shape fails closed until its closure is verified.
   Commit uses the verified base host identity before promotion and the recorded promotion
   host identity after it; a revert has no promotion identity and is bound by its Postcheck.
-- Postcheck is `boot-web-v1` health evidence — suite v4 adds a host `pluginInventory/list` answer,
-  but still does not prove tool-level A/B, normal-host full functionality or Desktop health. The
-  same limit applies to `live-base` rollback health. rc.5 reports
-  physical/health/total timings; it does not hard-guarantee AC-4's 10-second target when the
-  bounded process cleanup is included.
+- Postcheck is `boot-web-v1` host-RPC health plus `tool-ab-v1` suite v5 tool evidence: an
+  upgrade Commit requires a frozen A/B matrix whose `sceneB` names the transaction candidate,
+  so boot-only v3/v4 attestations cannot commit an upgrade. The matrix still does not prove
+  normal-host full functionality or Desktop health; the same limit applies to `live-base`
+  rollback health. Reports record physical/health/total timings but do not hard-guarantee
+  AC-4's 10-second target when bounded process cleanup is included.
 - Committed revert needs the old transaction's quarantine and an unchanged live identity;
   it does not replay snapshots.
-- Functional regression detection has a deterministic tool-level A/B matrix and
-  `tool-ab-v1` evidence. The host-side probe now boots a real `dsh web`, creates a
-  scoped agent, executes `markitdown` and disposes the agent; a two-host test-shadow
-  A/B passed. It is not yet wired into Postcheck and has not run against a promoted
-  core candidate, so do not call inventory, fixture results or this shadow run a
-  promoted-candidate live A/B.
+- Functional regression detection is a deterministic tool-level A/B matrix bound to the
+  transaction candidate. The host-side probe boots a real `dsh web`, creates a scoped agent,
+  executes the planned tool and disposes the agent; one protocol is chosen before the first
+  execution and never retried after failure. A matrix that cannot be proven is invalid
+  evidence, not a pass.
 - Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
 - Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
   `SkipInstall` shortcut are never promotable without a verified exact target.

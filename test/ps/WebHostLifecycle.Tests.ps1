@@ -20,6 +20,10 @@ $pwshPath = (Get-Command pwsh).Source
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-web-lifecycle-' + [guid]::NewGuid().ToString('n'))
 New-Item -ItemType Directory -Force -Path $tmp | Out-Null
 $webToken = 'controlled-web-token-DO-NOT-LEAK'
+# Deliberately not "web": a real host on this machine may be serving the production
+# "web" profile, and such a host must stay foreign/untouchable rather than be
+# mistaken for this test's fixture. Using a dedicated name keeps the suite hermetic.
+$liftProfile = 'webhost-lc'
 $webConfig = @'
 - id: alpha-entry
   name: alpha-plugin
@@ -29,7 +33,7 @@ $webConfig = @'
 function New-WebFixtureHome {
     param([Parameter(Mandatory = $true)][string]$Name, [bool]$FailProbe = $false, [bool]$StderrOnly = $false, [string]$StopAttemptFile)
     $fixtureHome = Join-Path $tmp $Name
-    $profilePath = Join-Path $fixtureHome 'profiles\web'
+    $profilePath = Join-Path $fixtureHome "profiles\$liftProfile"
     New-Item -ItemType Directory -Force -Path $profilePath | Out-Null
     Set-Content -LiteralPath (Join-Path $profilePath 'package.json') -Value '{"dsh":{"profile":{"bundles":["alpha-plugin"]}}}' -Encoding UTF8
     Set-Content -LiteralPath (Join-Path $profilePath 'cordis.patch.yml') -Value '# original user patch' -Encoding UTF8
@@ -102,7 +106,7 @@ function New-VerifiedWebTransaction {
     $liveCommand = New-FakeCore -Path $LiveCore -Version $BaseVersion -ConfigPath $ConfigPath -FixtureHome $fixtureHome
     $null = New-FakeCore -Path $candidateCore -Version $CandidateVersion -ConfigPath $ConfigPath -FixtureHome $fixtureHome
     $journal = Join-Path $dataDir 'journal.jsonl'
-    $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'web' -LivePath $LiveCore -CandidatePath $candidateCore `
+    $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile $liftProfile -LivePath $LiveCore -CandidatePath $candidateCore `
         -Now '2026-11-15T00:00:00Z' -TxnId $Name -TargetKind 'core' -TargetPackageRoot $LiveCore
     $record = Set-AutoUpgradePhase -Record $record -Phase 'staged' -JournalPath $journal
     $record = Set-AutoUpgradeCandidateFingerprint -Record $record
@@ -119,7 +123,7 @@ function New-VerifiedWebTransaction {
     $sceneA = [ordered]@{ hostIdentity = $baseIdentityDigest; candidateHash = $baseContentFingerprint }
     $sceneB = [ordered]@{ hostIdentity = $promotionIdentityDigest; candidateHash = [string]$record.candidateContentFingerprint }
     $report = [ordered]@{
-        schemaVersion = 3; txnId = $Name; profile = 'web'
+        schemaVersion = 3; txnId = $Name; profile = $liftProfile
         targetKind = 'core'; targetPackageRoot = $LiveCore
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
@@ -185,7 +189,7 @@ function Invoke-ControlledCandidateJob {
     $txn = [string]$Transaction.Record.txnId
     # The only core source of truth is the verified/promoted transaction record.
     # No FixtureProfile or CandidatePackageRoot bypass and no random previous-core path.
-    $launch = Invoke-Script -Arguments @($cliPath, '-QueueRoot', $queue, '-TxnId', $txn, '-Profile', 'web',
+    $launch = Invoke-Script -Arguments @($cliPath, '-QueueRoot', $queue, '-TxnId', $txn, '-Profile', $liftProfile,
         '-TransactionRecordPath', $Transaction.RecordPath, '-ProfilePath', $ProfilePath,
         '-DshCommand', $Transaction.LiveCommand, '-Kind', 'live', '-TimeoutSeconds', '10', '-Start', '-Confirm')
     Assert-Equal 0 $launch.code "candidate $Name`: controlled supervisor accepts verified transaction input"
@@ -233,7 +237,7 @@ try {
     $finalFixture = New-WebFixtureHome -Name 'final-home'
     $finalCore = Join-Path $tmp 'final-core'
     $finalCommand = New-FakeCore -Path $finalCore -Version '2.0.0-final' -ConfigPath $finalFixture.configPath -FixtureHome $finalFixture.home
-    $finalAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $finalCommand -DshHome $finalFixture.home -Profile 'web' `
+    $finalAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $finalCommand -DshHome $finalFixture.home -Profile $liftProfile `
         -ProfilePath $finalFixture.profilePath -ConfigText $webConfig -Bundles @('alpha-plugin') -TimeoutSeconds 10
     $finalResult = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $webConfig -Bundles @('alpha-plugin') -BatchSize 1 `
         -CommitEnabledSet $finalAdapter.CommitEnabledSet -StopHost $finalAdapter.StopHost -StartHost $finalAdapter.StartHost `
@@ -260,7 +264,7 @@ try {
     $tokenFixture = New-WebFixtureHome -Name 'token-home'
     $tokenCore = Join-Path $tmp 'token-core'
     $tokenCommand = New-FakeCore -Path $tokenCore -Version '2.0.0-token' -ConfigPath $tokenFixture.configPath -FixtureHome $tokenFixture.home
-    $tokenAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $tokenCommand -DshHome $tokenFixture.home -Profile 'web' `
+    $tokenAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $tokenCommand -DshHome $tokenFixture.home -Profile $liftProfile `
         -ProfilePath $tokenFixture.profilePath -ConfigText $webConfig -Bundles @('alpha-plugin') -TimeoutSeconds 10
     $tokenStart = & $tokenAdapter.StartHost @{ phase = 'token-check'; enabledBundles = @() }
     $tokenEvidence = $tokenStart | ConvertTo-Json -Compress -Depth 8
@@ -273,7 +277,7 @@ try {
     $stderrFixture = New-WebFixtureHome -Name 'stderr-home' -StderrOnly $true
     $stderrCore = Join-Path $tmp 'stderr-core'
     $stderrCommand = New-FakeCore -Path $stderrCore -Version '2.0.0-stderr' -ConfigPath $stderrFixture.configPath -FixtureHome $stderrFixture.home
-    $stderrAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $stderrCommand -DshHome $stderrFixture.home -Profile 'web' `
+    $stderrAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $stderrCommand -DshHome $stderrFixture.home -Profile $liftProfile `
         -ProfilePath $stderrFixture.profilePath -ConfigText $webConfig -Bundles @('alpha-plugin') -TimeoutSeconds 10
     $stderrStart = & $stderrAdapter.StartHost @{ phase = 'stderr-check'; enabledBundles = @() }
     $stderrError = [string]$stderrStart.error
@@ -294,7 +298,7 @@ try {
         token = $webToken; failProbe = $false; stderrOnly = $false; stopAttemptFile = $stopAttempt
         entries = @(@{ entryId = 'alpha-entry'; moduleName = 'alpha-plugin'; enabled = $true; fiberPhase = 'active' })
     } | ConvertTo-Json -Depth 8) -Encoding UTF8
-    $stopAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $stopCommand -DshHome $stopFixture.home -Profile 'web' `
+    $stopAdapter = New-AutoUpgradeWebHostAdapter -DshCommand $stopCommand -DshHome $stopFixture.home -Profile $liftProfile `
         -ProfilePath $stopFixture.profilePath -ConfigText $webConfig -Bundles @('alpha-plugin') -TimeoutSeconds 10
     $preOwned = & $stopAdapter.StartHost @{ phase = 'pre-owned'; enabledBundles = @() }
     Assert-True ([bool]$preOwned.ok) 'stop failure: controlled pre-owned host started'

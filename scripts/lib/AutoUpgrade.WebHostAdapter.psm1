@@ -120,12 +120,26 @@ function Invoke-WebHostAdapterRegistryLock {
     }
 }
 
+function Test-WebHostAdapterOwnedHostEntryLive {
+    param([Parameter(Mandatory = $true)][object]$Entry)
+    $pidValue = [int](Get-WebHostAdapterOptional -Object $Entry -Name 'pid')
+    if ($pidValue -le 0) { return $false }
+    $process = Get-CimInstance Win32_Process -Filter "ProcessId=$pidValue" -ErrorAction SilentlyContinue
+    if ($null -eq $process) { return $false }
+    return (Test-WebHostAdapterOwnedHostProcess -Process $process -Entries @($Entry))
+}
+
 function Add-WebHostAdapterOwnedHost {
     <# .SYNOPSIS  Persist the rollout-owned host identity (PID + command line + start time). #>
     param([int]$ProcessId, [AllowNull()][string]$CommandLine, [AllowNull()][string]$StartTime, [string]$Profile, [string]$DshHome)
     if ($ProcessId -le 0) { return }
     Invoke-WebHostAdapterRegistryLock {
-        $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object { [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId })
+        # Drop entries whose process is gone (or whose PID was reused): the registry
+        # is a live ownership map, not an append-only log.
+        $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object {
+            [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId -and
+            (Test-WebHostAdapterOwnedHostEntryLive -Entry $_)
+        })
         $entries += [pscustomobject]@{
             pid          = $ProcessId
             commandLine  = [string]$CommandLine
@@ -144,7 +158,10 @@ function Remove-WebHostAdapterOwnedHost {
     if ($ProcessId -le 0) { return }
     try {
         Invoke-WebHostAdapterRegistryLock {
-            $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object { [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId })
+            $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object {
+                [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId -and
+                (Test-WebHostAdapterOwnedHostEntryLive -Entry $_)
+            })
             Write-WebHostAdapterOwnedHosts -Entries $entries
         }
     } catch { }

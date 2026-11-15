@@ -1031,8 +1031,11 @@ function Invoke-BootGate {
 
         # SettleSeconds=0 still needs one bounded liveness window for late exits. This window
         # also drains output, so a continuously writing host cannot extend it indefinitely.
+        # 500 ms is deliberately generous: a host that exits shortly after its probe must be
+        # reported as unhealthy even on a loaded machine, where process teardown can take a
+        # few hundred milliseconds.
         if ($SettleSeconds -eq 0) {
-            $lateUntil = [Math]::Min([long]$TimeoutMs, [long]($watch.ElapsedMilliseconds + 200))
+            $lateUntil = [Math]::Min([long]$TimeoutMs, [long]($watch.ElapsedMilliseconds + 500))
             while ($watch.ElapsedMilliseconds -lt $lateUntil -and -not $managed.Process.HasExited) {
                 $null = Receive-ManagedStreams -Managed $managed
                 Start-Sleep -Milliseconds 20

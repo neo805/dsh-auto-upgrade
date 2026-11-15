@@ -214,9 +214,16 @@ function ConvertTo-SafeValue {
     return Protect-SensitiveText $Value
 }
 
+function ConvertTo-JsonText {
+    param([AllowNull()][object]$Value)
+    if ($null -eq $Value) { return 'null' }
+    if ($null -eq $script:JsonOptions) { $script:JsonOptions = [System.Text.Json.JsonSerializerOptions]::new() }
+    return [System.Text.Json.JsonSerializer]::Serialize($Value, $Value.GetType(), $script:JsonOptions)
+}
+
 function ConvertTo-PromptLiteral {
     param([AllowNull()][object]$Value)
-    return [System.Text.Json.JsonSerializer]::Serialize([string]$Value)
+    return [string]$Value
 }
 
 function Get-RemainingBudgetSeconds {
@@ -231,7 +238,7 @@ function New-RequestBody {
         [Parameter(Mandatory)][string]$Method,
         [Parameter(Mandatory)][hashtable]$Arguments
     )
-    $q = { param([AllowNull()][object]$v) [System.Text.Json.JsonSerializer]::Serialize($v) }.GetNewClosure()
+    $q = { param([AllowNull()][object]$v) ConvertTo-JsonText -Value $v }.GetNewClosure()
     $argsJson = & $q $Arguments
     return '{"type":"client-request","rpcId":' + (& $q $RpcId) +
         ',"method":' + (& $q $Method) + ',"payload":{"args":' + $argsJson + '}}'
@@ -575,7 +582,16 @@ try {
     $script:StartupToken = $startupMatch.Groups['token'].Value
     $script:ApiRoot = $startupUri.Scheme + '://' + $startupUri.Authority
     $script:WebSession = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
-    $script:WebSession.Headers.Add('Cookie', 'dsh_token=' + $script:StartupToken)
+    # The host mints a random HttpOnly cookie name on the token URL (for current DSH
+    # builds it is not a fixed `dsh_token`), so bootstrap the cookie from that URL
+    # instead of guessing a header. The 303 redirect is the expected hand-off.
+    try {
+        $null = Invoke-WebRequest -Uri $startupUri -WebSession $script:WebSession -MaximumRedirection 0 -SkipHttpErrorCheck
+    }
+    catch {
+        if ($script:WebSession.Cookies.Count -lt 1) { throw }
+    }
+    if ($script:WebSession.Cookies.Count -lt 1) { throw 'The startup URL did not mint an HTTP session cookie.' }
 
     $create = Invoke-AcceptanceRpc -Endpoint 'session/create' -Arguments @{ request = @{ cwd = $Cwd } }
     $sessionId = [string](Get-ObjectProperty $create.value 'sessionId')
