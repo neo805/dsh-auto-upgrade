@@ -113,6 +113,22 @@ function Read-JsonFile {
     return [System.IO.File]::ReadAllText($Path) | ConvertFrom-Json -Depth 100
 }
 
+function Read-SharedText {
+    <#
+    .SYNOPSIS  Read a file another process is still writing.
+    .DESCRIPTION  A host launched with redirected stdout keeps that handle open with an
+                  unshared writer, so `[System.IO.File]::ReadAllText` fails while it runs.
+                  Opening with FileShare.ReadWrite lets this harness attach to a live host.
+    #>
+    param([Parameter(Mandatory)][string]$Path)
+    $stream = [System.IO.File]::Open($Path, [System.IO.FileMode]::Open, [System.IO.FileAccess]::Read, [System.IO.FileShare]::ReadWrite)
+    try {
+        $reader = [System.IO.StreamReader]::new($stream)
+        try { return $reader.ReadToEnd() } finally { $reader.Dispose() }
+    }
+    finally { $stream.Dispose() }
+}
+
 function Get-FileState {
     param([Parameter(Mandatory)][string]$Path)
     if (-not [System.IO.File]::Exists($Path)) { return $null }
@@ -570,7 +586,7 @@ try {
     }
 
     $startupMatches = [regex]::Matches(
-        [System.IO.File]::ReadAllText($StartupLogPath),
+        (Read-SharedText -Path $StartupLogPath),
         '(?m)^dsh web:\s*(?<url>http://(?:127\.0\.0\.1|localhost|\[::1\]):\d{1,5}/\?token=(?<token>[^\s&]+))\s*$'
     )
     if ($startupMatches.Count -eq 0) { throw 'No loopback dsh web startup URL was found in StartupLogPath.' }

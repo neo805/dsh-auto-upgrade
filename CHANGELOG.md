@@ -1,3 +1,47 @@
+# Changelog
+
+All notable changes to this project are documented here.
+Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
+`X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
+
+## [0.1.5-rc.2] - 2026-11-16
+
+Readiness-coverage fix after the real Desktop acceptance. The Desktop core upgrade itself
+completed and the plugin roster converged, but the first post-upgrade sessions could not start:
+the profile carried a frozen `preset-cordis` override copied from `0.2.1-rc.2` that still named
+`@deepseek-ai/dsh-tool-subagent-control/list-agents`, a subpath `0.2.2-rc.3` no longer exports.
+Every plugin fiber still reported `active`, so the previous rehearsal saw nothing wrong. This
+pack adds the two checks that would have caught it, both proven in an isolated host; it does not
+modify Desktop. Supersedes the non-reusable `0.1.5-rc.1`; 0.1.5-rc.1 is not reused.
+
+### Added
+
+- `scripts/lib/AutoUpgrade.LoaderResolution.psm1` - resolves every loader `name:` in the profile
+  patch, `preset-*` overrides and bundle agent presets against the target core's `exports` map
+  (exact keys and `*` patterns; file fallback when a package has no exports map). Preset-scoped
+  references are blocking: the rehearsal stops with `LOADER_ENTRY_UNRESOLVED` before any host
+  starts. Host-plane patch rows stay advisory because the boot gate already fails closed there.
+- `Invoke-AutoUpgradeHostSessionProbe` in `AutoUpgrade.HostProbe.psm1` - mints the cookie, POSTs
+  `/api/session/create` and requires a session id. The rehearsal runs it after a terminal
+  commit; a failure overrides the terminal state to `ATTENTION` / `PRESET_SESSION_FAILED`.
+- Roster plans gain `loaderRisks`, `loaderBlockingRisks` and `sessionSmoke`; the pending manifest
+  gains per-plugin `pluginVersions`. The resume protocol pins those versions and forbids
+  on-the-spot `install_bundle` upgrades - the clearai 0.5.5 -> 0.6.0 zod conflict during the real
+  resume came from exactly that unplanned upgrade.
+- `test/ps/LoaderResolution.Tests.ps1`; `DesktopRehearse.Tests.ps1` gained a stale-preset
+  scenario, a failing-session scenario and the passing session-smoke assertion.
+
+### Fixed
+
+- A nested `Import-Module -Force` inside a module unloads that module from the caller's session
+  state; the new module reads JSON itself instead of re-importing `AutoUpgrade.Core.psm1`.
+
+### Verified
+
+- Real Desktop profile resolution against `0.2.2-rc.3`: 99 references, 67 blocking preset
+  references, 0 failures; a synthetic frozen override is reported as
+  `subpath './list-agents' is not exported by '@deepseek-ai/dsh-tool-subagent-control@0.2.2-rc.3'`.
+- Full PowerShell suite and Node `36/36` (counts recorded in the acceptance report).
 ## [0.1.5-rc.1] - 2026-11-15
 
 Desktop prepare/resume feature candidate. DSH Desktop profiles are owned by the Electron
@@ -29,11 +73,6 @@ resumes. Supersedes the non-reusable `0.1.4-rc.3`; 0.1.4-rc.3 is not reused.
   enabled across four batches, 3 incompatible (`dsh-lit-search`, `dsh-secret-scrub`,
   `dsh-agent-teams-concourse`), platform keep-list untouched, source profile byte-identical.
 - Full PowerShell suite `62 files`, Node `36/36`.
-# Changelog
-
-All notable changes to this project are documented here.
-Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
-`X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
 ## [0.1.4-rc.3] - 2026-11-15
 

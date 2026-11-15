@@ -21,8 +21,15 @@ pwsh -File scripts/Invoke-AutoUpgradeDesktopRehearse.ps1 `
 - 用目标核心跑 `--dump-config` 得到组合结果，核心自带的 `skipping profile bundle "..."`
   行直接成为"不兼容"证据；随后起隔离宿主，走一遍
   全部停用 → 分批启用 → 每批 RPC 探针 → 汇总。
-- 产物：`desktop-rehearsal/<stamp>-roster-plan.json` / `.md`，以及
-  `desktop-roster-plan.latest.json`。源 profile 一个字节都不改。
+- 在起宿主之前，先把 profile patch、`preset-*` 覆盖层与各 bundle 的 agent preset 里的
+  loader `name:` 逐个按目标核心 `exports` 解析：preset 级引用解析失败会让预演以
+  `LOADER_ENTRY_UNRESOLVED` 直接阻断（宿主都不启动）。普通宿主层 patch 行只记为提示，
+  因为那边由 boot 门禁兜底。
+- 激活到 `committed` / `committed-degraded` 且宿主仍存活后，再真的创建一次模型会话
+  （`/api/session/create`）；失败会把终态覆盖为 `PRESET_SESSION_FAILED`，避免出现
+  "插件全部 active、但新会话起不来"。
+- 产物：`desktop-rehearsal/<stamp>-roster-plan.json` / `.md`（含 `loaderRisks` /
+  `sessionSmoke`），以及 `desktop-roster-plan.latest.json`。源 profile 一个字节都不改。
 - 预演失败（`terminal` 不是 `committed` / `committed-degraded`）时不得进入准备阶段。
 
 ## 2. 准备（把结论变成 Desktop 侧清单）
@@ -54,5 +61,21 @@ pwsh -File scripts/Invoke-AutoUpgradeDesktopPrepare.ps1 -DshHome $env:USERPROFIL
 `fiberPhase = active`；某批失败就停在该批、给出 ATTENTION 报告，不盲目继续。
 全部批次通过后输出完成报告：已启用清单、保持停用清单、失败清单、与预演结论的差异。
 
+版本锁定：只使用清单 `pluginVersions` 记录的版本。发现已装版本与清单不一致时不要现场
+`install_bundle` 换版本——现场换版本等于跳过预演；应停止并报告。真实 Desktop 验收里
+`clearai-dsh` 从 0.5.5 被现场升到 0.6.0，随后因根级 `zod` 仍是 3.x 而报
+`z.looseObject is not a function`，就是这一步的反例。
+
 如需回退：按备份目录恢复 `package.json` / `cordis.patch.yml`，或把清单里的启用集合
 全部停用。Desktop 核心升级只由应用更新完成，插件不改核心文件。
+
+## 5. 已知高危模式：冻结的 preset 覆盖层
+
+profile 里手抄一份 `preset-*`（例如 `preset-cordis`）意味着它不会随核心升级而更新：
+它引用的 loader 名称可能在新核心里已被删除或改名。真实事故：一份 2026-10-03 从
+`0.2.1-rc.2` 抄下的 `preset-cordis` 仍写着
+`@deepseek-ai/dsh-tool-subagent-control/list-agents`，而 `0.2.2-rc.3` 的该包只导出
+`.` / `./src/*` / `./package.json` / `./locale/*.json`；升级后所有插件 fiber 显示
+active，但每个新会话都因 `agent-preset/invalid` 起不来，只能切 Web 兜底。预演现在
+能静态拦住这种引用（`LOADER_ENTRY_UNRESOLVED`），但仍建议直接删掉冻结覆盖层、改用
+核心内置 preset，而不是逐行修补。

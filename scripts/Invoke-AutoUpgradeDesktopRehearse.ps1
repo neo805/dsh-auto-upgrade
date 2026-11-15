@@ -65,6 +65,7 @@ Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.HostProbe.psm1') -Force
 # ProfileActivation/LiveActivation re-import Isolation with -Force; importing it last keeps its
 # exported helpers addressable in this session state.
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Isolation.psm1') -Force
+Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.LoaderResolution.psm1') -Force
 
 function Resolve-RehearseHome {
     param([string]$Requested)
@@ -248,6 +249,12 @@ if ($rehearsable.Count -eq 0) { throw 'rehearsal: no requested bundle is present
 
 $hostState = $null
 $hostLog = Join-Path $work 'host.log'
+# A profile patch or agent preset that names a module subpath the target core no longer
+# exports composes no session at all while every fiber still looks active. Resolve those
+# references statically before spending minutes on staged activation.
+$loader = Resolve-AutoUpgradeLoaderReferences -ProfilePath $profilePath -CorePath $core.path -Bundles @($rehearsable)
+$blockingLoader = @($loader.references | Where-Object { -not $_.ok -and [bool]$_.blocking })
+Add-Content -LiteralPath $hostLog -Value ("loader references={0} blockingFailures={1}" -f $loader.referenceCount, $blockingLoader.Count)
 $startHost = {
     param([hashtable]$State)
     $script:hostState = Start-RehearseHost -Node $node -CoreRoot $core.path -ProfileName $Profile -RehearsalHome $rehearsalHome -TimeoutMs $BootTimeoutMs -LogDirectory $work
@@ -286,15 +293,25 @@ $detectConcurrent = { param([hashtable]$State) return [pscustomobject]@{ detecte
 
 $activation = $null
 $failure = $null
-try {
-    $activation = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $dump.stdout -Bundles @($rehearsable) -BatchSize $BatchSize `
-        -CommitEnabledSet $commitSet -StopHost $stopHost -StartHost $startHost -ProbeHost $probeHost `
-        -RollbackCore $rollbackCore -DetectConcurrentHost $detectConcurrent
-} catch {
-    $failure = $_.Exception.Message
-} finally {
-    $null = Stop-RehearseHost -HostState $script:hostState -Node $node -CoreRoot $core.path
-    $script:hostState = $null
+$sessionSmoke = $null
+if ($blockingLoader.Count -eq 0) {
+    try {
+        $activation = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $dump.stdout -Bundles @($rehearsable) -BatchSize $BatchSize `
+            -CommitEnabledSet $commitSet -StopHost $stopHost -StartHost $startHost -ProbeHost $probeHost `
+            -RollbackCore $rollbackCore -DetectConcurrentHost $detectConcurrent
+        # pluginInventory/list proves the host plane only: a preset that cannot compose fails
+        # session/create while every fiber still reports active. Ask the live host for one
+        # session before calling the roster ready.
+        if ([string]$activation.terminal -in @('committed', 'committed-degraded') -and $null -ne $script:hostState) {
+            $sessionSmoke = Invoke-AutoUpgradeHostSessionProbe -Url $script:hostState.url -Cwd $rehearsalHome -TimeoutSeconds $ProbeTimeoutSeconds
+            Add-Content -LiteralPath $hostLog -Value ("session ok={0} sessionId={1}" -f $sessionSmoke.ok, $sessionSmoke.sessionId)
+        }
+    } catch {
+        $failure = $_.Exception.Message
+    } finally {
+        $null = Stop-RehearseHost -HostState $script:hostState -Node $node -CoreRoot $core.path
+        $script:hostState = $null
+    }
 }
 
 $committed = @()
@@ -308,6 +325,19 @@ if ($null -ne $activation) {
     $terminal = [string]$activation.terminal
     $reason = [string]$activation.reasonCode
     $errorText = [string](Get-RehearseOptional -Object $activation -Name 'error')
+}
+if ($blockingLoader.Count -gt 0) {
+    $committed = @()
+    $failed = @()
+    $terminal = 'attention'
+    $reason = 'LOADER_ENTRY_UNRESOLVED'
+    $details = @($blockingLoader | Select-Object -First 5 | ForEach-Object { "$($_.name) [$($_.scope)]: $($_.reason)" })
+    $errorText = "loader references cannot be resolved against $($core.name)@$($core.version): " + ($details -join '; ')
+}
+if ($null -ne $sessionSmoke -and -not [bool]$sessionSmoke.ok) {
+    $terminal = 'attention'
+    $reason = 'PRESET_SESSION_FAILED'
+    $errorText = "session smoke failed: $($sessionSmoke.error)"
 }
 
 $planBundles = [System.Collections.Generic.List[object]]::new()
@@ -360,6 +390,26 @@ $plan = [pscustomobject][ordered]@{
     rehearsableBundles   = @($rehearsable)
     incompatibleBundles  = @($skipped | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.bundle; reason = [string]$_.reason } })
     skippedByComposition = @($skippedNames)
+    loaderRisks          = @($loader.references | Where-Object { -not $_.ok } | ForEach-Object {
+            [pscustomobject][ordered]@{
+                name     = [string]$_.name
+                scope    = [string]$_.scope
+                file     = [string]$_.file
+                line     = [int]$_.line
+                blocking = [bool]$_.blocking
+                reason   = [string]$_.reason
+            }
+        })
+    loaderBlockingRisks  = @($blockingLoader | ForEach-Object {
+            [pscustomobject][ordered]@{
+                name   = [string]$_.name
+                scope  = [string]$_.scope
+                file   = [string]$_.file
+                line   = [int]$_.line
+                reason = [string]$_.reason
+            }
+        })
+    sessionSmoke         = $sessionSmoke
     terminal             = $terminal
     reasonCode           = $reason
     error                = $errorText
@@ -395,6 +445,20 @@ if ($skippedNames.Count -gt 0) {
     $markdown.Add('## 目标核心自动跳过（不兼容，需人工决定升级或保持停用）')
     $markdown.Add('')
     foreach ($item in @($skipped)) { $markdown.Add("- ``$($item.bundle)``：$($item.reason)") }
+    $markdown.Add('')
+}
+$loaderProblems = @($loader.references | Where-Object { -not $_.ok })
+if ($loaderProblems.Count -gt 0) {
+    $markdown.Add('## 加载器引用风险（针对目标核心静态解析）')
+    $markdown.Add('')
+    foreach ($item in @($loaderProblems)) {
+        $severity = if ([bool]$item.blocking) { '阻断' } else { '提示' }
+        $markdown.Add("- [$severity] ``$($item.name)``（$($item.scope)，$([System.IO.Path]::GetFileName([string]$item.file)):$($item.line)）：$($item.reason)")
+    }
+    $markdown.Add('')
+}
+if ($null -ne $sessionSmoke) {
+    $markdown.Add("- 会话冒烟（``session/create``）：ok=$($sessionSmoke.ok)，sessionId=$($sessionSmoke.sessionId)，耗时 $($sessionSmoke.durationMs) ms")
     $markdown.Add('')
 }
 $markdown.Add('## 证据')

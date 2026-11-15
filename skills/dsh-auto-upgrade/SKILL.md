@@ -118,11 +118,17 @@ Desktop 的 profile 被 Electron 独占（外部 `--profile desktop` 会被拒�
 1. `scripts/Invoke-AutoUpgradeDesktopRehearse.ps1`：把源 profile 复制成隔离的 `deskprep`
    （`node_modules` 用目录联接指回），用目标核心跑 dump 门与真实宿主探针，输出
    `desktop-roster-plan.latest.json`（哪些插件可启用、哪些不兼容、每阶段探针证据）。
+   预演还会做两件静态/动态检查：把 profile patch、`preset-*` 覆盖层与各 bundle 的
+   agent preset 里的 loader `name:` 逐个按目标核心 `exports` 解析（preset 级引用失败即
+   `LOADER_ENTRY_UNRESOLVED` 阻断），并在激活后真的创建一次模型会话
+   （`/api/session/create`；失败即 `PRESET_SESSION_FAILED`）。
 2. `scripts/Invoke-AutoUpgradeDesktopPrepare.ps1`：把预演结论变成
    `desktop-upgrade-pending.json`、备份与根级提醒 `DESKTOP-UPGRADE-READY.md`；启用清单
-   分批写入，`dsh-auto-upgrade` 自身保持启用，其余可隔离插件先停用。
+   分批写入并附 `pluginVersions`（续测版本锁定），`dsh-auto-upgrade` 自身保持启用，其余
+   可隔离插件先停用。
 3. 用户点击应用更新并重启后，新会话按 pending 清单用 `plugin_manager` 分批启用并
-   验证 `fiberPhase=active`；失败停在该批、给 ATTENTION，不盲目继续。
+   验证 `fiberPhase=active`；只使用 `pluginVersions` 记录的版本，发现版本不一致不要
+   现场 `install_bundle` 换版本，应停下并报告；失败停在该批、给 ATTENTION，不盲目继续。
 
 顺序不可反转：预演未 `committed` 就不得准备；准备未完成就不得让用户点更新；用户未
 重启就不得续测。详见 `references/desktop-upgrade.md`。

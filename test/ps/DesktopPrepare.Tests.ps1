@@ -79,6 +79,9 @@ $flatten = @($pending.enableBatches | ForEach-Object { $_.bundles })
 Assert-Equal 3 $flatten.Count 'all rehearsed enable bundles appear in batches'
 Assert-Equal 'dsh-auto-upgrade' $flatten[-1] 'orchestrator is enabled last'
 Assert-Equal 'auto-upgrade-skill' $pending.entryIds.'dsh-auto-upgrade' 'entry ids are mapped from the rehearsal dump'
+Assert-Equal '1.0.0' $pending.pluginVersions.'alpha-plugin' 'manifest pins the rehearsed plugin versions'
+Assert-Equal '0.1.5-rc.1' $pending.pluginVersions.'dsh-auto-upgrade' 'manifest pins the orchestrator version'
+Assert-True (((@($pending.resumeProtocol) -join "`n") -match '版本锁定') -eq $true) 'resume protocol forbids on-the-spot version upgrades'
 Assert-True (Test-Path -LiteralPath ([string]$json.reminder) -PathType Leaf) 'reminder file exists'
 Assert-True ((Get-Content -LiteralPath ([string]$json.reminder) -Raw) -match '请点击应用更新|点击更新') 'reminder asks the user to click the app update'
 $backup = [string]$json.backup

@@ -127,6 +127,11 @@ while ($cursor -lt $ordered.Count) {
     $batchNumber++
 }
 
+$pluginVersions = [ordered]@{}
+foreach ($bundle in @($plan.bundles)) {
+    if ([string]$bundle.decision -eq 'enable') { $pluginVersions[[string]$bundle.name] = [string]$bundle.version }
+}
+
 $stamp = Get-Date -Format 'yyyyMMdd-HHmmss'
 $backupDir = Join-Path $OutputRoot "backup-$stamp"
 $null = New-Item -ItemType Directory -Path $backupDir -Force
@@ -151,8 +156,10 @@ $pending = [pscustomobject][ordered]@{
     orchestrationBundle = 'dsh-auto-upgrade'
     orchestratorStaysEnabled = $true
     preparationApplied = $false
+    pluginVersions     = $pluginVersions
     resumeProtocolStep0 = '若 preparationApplied=false（用户选择不预先停用）：不要执行全量停用，只把 incompatible[] 停用，其余插件按批次验证已启用状态；若 preparationApplied=true，则按 disable[] 复核后再逐批启用。'
     resumeProtocol     = @(
+        '0. 版本锁定：只启用/保留 pluginVersions 记录的版本；发现已装版本与之不一致时，不要现场 install_bundle 升级，停下并报告 ATTENTION（现场换版本等于跳过预演，clearai 0.5.5→0.6.0 的 zod 冲突就是这样发生的）。',
         '1. 读取本清单；先按 disable 列表把 entryId 停用（plugin_manager set_plugin enabled=false），这是新核心下的已知不兼容项。',
         '2. 逐批启用：每批用 plugin_manager set_plugin enabled=true；随后 list_plugins，确认该批 entry 的 fiberPhase=active 且 enabled=true。',
         '3. 任一批失败：记录失败插件，停止后续批次，把已启用集合回退为上一批成功集合，报告 ATTENTION。',
@@ -185,6 +192,7 @@ $lines.Add("- 以隔离预演验证了 Desktop 当前插件清单在 ``$targetCo
 $lines.Add("- 备份：``$backupDir``（package.json / cordis.patch.yml 及 sha256）。")
 $lines.Add("- 已生成停用清单（**尚未执行**，Desktop 当前仍完整可用）：执行准备时会把 $($disable.Count) 个可隔离插件停用（``dsh-auto-upgrade`` 自身保持启用以便续测）；其中 $(@($incompatible).Count) 个是预演证明与新核心不兼容、升级后也应保持停用的插件。")
 $lines.Add("- 升级重启后，续测会按 $($batches.Count) 批重新启用 $($enable.Count) 个插件，每批用 ``list_plugins`` 验证 ``fiberPhase=active``；不兼容项不会进入启用清单。")
+$lines.Add("- 预演同时做了两件以前没做的事：把 profile patch、``preset-*`` 覆盖层、每个 bundle 的 agent preset 里的 loader ``name:`` 逐个按目标核心的 exports 解析（解析失败会直接阻断，不进入准备）；并在预演宿主上真的创建了一个模型会话，防止出现「插件全部 active、但预设组合失败导致新会话起不来」的情况。")
 $lines.Add("- 启用清单（分批）：$(($batches | ForEach-Object { '批' + $_.index + '：' + (($_.bundles) -join '、') }) -join '；')")
 $lines.Add("- 保持停用（不兼容）：$((@($incompatible | ForEach-Object { $_.name })) -join '、')")
 $lines.Add('')
@@ -195,6 +203,7 @@ $lines.Add('1. 对模型说一句「执行 Desktop 升级准备」：模型会�
 $lines.Add('3. 重启后在新的 Desktop 会话里说一句「继续完成 Desktop 升级」，模型会读取：')
 $lines.Add("   ``$pendingPath``")
 $lines.Add('4. 模型将按清单分批启用插件、逐批验证；若某批失败会停在那批并给出 ATTENTION 报告，不会盲目继续。')
+$lines.Add('- 版本锁定：续测只使用清单里 ``pluginVersions`` 记录的版本；不要在现场用 install_bundle 换版本（现场升级等于跳过预演，历史上 clearai 0.5.5→0.6.0 的 zod 冲突就是这样出现的）。发现版本与清单不一致时停在原地报告。')
 $lines.Add('')
 $lines.Add('## 兜底')
 $lines.Add('')

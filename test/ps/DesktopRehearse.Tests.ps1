@@ -64,6 +64,19 @@ const server = http.createServer((req, res) => {
     });
     return;
   }
+  if (req.method === 'POST' && req.url.includes('/api/session/create')) {
+    let body = ''; req.on('data', c => body += c);
+    req.on('end', () => {
+      const j = JSON.parse(body || '{}');
+      res.writeHead(200, { 'content-type': 'application/json' });
+      if (process.env.FAKE_SESSION_MODE === 'fail') {
+        res.end(JSON.stringify({ type: 'server-response', rpcId: j.rpcId, result: { ok: false, error: 'preset composition failed: fixture' } }));
+      } else {
+        res.end(JSON.stringify({ type: 'server-response', rpcId: j.rpcId, result: { ok: true, value: { sessionId: 'fixture-session' } } }));
+      }
+    });
+    return;
+  }
   res.writeHead(404); res.end();
 });
 server.listen(0, '127.0.0.1', () => { console.log('dsh web: http://127.0.0.1:' + server.address().port + '/?token=fixture-token'); });
@@ -94,6 +107,58 @@ Assert-Equal $sourceHash (Get-FileHash -LiteralPath $sourcePatch -Algorithm SHA2
 Assert-True (Test-Path -LiteralPath $json.markdown -PathType Leaf) 'markdown report exists'
 $hostLog = Get-Content -LiteralPath (Join-Path ([string]$json.work) 'host.log') -Raw
 Assert-True ($hostLog -match 'stop phase=final') 'final host is stopped'
+Assert-True ([bool]$plan.sessionSmoke.ok) 'session smoke passes on the rehearsed roster'
+Assert-Equal 'fixture-session' $plan.sessionSmoke.sessionId 'session smoke reports the session id'
+Assert-True ($hostLog -match 'session ok=True') 'session smoke is recorded in the phase log'
+
+# Scenario 2: a preset override naming a subpath the target core no longer exports is provable
+# statically and must block the rehearsal before any host is started.
+$homeStale = Join-Path $work 'home-stale'
+$profileStale = Join-Path $homeStale 'profiles\desktop'
+$null = New-Item -ItemType Directory -Path $profileStale -Force
+Copy-Item -LiteralPath (Join-Path $profileDir 'package.json') -Destination (Join-Path $profileStale 'package.json') -Force
+$null = New-Item -ItemType Junction -Path (Join-Path $profileStale 'node_modules') -Target (Join-Path $profileDir 'node_modules')
+@'
+# frozen preset override: the target core removed this subpath
+- insert: []
+- id: preset-cordis
+  config:
+    plugins:
+      - id: tool-subagent-list-agents
+        name: '@deepseek-ai/dsh-tool-subagent-control/list-agents'
+'@ | Set-Content -LiteralPath (Join-Path $profileStale 'cordis.patch.yml') -Encoding UTF8
+$corePackage = Join-Path $coreDir 'node_modules\@deepseek-ai\dsh-tool-subagent-control'
+$null = New-Item -ItemType Directory -Path $corePackage -Force
+'{"name":"@deepseek-ai/dsh-tool-subagent-control","version":"0.2.2-rc.3","exports":{".":"./index.js"}}' |
+    Set-Content -LiteralPath (Join-Path $corePackage 'package.json') -Encoding UTF8
+'export {};' | Set-Content -LiteralPath (Join-Path $corePackage 'index.js') -Encoding UTF8
+
+$staleOutput = & pwsh -NoProfile -File $script -DshHome $homeStale -SourceProfile desktop -TargetCoreVersion '0.2.2-rc.3' -CorePath $coreDir -WorkRoot (Join-Path $work 'rehearsal-stale') 2>&1
+$staleJson = ($staleOutput | Out-String | ConvertFrom-Json)
+Assert-True (-not [bool]$staleJson.ok) 'stale preset override fails the rehearsal'
+Assert-Equal 'attention' $staleJson.terminal 'stale preset override ends in attention'
+Assert-Equal 'LOADER_ENTRY_UNRESOLVED' $staleJson.reasonCode 'stale preset override carries the loader reason code'
+$stalePlan = Get-Content -LiteralPath ([string]$staleJson.plan) -Raw | ConvertFrom-Json
+Assert-True (@($stalePlan.loaderBlockingRisks).Count -eq 1) 'one blocking loader risk is recorded'
+$staleRisk = @($stalePlan.loaderBlockingRisks)[0]
+Assert-True ([string]$staleRisk.reason -match 'not exported') 'blocking reason names the missing export'
+$staleLog = Get-Content -LiteralPath (Join-Path ([string]$staleJson.work) 'host.log') -Raw
+Assert-True ($staleLog -notmatch 'start phase=') 'activation is skipped when a preset cannot compose'
+
+# Scenario 3: the host boots and every fiber reports active, but session/create fails. The
+# rehearsal must not call that roster ready.
+$env:FAKE_SESSION_MODE = 'fail'
+try {
+    $failOutput = & pwsh -NoProfile -File $script -DshHome $homeDir -SourceProfile desktop -TargetCoreVersion '0.2.2-rc.3' -CorePath $coreDir -WorkRoot (Join-Path $work 'rehearsal-session-fail') 2>&1
+} finally {
+    Remove-Item Env:FAKE_SESSION_MODE -ErrorAction SilentlyContinue
+}
+$failJson = ($failOutput | Out-String | ConvertFrom-Json)
+Assert-True (-not [bool]$failJson.ok) 'failed session smoke fails the rehearsal'
+Assert-Equal 'PRESET_SESSION_FAILED' $failJson.reasonCode 'failed session smoke carries the session reason code'
+$failPlan = Get-Content -LiteralPath ([string]$failJson.plan) -Raw | ConvertFrom-Json
+Assert-True (-not [bool]$failPlan.sessionSmoke.ok) 'failed session smoke is recorded as failed'
+Assert-True ([string]$failPlan.sessionSmoke.error -match 'session/create') 'failed session smoke keeps the rpc error'
 
 $threw = $false
 try { & pwsh -NoProfile -File $script -DshHome $homeDir -SourceProfile desktop -TargetCoreVersion '9.9.9' -CorePath $coreDir -WorkRoot $workRoot 2>&1 | Out-Null } catch { $threw = $true }

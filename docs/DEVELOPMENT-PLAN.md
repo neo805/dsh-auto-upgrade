@@ -222,3 +222,16 @@ N7 收口（2026-11-15）：`0.1.4-rc.1` 是模型投递 Web 会话的验收构�
 `desktop-upgrade-pending.json`、备份与 `DESKTOP-UPGRADE-READY.md`）。Desktop 本体升级仍由
 用户点击应用更新完成；插件只负责准备与重启后的分批续测。Desktop profile 由 Electron 独占，
 外部 CLI 拒绝，因此这两个执行器不通过 `dsh --profile desktop` 工作。
+
+## N7 后续：就绪覆盖度修复（0.1.5-rc.2）
+
+真实 Desktop 验收（本体升到 `0.2.2-rc.3`）暴露了预演的覆盖缺口：插件 fiber 全部 active，
+但 profile 里一份从 `0.2.1-rc.2` 冻结拷贝的 `preset-cordis` 仍引用
+`@deepseek-ai/dsh-tool-subagent-control/list-agents`（该子路径在 `0.2.2-rc.3` 已移除），
+导致每个新会话 `agent-preset/invalid`，只能切 Web 兜底；续测中又出现现场把 `clearai-dsh`
+从 0.5.5 升到 0.6.0、撞上根级 `zod` 3.x 的冲突。`0.1.5-rc.2` 增加：
+`AutoUpgrade.LoaderResolution.psm1`（profile patch / `preset-*` 覆盖层 / bundle agent preset
+的 loader `name:` 按目标核心 `exports` 静态解析，preset 级引用阻断）、
+`Invoke-AutoUpgradeHostSessionProbe`（预演激活后真的创建一次 `session/create`，失败即
+`PRESET_SESSION_FAILED`），以及 pending 清单的 `pluginVersions` 版本锁定与续测协议里的
+“不得现场换版本”。**只使用 DSH Web 测试，不改动 DSH Desktop profile。**

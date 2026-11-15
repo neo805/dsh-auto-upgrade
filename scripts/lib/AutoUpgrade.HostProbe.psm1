@@ -118,4 +118,77 @@ function Invoke-AutoUpgradeHostRpcProbe {
     }
 }
 
-Export-ModuleMember -Function @('Invoke-AutoUpgradeHostRpcProbe', 'Get-AutoUpgradeSafeBaseUri')
+function Invoke-AutoUpgradeHostSessionProbe {
+    <#
+    .SYNOPSIS  Prove the live host can compose an agent preset into a usable session.
+    .DESCRIPTION  `pluginInventory/list` only reports host-plane fibers. A profile or agent
+                  preset that names a module subpath the target core no longer exports
+                  composes no session at all, yet every fiber can still be active. This probe
+                  creates exactly one session through the same request the Web UI uses and
+                  reports only whether it succeeded; the session is left to the host's normal
+                  lifetime management and no token or cookie is returned.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Url,
+        [Parameter(Mandatory = $true)][string]$Cwd,
+        [ValidateRange(1, 120)][int]$TimeoutSeconds = 10
+    )
+    $watch = [System.Diagnostics.Stopwatch]::StartNew()
+    $result = [ordered]@{
+        schemaVersion = 1
+        kind          = 'host-session'
+        ok            = $false
+        status        = 'failed'
+        endpoint      = 'session/create'
+        durationMs    = 0
+        sessionId     = $null
+        error         = $null
+    }
+    try {
+        $baseUri = Get-AutoUpgradeSafeBaseUri -Url $Url
+        $session = [Microsoft.PowerShell.Commands.WebRequestSession]::new()
+        $boot = Invoke-WebRequest -Uri $Url -WebSession $session -SkipHttpErrorCheck -TimeoutSec $TimeoutSeconds
+        if ([int]$boot.StatusCode -notin @(200, 401)) {
+            throw "host session probe: boot URL returned HTTP $([int]$boot.StatusCode)"
+        }
+        $rpcId = [guid]::NewGuid().ToString()
+        $envelope = [ordered]@{
+            type    = 'client-request'
+            rpcId   = $rpcId
+            method  = 'session/create'
+            payload = [ordered]@{ args = [ordered]@{ request = [ordered]@{ cwd = $Cwd } } }
+        }
+        $body = ConvertTo-Json -InputObject $envelope -Depth 12 -Compress
+        $response = Invoke-WebRequest -Uri "$baseUri/api/session/create" -Method Post `
+            -WebSession $session -ContentType 'application/json' -Body $body `
+            -SkipHttpErrorCheck -TimeoutSec $TimeoutSeconds
+        if ([int]$response.StatusCode -ne 200) {
+            throw "host session probe: session/create returned HTTP $([int]$response.StatusCode)"
+        }
+        $document = $response.Content | ConvertFrom-Json -Depth 64
+        if ([string]$document.rpcId -cne $rpcId) {
+            throw 'host session probe: RPC response id does not match the request'
+        }
+        $rpcResult = $document.result
+        if ($null -eq $rpcResult -or -not [bool]$rpcResult.ok) {
+            $rpcError = if ($null -ne $rpcResult) { [string]$rpcResult.error } else { 'missing result' }
+            throw "host session probe: session/create was rejected: $rpcError"
+        }
+        $sessionId = [string]$rpcResult.value.sessionId
+        if ([string]::IsNullOrWhiteSpace($sessionId)) {
+            throw 'host session probe: session/create returned no sessionId'
+        }
+        $result.sessionId = $sessionId
+        $result.ok = $true
+        $result.status = 'passed'
+        return [pscustomobject]$result
+    } catch {
+        $result.error = ConvertTo-AutoUpgradeSafeText -Text $_.Exception.Message -DshHome $env:DSH_HOME
+        return [pscustomobject]$result
+    } finally {
+        $watch.Stop()
+        $result.durationMs = [int]$watch.ElapsedMilliseconds
+    }
+}
+
+Export-ModuleMember -Function @('Invoke-AutoUpgradeHostRpcProbe', 'Invoke-AutoUpgradeHostSessionProbe', 'Get-AutoUpgradeSafeBaseUri')
