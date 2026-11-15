@@ -214,3 +214,11 @@ npm pack --dry-run
 
 N7 收口（2026-11-15）：`0.1.4-rc.1` 是模型投递 Web 会话的验收构建；`0.1.4-rc.2` 是同一代码的文档定稿包；`0.1.4-rc.3` 修掉隔离真实宿主 live 验收发现的两处缺陷（web host adapter 进程树归属、live supervisor 从 journal 推导 profile 路径），并带 WebLive.Acceptance 的 committed 证据。三个版本各自只 pack 一次。
 
+
+## N7 后续：Desktop 准备/续测（0.1.5-rc.1）
+
+`0.1.4-rc.3` 之后新增：`Invoke-AutoUpgradeDesktopRehearse.ps1`（把任意 profile 复制成隔离
+`deskprep`，用目标核心预演清单）与 `Invoke-AutoUpgradeDesktopPrepare.ps1`（把预演结论变成
+`desktop-upgrade-pending.json`、备份与 `DESKTOP-UPGRADE-READY.md`）。Desktop 本体升级仍由
+用户点击应用更新完成；插件只负责准备与重启后的分批续测。Desktop profile 由 Electron 独占，
+外部 CLI 拒绝，因此这两个执行器不通过 `dsh --profile desktop` 工作。

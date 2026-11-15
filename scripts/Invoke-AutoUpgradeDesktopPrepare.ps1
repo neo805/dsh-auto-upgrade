@@ -150,6 +150,8 @@ $pending = [pscustomobject][ordered]@{
     rehearsalPlanSha256 = Get-FileHashHex -Path $PlanPath
     orchestrationBundle = 'dsh-auto-upgrade'
     orchestratorStaysEnabled = $true
+    preparationApplied = $false
+    resumeProtocolStep0 = '若 preparationApplied=false（用户选择不预先停用）：不要执行全量停用，只把 incompatible[] 停用，其余插件按批次验证已启用状态；若 preparationApplied=true，则按 disable[] 复核后再逐批启用。'
     resumeProtocol     = @(
         '1. 读取本清单；先按 disable 列表把 entryId 停用（plugin_manager set_plugin enabled=false），这是新核心下的已知不兼容项。',
         '2. 逐批启用：每批用 plugin_manager set_plugin enabled=true；随后 list_plugins，确认该批 entry 的 fiberPhase=active 且 enabled=true。',

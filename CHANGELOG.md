@@ -1,3 +1,34 @@
+## [0.1.5-rc.1] - 2026-11-15
+
+Desktop prepare/resume feature candidate. DSH Desktop profiles are owned by the Electron
+application and their core lives inside a read-only `app.asar`, so the plugin never replaces
+the Desktop core. It now rehearses the Desktop plugin roster in an isolated home against the
+target core and turns the result into a "ready" manifest that the post-restart session
+resumes. Supersedes the non-reusable `0.1.4-rc.3`; 0.1.4-rc.3 is not reused.
+
+### Added
+
+- `scripts/Invoke-AutoUpgradeDesktopRehearse.ps1` - copies a profile into an isolated
+  `$DSH_HOME` under a non-reserved name (directory junction for `node_modules`), composes it
+  against the target core (`--dump-config`), and runs the staged activation (baseline disabled,
+  batches, per-batch RPC probes). Emits a roster plan (JSON + Markdown) with per-bundle
+  decisions and the incompatible list; the source profile is never modified.
+- `scripts/Invoke-AutoUpgradeDesktopPrepare.ps1` - converts a committed roster plan into
+  `desktop-upgrade-pending.json` (disable list, incompatible list, batched enable list, entry
+  ids, backup paths), byte-identical backups of `package.json` / `cordis.patch.yml`, and a
+  root-level `DESKTOP-UPGRADE-READY.md` reminder. The orchestrator bundle stays enabled so the
+  post-restart session can resume.
+- `skills/dsh-auto-upgrade/references/desktop-upgrade.md` and a runbook section describing the
+  order: rehearse -> prepare -> user clicks the app update -> restart -> resume batches.
+- `test/ps/DesktopRehearse.Tests.ps1` (fake target core and host) and
+  `test/ps/DesktopPrepare.Tests.ps1` (manifest, batches, backups, fail-closed inputs).
+
+### Verified
+
+- Rehearsal against the real Desktop roster and the `0.2.2-rc.3` core: `committed`, 16 bundles
+  enabled across four batches, 3 incompatible (`dsh-lit-search`, `dsh-secret-scrub`,
+  `dsh-agent-teams-concourse`), platform keep-list untouched, source profile byte-identical.
+- Full PowerShell suite `62 files`, Node `36/36`.
 # Changelog
 
 All notable changes to this project are documented here.
