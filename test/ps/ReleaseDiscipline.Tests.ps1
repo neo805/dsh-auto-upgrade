@@ -17,7 +17,7 @@ foreach ($taskId in @('N1', 'N2', 'N3', 'N4', 'N5', 'N6', 'N7')) {
 Assert-Match $plan 'WebLive\.Acceptance\.ps1' 'NEXT-STAGE: real Web acceptance is an explicit opt-in script'
 Assert-True ($plan -notmatch 'CoreRolloutAcceptance\.Tests\.ps1') 'NEXT-STAGE: real host mutation is not hidden in the default test suite'
 Assert-Match $plan '0\.1\.3-rc\.5' 'NEXT-STAGE: the previous packed version is explicitly non-reusable'
-Assert-Equal '0.1.4-rc.1' $package.version 'NEXT-STAGE: package carries the N7 feature identity'
+Assert-Equal '0.1.4-rc.3' $package.version 'NEXT-STAGE: package carries the N7 feature identity'
 Assert-Match $plan '同一版本不得换内容重复 pack|同一版本不得换内容' 'NEXT-STAGE: immutable release identity is explicit'
 Assert-Match $plan '当前版本不可进入生产升级验收' 'NEXT-STAGE: current code is not marked production-ready'
 Assert-True ($plan -notmatch 'M1.{0,12}(已|全部)完成|M2.{0,12}(已|全部)完成') 'NEXT-STAGE: neither M1 nor M2 is prematurely marked complete'

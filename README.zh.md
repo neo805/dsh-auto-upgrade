@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.4-rc.1`（真实 Web 验收的功能候选；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。下一步是 Web 实机验收；Desktop 在你人工过目 Web 会话证据前保持禁用。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.4-rc.3`（live 路径收口包：`0.1.4-rc.1` 是模型投递 Web 会话验收过的构建，`0.1.4-rc.2` 是其文档定稿包，`0.1.4-rc.3` 修掉隔离真实宿主 live 验收发现的两个缺陷；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。Web 实机验收已完成，包括隔离真实宿主的 live 验收（`WebLive.Acceptance.ps1 -RealWeb`，committed 并落盘最终宿主证据）；Desktop 在你人工过目 Web 会话证据前保持禁用。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -14,7 +14,7 @@
 > 测试影子 `web` 的 DSH `0.2.2-rc.2 → 0.2.2-rc.3` 切换今天就能用。v0.3 的 policy、持久 supervisor、
 > live activation 编排与失败分层模块已实现并有单元测试；宿主内 probe 已能创建 scoped agent
 > 并真实执行工具，A/B 证据已绑定 promoted core candidate 的 Postcheck 与 Commit。
-> 默认 Switch live 路径与双端编排仍是计划；`0.1.4-rc.1` 是功能验收版本，在最终文档定稿后打包，避免 tarball 与源码漂移。下表是诚实的现状，不是愿景。
+> 默认 Switch live 路径与双端编排仍是计划；`0.1.4-rc.3` 是 live 路径收口包（修掉真实宿主进程树归属与 journal 推导 profile 路径两处缺陷），`0.1.4-rc.2` 是验收代码的文档定稿包，避免 tarball 与源码漂移。下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -51,7 +51,7 @@ DSH 本体 `0.2.2-rc.2 → 0.2.2-rc.3` 真实切换，随后又完成
 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级，均含 `tool-ab-v1` A/B 证据、
 Postcheck 与 Commit。`dsh-tool-ocr` 0.1.3 被 boot 闸门拒绝（它 import 了 0.2.2 已移除的
 `installSettingsSection`），候选已 abort，live 保留 0.1.1——这是闸门按预期工作，不是缺陷。
-`dsh-auto-upgrade-0.1.4-rc.1.tgz` 是功能验收 tarball，只在最终文档定稿后构建；
+`dsh-auto-upgrade-0.1.4-rc.3.tgz` 是 live 路径收口 tarball（含真实宿主进程树归属与 journal 推导 profile 路径两处修复）；`0.1.4-rc.2` 是 Web 验收代码的文档定稿包，`0.1.4-rc.1` 是验收构建；
 rc.5 的安装与 Web BootGate 证据记录在交接报告中，而不写回包内文档，避免
 tarball 内文档指向旧构建。上述本体与插件升级均由模型投递的 DSH Web 会话执行，
 会话报告与事务证据保留供人工过目；Desktop 尚未执行真实事务。
@@ -76,7 +76,7 @@ Postcheck 证据、`not-deployed` 扫描分类、执行器进程过滤与 runboo
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.4-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.4-rc.3.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

@@ -170,7 +170,7 @@
 **技术路线**
 
 - 新主链转绿后删除重复 Postcheck、fixture committed 旁路、旧 boot-only 通过路径；同步修正 Runbook 中“尚未实现”的过时文字和历史测试预期。
-- 更新 `CHANGELOG.md`、版本号和支持矩阵；版本不得复用已 pack 的 `0.1.3-rc.5`，**同一版本不得换内容重复 pack**，按新增功能/不兼容修复选择下一个小版本或 rc。
+- 更新 `CHANGELOG.md`、版本号和支持矩阵；版本不得复用已 pack 的 `0.1.3-rc.5`，**同一版本不得换内容重复 pack**，按新增功能/不兼容修复选择下一个小版本或 rc。已 pack 的 `0.1.4-rc.1` 是 Web 实机验收产物；文档定稿后的最终包使用 `0.1.4-rc.2`（代码相同、仅文档与发布纪律断言变化），不复用 rc.1。
 - 全量 Node/PowerShell 测试、npm pack、隔离 Web 安装、实机会话依次通过；机器证据留在 `$DSH_HOME/auto-upgrade`，仓库不留 token、用户路径或临时审查文件。
 
 **验收目标**
@@ -210,3 +210,7 @@ npm pack --dry-run
 ## 5. 移交给 DeepSeek-V4.1-Flash-1017 的施工顺序
 
 严格按 **N1 → N2 → N3 → N4 → N5 → N6 → N7** 推进，不跨级做 Desktop。每完成一项：先让对应红灯转绿，再跑相关回归，再提交一个语义清晰的本地 commit。N1/N2 未通过前不得尝试真实 core 切换；N3–N5 未通过前不得运行 RealWeb；N6 未经人工审阅不得进入 Desktop；任何阶段都不得自行 push。
+
+
+N7 收口（2026-11-15）：`0.1.4-rc.1` 是模型投递 Web 会话的验收构建；`0.1.4-rc.2` 是同一代码的文档定稿包；`0.1.4-rc.3` 修掉隔离真实宿主 live 验收发现的两处缺陷（web host adapter 进程树归属、live supervisor 从 journal 推导 profile 路径），并带 WebLive.Acceptance 的 committed 证据。三个版本各自只 pack 一次。
+

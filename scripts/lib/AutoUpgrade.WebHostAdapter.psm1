@@ -77,6 +77,31 @@ function Get-WebHostAdapterProcesses {
     })
 }
 
+function Get-WebHostAdapterOwnedProcessTree {
+    <#
+    .SYNOPSIS  Snapshot the process ids that belong to one started host.
+    .DESCRIPTION  `dsh.cmd` is a wrapper: the process this adapter starts is a shell whose
+                  child is the node listener. Detection enumerates listeners by profile, so
+                  without the tree the adapter's own listener looks like a foreign host.
+    #>
+    param([int]$RootProcessId)
+    $ids = [System.Collections.Generic.HashSet[int]]::new()
+    if ($RootProcessId -le 0) { return @() }
+    $null = $ids.Add($RootProcessId)
+    $source = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue)
+    for ($depth = 0; $depth -lt 4; $depth++) {
+        $added = $false
+        foreach ($process in $source) {
+            if ($ids.Contains([int]$process.ParentProcessId) -and -not $ids.Contains([int]$process.ProcessId)) {
+                $null = $ids.Add([int]$process.ProcessId)
+                $added = $true
+            }
+        }
+        if (-not $added) { break }
+    }
+    return @($ids)
+}
+
 function Get-WebHostAdapterRegistryPath {
     return (Join-Path ([System.IO.Path]::GetTempPath()) 'dsh-auto-upgrade-owned-hosts.json')
 }
@@ -365,11 +390,12 @@ function New-AutoUpgradeWebHostAdapter {
         $processes = @(AutoUpgrade.WebHostAdapter\Get-WebHostAdapterProcesses -Profile $Profile)
         $ownedEntries = @(AutoUpgrade.WebHostAdapter\Read-WebHostAdapterOwnedHosts)
         $ownPid = if ($null -ne $state.Process) { [int]$state.Process.Id } else { 0 }
+        $ownTree = @(AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOwnedProcessTree -RootProcessId $ownPid)
         $foreignProcesses = @($processes | Where-Object {
             -not (AutoUpgrade.WebHostAdapter\Test-WebHostAdapterOwnedHostProcess -Process $_ -Entries $ownedEntries) -and
-            [int]$_.ProcessId -ne $ownPid
+            $ownTree -notcontains [int]$_.ProcessId
         })
-        $ownProcess = @($processes | Where-Object { [int]$_.ProcessId -eq $ownPid }) | Select-Object -First 1
+        $ownProcess = @($processes | Where-Object { $ownTree -contains [int]$_.ProcessId }) | Select-Object -First 1
         $detected = $processes.Count -gt 0
         # Report the rollout's own process when it is alive: the decision helper compares
         # the reported command line/start time against the expected own identity, and a
@@ -399,4 +425,4 @@ function New-AutoUpgradeWebHostAdapter {
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess
+Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree

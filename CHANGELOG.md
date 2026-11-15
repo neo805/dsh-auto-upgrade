@@ -4,6 +4,52 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.4-rc.3] - 2026-11-15
+
+Live-path completion pack. `0.1.4-rc.1` is the build the model-delivered Web
+sessions accepted (scan, core `0.2.2-rc.2 → 0.2.2-rc.3`, genui `0.14.0 →
+0.16.0`); `0.1.4-rc.2` is the docs-final pack of that same code; `0.1.4-rc.3`
+adds the two fixes found by the isolated real-host live acceptance. No version
+is packed twice.
+
+### Fixed
+
+- The web host adapter recognises the node listener it started through the
+  `dsh.cmd` wrapper as part of its own process tree. A phase-boundary
+  concurrency check no longer reports the rollout's own host as a foreign user
+  host, which previously froze every real live rollout at the second phase.
+- The live supervisor derives the target profile path from the transaction
+  journal instead of the caller's `DSH_HOME`, so a production launcher that
+  names only the queue root and transaction id can start its worker.
+
+### Verified
+
+- `test/ps/WebLive.Acceptance.ps1 -RealWeb` passed against an isolated real
+  `0.2.2-rc.3` host (profile `webaccept`, `%TEMP%` home, 600 s budget): job
+  state `committed`, durable `candidateVersion` `0.2.2-rc.3`, `finalHost`
+  process alive with `rpc.ok` and the committed active set, transaction
+  `weblive-205252`.
+
+## [0.1.4-rc.2] - 2026-11-15
+
+Documentation-final pack of the Web-accepted candidate. The code is identical to
+the `0.1.4-rc.1` acceptance build; only the READMEs, this changelog and the
+release-discipline identity assertion changed after that build. No version is
+packed twice: `0.1.4-rc.1` remains the acceptance artifact that the real Web
+profile ran.
+
+### Fixed
+
+- `WebHostLifecycle.Tests.ps1` now uses a hermetic `webhost-lc` profile, so a
+  real production host serving the `web` profile is correctly treated as a
+  foreign user host instead of failing the rollout's own preflight.
+- The owned-host registry prunes entries whose PID no longer matches the
+  recorded command line and start time, so recycled PIDs cannot be mistaken
+  for rollout-owned hosts.
+- The zero-settle boot gate keeps a 500 ms late-exit window, so a host that
+  exits shortly after its probe is still reported unhealthy on a loaded
+  machine instead of racing a 200 ms window.
+
 ## [0.1.4-rc.1] - 2026-11-15
 
 Feature candidate for the real Web acceptance. This identity replaces the

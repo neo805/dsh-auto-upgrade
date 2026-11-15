@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.4-rc.1` (feature candidate for real Web acceptance; supersedes the packed `0.1.3-rc.5`, which is not reusable). The N1–N5 chain now runs as one tested system rather than fixtures proving primitives: `tool-ab-v1` evidence is a hard gate for Verify/Promote/Postcheck/Commit and its v5 attestation hashes the full matrix; core identity is re-resolved from the actual package root after every switch, so upgrades commit the promoted artifact and reverts the restored base; the supervisor persists immutable intent, fences late owners and requires approval on every worker entry; the live supervisor accepts only a promoted core transaction, proves host stops, redacts credentials and paths, and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence; batch activation failure rolls back, re-probes, isolates single culprits and turns infrastructure exceptions into ATTENTION. Web real-machine acceptance is the next step; Desktop remains disabled until the producer reviews the Web session evidence. DSH baseline `0.2.2-rc.2`; test-shadow `web` has the real core switch and real `dsh-markitdown` / `clearai-dsh` upgrades) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.4-rc.3` (live-path completion pack: `0.1.4-rc.1` is the build the model-delivered Web sessions accepted, `0.1.4-rc.2` is its docs-final pack, and `0.1.4-rc.3` adds the two fixes found by the isolated real-host live acceptance; it supersedes the packed `0.1.3-rc.5`, which is not reusable). The N1–N5 chain now runs as one tested system rather than fixtures proving primitives: `tool-ab-v1` evidence is a hard gate for Verify/Promote/Postcheck/Commit and its v5 attestation hashes the full matrix; core identity is re-resolved from the actual package root after every switch, so upgrades commit the promoted artifact and reverts the restored base; the supervisor persists immutable intent, fences late owners and requires approval on every worker entry; the live supervisor accepts only a promoted core transaction, proves host stops, redacts credentials and paths, and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence; batch activation failure rolls back, re-probes, isolates single culprits and turns infrastructure exceptions into ATTENTION. Web real-machine acceptance is complete, including the isolated real-host live acceptance (`WebLive.Acceptance.ps1 -RealWeb`, committed with durable final-host evidence); Desktop remains disabled until the producer reviews the Web session evidence. DSH baseline `0.2.2-rc.2`, tested through `0.2.2-rc.3`; test-shadow `web` has the real core switch and the real `@changfenhuang/dsh-genui` upgrade) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -60,13 +60,14 @@ by the boot gate instead of being forced: it imports `installSettingsSection` fr
 stays on 0.1.1 and the failed candidate was aborted. Both upgrades were driven from
 model-delivered DSH Web sessions whose reports are reviewed by the producer before any
 Desktop step; machine evidence stays under `$DSH_HOME/auto-upgrade/`.
-`dsh-auto-upgrade-0.1.4-rc.1.tgz` is the feature-verification tarball, built only after this
-final documentation pass. Installation and Web BootGate evidence for rc.5 are
+`dsh-auto-upgrade-0.1.4-rc.3.tgz` is the live-path completion tarball: it adds the
+process-tree ownership fix and the journal-derived profile path, both found by the
+isolated real-host live acceptance. `0.1.4-rc.2` is the docs-final pack of the
+Web-accepted `0.1.4-rc.1` code, and `0.1.3-rc.5` was the last planning-era pack.
+Installation and Web BootGate evidence for rc.5 are
 recorded in the handoff report rather than embedded here, so the documents inside
 the tarball cannot refer to an older build.
-The isolated live acceptance reached `committed` with three probe records, not
-an unconditional `SUCCEEDED`.
-The T0–T7 tree is covered by **3,392 PowerShell assertions across 55 files plus 29 Node
+The T0–T7 tree is covered by **3,666 PowerShell assertions across 60 files plus 36 Node
 tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
 boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
 process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
@@ -91,7 +92,7 @@ The Desktop side is not covered by a real transaction yet.
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.4-rc.1.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.4-rc.3.tgz
 
 # 2) the two skills appear in the catalog; scanning is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

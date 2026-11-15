@@ -156,8 +156,16 @@ function Invoke-SupervisorWorker {
                     }
                 }
                 $profilePath = [string]$workerProfilePath
-                if ([string]::IsNullOrWhiteSpace($profilePath) -and -not [string]::IsNullOrWhiteSpace([string]$env:DSH_HOME)) {
-                    $profilePath = Join-Path (Join-Path ([string]$env:DSH_HOME) 'profiles') $workerProfile
+                if ([string]::IsNullOrWhiteSpace($profilePath)) {
+                    # The durable transaction lives at <DSH_HOME>/auto-upgrade/tx, so the
+                    # profile home is derivable from the journal itself. A production
+                    # launcher that names only the queue and txn id must not depend on the
+                    # caller's DSH_HOME environment (a detached worker may not inherit it).
+                    $recordDataDir = Split-Path -Parent (Split-Path -Parent ([string]$record.recordPath))
+                    $recordHome = Split-Path -Parent $recordDataDir
+                    if (-not [string]::IsNullOrWhiteSpace($recordHome)) {
+                        $profilePath = Join-Path (Join-Path $recordHome 'profiles') $workerProfile
+                    }
                 }
                 if ([string]::IsNullOrWhiteSpace($profilePath)) {
                     return @{ outcome = 'permanent'; error = 'live supervisor cannot resolve the target profile path'; lastStep = 'live-validation'; failedBundles = @() }
