@@ -47,6 +47,29 @@ function Remove-AutoUpgradeManagedActivationBlock {
     return (($lines -join [Environment]::NewLine) + [Environment]::NewLine)
 }
 
+function Get-AutoUpgradeUserDisabledEntryIds {
+    <# .SYNOPSIS Entry ids the user's own patch layer disables (managed block already removed). #>
+    param([AllowEmptyString()][string]$Text)
+    $ids = [System.Collections.Generic.List[string]]::new()
+    if ([string]::IsNullOrWhiteSpace($Text)) { return $ids.ToArray() }
+    $currentId = $null
+    $currentDisabled = $false
+    $flush = {
+        if ($null -ne $currentId -and $currentDisabled -and -not $ids.Contains($currentId)) { $ids.Add($currentId) }
+    }
+    foreach ($line in ($Text -split "`r?`n")) {
+        if ($line -match '^\s*-\s+id:\s*(?<value>.+?)\s*$') {
+            & $flush
+            $currentId = $Matches['value'].Trim().Trim("'").Trim('"')
+            $currentDisabled = $false
+            continue
+        }
+        if ($line -match '^\s*disabled:\s*true\s*$') { $currentDisabled = $true }
+    }
+    & $flush
+    return $ids.ToArray()
+}
+
 function Set-AutoUpgradeProfileEnabledBundles {
     <#
     .SYNOPSIS  Commit the currently verified enabled bundle set into the live profile.
@@ -65,15 +88,35 @@ function Set-AutoUpgradeProfileEnabledBundles {
     $entries = @(ConvertFrom-AutoUpgradeConfigText -Text $ConfigText)
     $isolatable = Get-AutoUpgradeIsolatableBundles -Bundles $Bundles
     $groups = Get-AutoUpgradeBundleEntryGroups -Entries $entries -Bundles @($isolatable.bundles)
-    if (@($groups.missing).Count -gt 0) {
-        throw "live activation: bundles have no loader entry: $(@($groups.missing) -join ', ')"
+    $path = Join-Path $ProfilePath 'cordis.patch.yml'
+    $previous = if (Test-Path -LiteralPath $path -PathType Leaf) { [System.IO.File]::ReadAllText($path) } else { $null }
+    $baseText = Remove-AutoUpgradeManagedActivationBlock -Text $previous
+    # A declared bundle can legitimately be absent from the merged config because the
+    # user already pre-disabled its loader entry. Accept that case (no-op, no duplicate
+    # row); any other missing bundle is a real configuration error and must fail closed.
+    $userDisabledIds = @(Get-AutoUpgradeUserDisabledEntryIds -Text $baseText)
+    $missing = [System.Collections.Generic.List[string]]::new()
+    foreach ($bundle in @($groups.missing)) {
+        $segment = ([string]$bundle).Split('/', 2)[-1]
+        $stem = $segment -replace '-plugin$', ''
+        $alreadyInactive = $false
+        foreach ($id in $userDisabledIds) {
+            if ($id -match ('(?i)(^|[-_.])' + [regex]::Escape($stem) + '([-_.]|$)')) { $alreadyInactive = $true; break }
+        }
+        if (-not $alreadyInactive) { $missing.Add([string]$bundle) }
     }
+    if ($missing.Count -gt 0) {
+        throw "live activation: bundles have no loader entry: $($missing -join ', ')"
+    }
+    # A bundle with no merged loader entry is already inactive (for example the user
+    # pre-disabled it, so the merged config omits it). Treat it as an accepted no-op:
+    # removing it must not fail, and the user's own disable row must not be duplicated.
     $enabled = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
     foreach ($name in @($EnabledBundles)) { $null = $enabled.Add([string]$name) }
     $disabled = [System.Collections.Generic.List[string]]::new()
-    foreach ($bundle in @($isolatable.bundles)) {
-        if (-not $enabled.Contains([string]$bundle)) {
-            foreach ($id in @(($groups.mapped | Where-Object { $_.bundle -ceq $bundle }).ids)) {
+    foreach ($mapping in @($groups.mapped)) {
+        if (-not $enabled.Contains([string]$mapping.bundle)) {
+            foreach ($id in @($mapping.ids)) {
                 if (-not [string]::IsNullOrWhiteSpace([string]$id) -and -not $disabled.Contains([string]$id)) {
                     $disabled.Add([string]$id)
                 }
@@ -81,8 +124,6 @@ function Set-AutoUpgradeProfileEnabledBundles {
         }
     }
     $path = Join-Path $ProfilePath 'cordis.patch.yml'
-    $previous = if (Test-Path -LiteralPath $path -PathType Leaf) { [System.IO.File]::ReadAllText($path) } else { $null }
-    $baseText = Remove-AutoUpgradeManagedActivationBlock -Text $previous
     # A top-level `[]` is a complete flow sequence. Appending list items after it
     # produces two documents without a separator, which dsh rejects. Drop the
     # empty-sequence marker and re-emit it only when the managed block stays empty.

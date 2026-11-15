@@ -31,10 +31,19 @@ function New-ToolEvidenceFixture {
         url = 'http://127.0.0.1:1'; status = 200; marker = $true; durationMs = 1; error = $null;
         hostExecutable = 'C:\fixture\dsh.cmd'; hostProbe = $probe
     }
+    $sceneA = [ordered]@{ hostIdentity = 'host-a'; candidateHash = 'hash-a' }
+    $sceneB = [ordered]@{ hostIdentity = 'host-b'; candidateHash = 'hash-b' }
     $report = [ordered]@{
         schemaVersion = 1
+        kind = 'tool-ab-v1'
+        sceneA = $sceneA
+        sceneB = $sceneB
         summary = [ordered]@{ total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0; preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0 }
-        probes = @([ordered]@{ id = 'markitdown-local'; tool = 'markitdown'; classification = 'pass'; veto = $false })
+        probes = @([ordered]@{
+            id = 'markitdown-local'; tool = 'markitdown'; classification = 'pass'; veto = $false
+            warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
+            sceneA = $sceneA; sceneB = $sceneB; arguments = [ordered]@{ fixture = 'safe.txt' }
+        })
     }
     return [pscustomobject]@{ home = $dshHome; record = $record; gate = $gate; report = $report }
 }

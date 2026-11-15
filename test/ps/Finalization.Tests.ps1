@@ -3,6 +3,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
 $sourceScripts = Join-Path $root 'scripts'
@@ -26,12 +27,14 @@ try {
     $injected = Join-Path $tmp 'injected'
     Copy-Item -LiteralPath $sourceScripts -Destination $injected -Recurse
     $injectedTransaction = Join-Path $injected 'lib\AutoUpgrade.Transaction.psm1'
-    $transactionText = [System.IO.File]::ReadAllText($injectedTransaction)
-    $needle = @'
+    # The checkout normalizes .psm1 to CRLF; compare on LF-normalized text so the
+    # injection stays independent of the host's line-ending policy.
+    $transactionText = ([System.IO.File]::ReadAllText($injectedTransaction) -replace "`r`n", "`n")
+    $needle = (@'
     Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op 'verify.evidence-final' -Ok $true -Detail @{
         reportHash = $ReportHash
     }
-'@
+'@ -replace "`r`n", "`n")
     if (-not $transactionText.Contains($needle)) {
         throw 'finalization injection could not find the evidence-final journal append'
     }
@@ -50,7 +53,8 @@ try {
     Set-Content -LiteralPath (Join-Path $verifyCandidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $verifyCandidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
 
-    $verifyRun = Invoke-Script @($injectedVerify, '-DshHome', $verifyHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $verifyCandidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $verifyEvidence = New-TestToolAbEvidence -DshHome $verifyHome -LivePath $verifyLive -CandidatePath $verifyCandidate -Name 'finalize-verify'
+    $verifyRun = Invoke-ToolEvidenceScript -Arguments @($injectedVerify, '-DshHome', $verifyHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $verifyCandidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000') -ToolEvidence $verifyEvidence -Name 'finalize-verify-run'
     $verifyJson = $verifyRun.json | ConvertFrom-Json
     Assert-True ($verifyRun.code -ne 0) 'verify-finalization: the injected journal failure is surfaced'
     Assert-Equal 'verified' ([string]$verifyJson.phase) 'verify-finalization: durable verified phase is preserved'
@@ -73,13 +77,13 @@ try {
     $injectedFinalize = Join-Path $tmp 'injected-finalize'
     Copy-Item -LiteralPath $sourceScripts -Destination $injectedFinalize -Recurse
     $injectedFinalizeTransaction = Join-Path $injectedFinalize 'lib\AutoUpgrade.Transaction.psm1'
-    $finalizeText = [System.IO.File]::ReadAllText($injectedFinalizeTransaction)
-    $finalizeJournalBlock = @'
+    $finalizeText = ([System.IO.File]::ReadAllText($injectedFinalizeTransaction) -replace "`r`n", "`n")
+    $finalizeJournalBlock = (@'
     Add-JournalEntry -Path $JournalPath -Phase $VerificationLevel -Target $Record.txnId -Op 'verify.finalize' -Ok $true -Detail @{
         readyToPromote = [bool]$ReadyToPromote
         reportHash     = $ReportHash
     }
-'@
+'@ -replace "`r`n", "`n")
     if (-not $finalizeText.Contains($finalizeJournalBlock)) {
         throw 'pre-finalization injection could not find the verify.finalize journal append'
     }
@@ -91,7 +95,8 @@ try {
     New-Item -ItemType Directory -Force -Path $preFinalLive | Out-Null
     Set-Content -LiteralPath (Join-Path $preFinalLive 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $preFinalLive 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
-    $preFinalRun = Invoke-Script @($injectedFinalizeVerify, '-DshHome', $preFinalHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $verifyCandidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $preFinalEvidence = New-TestToolAbEvidence -DshHome $preFinalHome -LivePath $preFinalLive -CandidatePath $verifyCandidate -Name 'pre-final-verify'
+    $preFinalRun = Invoke-ToolEvidenceScript -Arguments @($injectedFinalizeVerify, '-DshHome', $preFinalHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $verifyCandidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000') -ToolEvidence $preFinalEvidence -Name 'pre-final-verify-run'
     $preFinalJson = $preFinalRun.json | ConvertFrom-Json
     Assert-Equal 1 $preFinalRun.code 'pre-finalization: unexpected journal failure exits 1'
     Assert-Equal 'failed' ([string]$preFinalJson.phase) 'pre-finalization: transaction converges to failed'
@@ -123,6 +128,7 @@ try {
         schemaVersion = 3; generatedAt = '2026-10-27T10:00:01+08:00'; mode = 'verify'
         txnId = 'T1'; profile = 'demo'; gatePassed = $true; finalized = $true
         evidenceComplete = $true; readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $t1 -LivePath $revertLive
     }
     $t1ReportPath = Join-Path $revertData 'reports\T1-verify.json'
     Write-TextAtomic -Path $t1ReportPath -Text ((ConvertTo-CanonicalJson -Value $t1Report) + "`n")

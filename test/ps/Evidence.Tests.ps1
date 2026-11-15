@@ -17,9 +17,10 @@ Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force
 Import-Module $evidenceModule -Force
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 function New-Scenario {
-    param([string]$Name, [string]$CandidateVersion)
+    param([string]$Name, [string]$CandidateVersion, [switch]$WithoutToolEvidence)
     $base = Join-Path $tmp $Name
     $homeDir = Join-Path $base 'home'
     $live = Join-Path $homeDir 'profiles\demo'
@@ -29,15 +30,39 @@ function New-Scenario {
     Set-Content -LiteralPath (Join-Path $live 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $candidate 'package.json') -Value ('{"name":"demo","dependencies":{"demo-plugin":"' + $CandidateVersion + '"}}') -Encoding utf8
     Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\package.json') -Value ('{"name":"demo-plugin","version":"' + $CandidateVersion + '"}') -Encoding utf8
-    return [pscustomobject]@{ base = $base; home = $homeDir; live = $live; candidate = $candidate; version = $CandidateVersion }
+    $toolEvidence = if ($WithoutToolEvidence) { $null } else {
+        New-TestToolAbEvidence -DshHome $homeDir -LivePath $live -CandidatePath $candidate -Name "evidence-$Name"
+    }
+    return [pscustomobject]@{
+        name = $Name; base = $base; home = $homeDir; live = $live; candidate = $candidate
+        version = $CandidateVersion; toolEvidence = $toolEvidence
+    }
 }
 
 function Invoke-VerifyScenario {
     param($Scenario)
-    $run = Invoke-Script @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', $Scenario.version, '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $arguments = @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', $Scenario.version, '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $run = if ($null -eq $Scenario.toolEvidence) {
+        Invoke-Script $arguments
+    } else {
+        Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $Scenario.toolEvidence -Name "evidence-$($Scenario.name)-verify"
+    }
     $json = $run.json | ConvertFrom-Json
     if ($run.code -ne 0) { throw "scenario verify failed: $($run.text)" }
     return $json
+}
+
+function Invoke-PostcheckScenario {
+    param($Scenario, [string]$TxnId, [string]$Name)
+    $arguments = @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $TxnId, '-Postcheck', '-DshCommand', $stub)
+    return Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $Scenario.toolEvidence -Name $Name
+}
+function Invoke-PromoteScenario {
+    param($Scenario, [string]$TxnId, [string]$Name, [switch]$WithPostcheck)
+    $arguments = @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $TxnId, '-Confirm')
+    if ($WithPostcheck) { $arguments += '-Postcheck' }
+    $arguments += @('-DshCommand', $stub)
+    return Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $Scenario.toolEvidence -Name $Name
 }
 
 function Get-ScenarioRecord {
@@ -97,10 +122,20 @@ try {
     $writerAttestations = Join-Path $writerHome 'auto-upgrade\attestations'
     Assert-Equal 0 @(Get-ChildItem -LiteralPath $writerAttestations -Recurse -File -ErrorAction SilentlyContinue).Count 'attestation-writer: rejected results leave no evidence files'
 
+    # ------------------------------------------------------------ a new transaction without pre-change A/B cannot promote
+    $noTool = New-Scenario -Name 'no-tool' -CandidateVersion '1.1.0' -WithoutToolEvidence
+    $noToolRun = Invoke-Script @($verifyScript, '-DshHome', $noTool.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', `
+            '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $noTool.candidate, '-DshCommand', $stub, `
+            '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    Assert-Equal 2 $noToolRun.code 'NEXT-STAGE: Verify without pre-change tool A/B evidence is refused'
+    $noToolJson = $noToolRun.json | ConvertFrom-Json
+    Assert-True ([string]$noToolJson.phase -notin @('verified', 'promoted', 'committed')) `
+        'NEXT-STAGE: missing tool A/B evidence leaves no promotable transaction'
+
     # ------------------------------------------------------------ missing health evidence blocks Commit
     $missing = New-Scenario -Name 'missing' -CandidateVersion '1.1.0'
     $mj = Invoke-VerifyScenario -Scenario $missing
-    $missingConfirm = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Confirm', '-DshCommand', $stub)
+    $missingConfirm = Invoke-PromoteScenario -Scenario $missing -TxnId $mj.txnId -Name 'evidence-missing-promote'
     Assert-Equal 0 $missingConfirm.code 'evidence: candidate promotion succeeds before health gate'
     $missingCommit = Invoke-Script @($switchScript, '-DshHome', $missing.home, '-TxnId', $mj.txnId, '-Commit')
     Assert-Equal 2 $missingCommit.code 'evidence: Commit without Postcheck is refused'
@@ -117,9 +152,9 @@ try {
     # ------------------------------------------------------------ standalone Postcheck creates a bound attestation
     $pass = New-Scenario -Name 'pass' -CandidateVersion '1.1.0'
     $pj = Invoke-VerifyScenario -Scenario $pass
-    $passConfirm = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Confirm', '-DshCommand', $stub)
+    $passConfirm = Invoke-PromoteScenario -Scenario $pass -TxnId $pj.txnId -Name 'evidence-pass-promote'
     Assert-Equal 0 $passConfirm.code 'evidence: pass scenario promotion succeeds'
-    $post = Invoke-Script @($switchScript, '-DshHome', $pass.home, '-TxnId', $pj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $post = Invoke-PostcheckScenario -Scenario $pass -TxnId $pj.txnId -Name 'evidence-standalone'
     Assert-Equal 0 $post.code 'evidence: standalone Postcheck passes'
     $postj = $post.json | ConvertFrom-Json
     Assert-True ([bool]$postj.postcheck.ok) 'evidence: Postcheck result is returned'
@@ -130,11 +165,11 @@ try {
     Assert-Equal 'postcheck' $att.type 'evidence: attestation type is postcheck'
     Assert-Equal 'passed' $att.status 'evidence: attestation status is passed'
     Assert-Equal 'live-candidate' $att.scene 'evidence: attestation scene is live-candidate'
-    Assert-Equal 'boot-web-v1' $att.suiteId 'evidence: attestation suite is boot-web-v1'
+    Assert-Equal 'tool-ab-v1' $att.suiteId 'NEXT-STAGE: acceptance attestation suite is tool-ab-v1, not boot-only'
     Assert-True (Test-Path -LiteralPath $att.path) 'evidence: attestation file exists'
     Assert-Equal (Get-FileHashHex -Path $att.path) $att.sha256 'evidence: attestation hash matches the file'
     $attDoc = Get-JsonFile -Path $att.path
-    Assert-Equal 4 ([int]$attDoc.probeSuite.version) 'evidence: attestation uses the current host-RPC probe suite version'
+    Assert-Equal 5 ([int]$attDoc.probeSuite.version) 'NEXT-STAGE: new acceptance attestation uses tool-A/B-aware suite v5'
     Assert-Equal 'passed' ([string]$attDoc.result.hostProbeStatus) 'evidence: attestation binds the host RPC probe'
     Assert-Equal $pj.txnId ([string]$attDoc.txnId) 'evidence: attestation is bound to the transaction'
     Assert-Equal 'demo' ([string]$attDoc.profile) 'evidence: attestation is bound to the profile'
@@ -152,8 +187,8 @@ try {
     # ------------------------------------------------------------ semantic scene mismatch and tampering both block
     $semantic = New-Scenario -Name 'semantic' -CandidateVersion '1.1.0'
     $sj = Invoke-VerifyScenario -Scenario $semantic
-    $null = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Confirm', '-DshCommand', $stub)
-    $null = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $null = Invoke-PromoteScenario -Scenario $semantic -TxnId $sj.txnId -Name 'evidence-semantic-promote'
+    $null = Invoke-PostcheckScenario -Scenario $semantic -TxnId $sj.txnId -Name 'evidence-semantic-initial'
     $semanticRecord = Get-ScenarioRecord -Scenario $semantic -TxnId $sj.txnId
     $semanticRef = @($semanticRecord.attestations)[0]
     $semanticDoc = Get-JsonFile -Path $semanticRef.path
@@ -162,7 +197,7 @@ try {
     $newHash = Get-FileHashHex -Path $semanticRef.path
     $semanticRecord.attestations = @([ordered]@{
             type = 'postcheck'; path = $semanticRef.path; sha256 = $newHash
-            suiteId = 'boot-web-v1'; status = 'passed'; scene = 'live-candidate'; createdAt = $semanticRef.createdAt
+            suiteId = 'tool-ab-v1'; status = 'passed'; scene = 'live-candidate'; createdAt = $semanticRef.createdAt
         })
     Save-ScenarioRecord -Record $semanticRecord
     $badSceneCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit', '-DshCommand', $stub)
@@ -175,7 +210,7 @@ try {
     Assert-Equal 2 $tamperCommit.code 'evidence: tampered attestation blocks Commit'
     Assert-Match $tamperCommit.text 'hash|attestation' 'evidence: attestation tampering is named'
 
-    $freshPost = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshPost = Invoke-PostcheckScenario -Scenario $semantic -TxnId $sj.txnId -Name 'evidence-semantic-fresh'
     Assert-Equal 0 $freshPost.code 'evidence: a fresh standalone Postcheck recovers from stale evidence'
     $semanticCommit = Invoke-Script @($switchScript, '-DshHome', $semantic.home, '-TxnId', $sj.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $semanticCommit.code 'evidence: newest valid attestation permits Commit'
@@ -183,8 +218,8 @@ try {
     # ------------------------------------------------------------ attestation booleans and raw evidence are not decorative
     $contractScenario = New-Scenario -Name 'contract' -CandidateVersion '1.1.0'
     $cj = Invoke-VerifyScenario -Scenario $contractScenario
-    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Confirm', '-DshCommand', $stub)
-    $null = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $null = Invoke-PromoteScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-promote'
+    $null = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-initial'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
     $contractDoc = Get-JsonFile -Path $contractRef.path
@@ -194,7 +229,7 @@ try {
     Assert-True (-not $stringHealth.ok) 'evidence-contract: string gateOk is not a passed health gate'
     Assert-Match ($stringHealth.problems -join ';') 'Boolean|bool|gateOk' 'evidence-contract: non-boolean gateOk is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-contract: fresh Postcheck restores valid evidence'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -208,7 +243,7 @@ try {
     Assert-True (-not $rawGateHealth.ok) 'evidence-contract: contradictory raw gate result is refused'
     Assert-Match ($rawGateHealth.problems -join ';') 'raw|gate' 'evidence-contract: raw gate mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-contract: second fresh Postcheck succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -222,7 +257,7 @@ try {
     Assert-True (-not $rawIdentityHealth.ok) 'evidence-contract: cross-transaction raw evidence is refused'
     Assert-Match ($rawIdentityHealth.problems -join ';') 'raw|txnId' 'evidence-contract: raw identity mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-contract: third fresh Postcheck succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -237,7 +272,7 @@ try {
     Assert-True (-not $rawScopeHealth.ok) 'evidence-contract: raw scene/host mismatch is refused'
     Assert-Match ($rawScopeHealth.problems -join ';') 'raw.*scene|raw.*host' 'evidence-contract: raw scope mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-contract: fourth fresh Postcheck succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -250,7 +285,7 @@ try {
     Assert-Match ($rawParseHealth.problems -join ';') 'raw|unreadable' 'evidence-contract: unreadable raw evidence is named'
 
     # ------------------------------------------------------------ coherent re-hash cannot rewrite the probe plan
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-plan: fresh Postcheck before plan tamper succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -263,7 +298,7 @@ try {
     Assert-True (-not $planHealth.ok) 'evidence-plan: changed host executable invalidates the plan hash'
     Assert-Match ($planHealth.problems -join ';') 'planHash|plan' 'evidence-plan: plan mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-suite: fresh Postcheck before suite tamper succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -282,7 +317,7 @@ try {
     Assert-True (-not $oldSuiteHealth.ok) 'evidence-suite: old v2 evidence is refused'
     Assert-Match ($oldSuiteHealth.problems -join ';') 'suite.*version|version' 'evidence-suite: v2 mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-livepath: fresh Postcheck before path tamper succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -297,7 +332,7 @@ try {
     Assert-True (-not $livePathHealth.ok) 'evidence-livepath: same-content evidence from another directory is refused'
     Assert-Match ($livePathHealth.problems -join ';') 'livePath|live path' 'evidence-livepath: path mismatch is named'
 
-    $freshContract = Invoke-Script @($switchScript, '-DshHome', $contractScenario.home, '-TxnId', $cj.txnId, '-Postcheck', '-DshCommand', $stub)
+    $freshContract = Invoke-PostcheckScenario -Scenario $contractScenario -TxnId $cj.txnId -Name 'evidence-contract-fresh'
     Assert-Equal 0 $freshContract.code 'evidence-shape: fresh Postcheck before shape tamper succeeds'
     $contractRecord = Get-ScenarioRecord -Scenario $contractScenario -TxnId $cj.txnId
     $contractRef = @($contractRecord.attestations)[-1]
@@ -317,7 +352,7 @@ try {
     $failed = New-Scenario -Name 'failed' -CandidateVersion '1.1.0'
     $fj = Invoke-VerifyScenario -Scenario $failed
     $env:FAKE_BOOT_NO_MARKER = '1'
-    $failedPost = Invoke-Script @($switchScript, '-DshHome', $failed.home, '-TxnId', $fj.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+    $failedPost = Invoke-PromoteScenario -Scenario $failed -TxnId $fj.txnId -Name 'evidence-failed-postcheck' -WithPostcheck
     Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue
     Assert-Equal 2 $failedPost.code 'evidence: failed Postcheck returns failure'
     $failedRecord = Get-ScenarioRecord -Scenario $failed -TxnId $fj.txnId
@@ -331,7 +366,10 @@ try {
     Assert-Equal 'failed' ([string]$failedBaseRef[0].status) 'evidence: base health failure is explicit'
     Assert-Match (Get-Content -LiteralPath (Join-Path $failed.live 'package.json') -Raw) '1\.0\.0' 'evidence: failed Postcheck restores the old live version'
 
-    # ------------------------------------------------------------ v4 promoted records can attach new health evidence
+    # ------------------------------------------------------------ legacy v4 records remain recoverable but cannot bypass tool A/B
+    # N1 makes Verify itself refuse to finalize without tool A/B evidence, so a legacy record
+    # is produced by verifying normally and then downgrading the persisted record. The
+    # assertions below still prove that a v4/boot-only record cannot Postcheck or Commit.
     $legacy = New-Scenario -Name 'legacy' -CandidateVersion '1.1.0'
     $lj = Invoke-VerifyScenario -Scenario $legacy
     $null = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Confirm', '-DshCommand', $stub)
@@ -340,10 +378,10 @@ try {
     $legacyRecord.attestations = @()
     Save-ScenarioRecord -Record $legacyRecord
     $legacyPost = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Postcheck', '-DshCommand', $stub)
-    Assert-Equal 0 $legacyPost.code 'evidence: v4 promoted transaction can run standalone Postcheck'
+    Assert-Equal 2 $legacyPost.code 'NEXT-STAGE: legacy Postcheck may collect health evidence but is not acceptance-complete without tool A/B'
     $legacyCommit = Invoke-Script @($switchScript, '-DshHome', $legacy.home, '-TxnId', $lj.txnId, '-Commit', '-DshCommand', $stub)
-    Assert-Equal 0 $legacyCommit.code 'evidence: v4 promoted transaction can commit after health evidence'
-    Assert-Equal 'committed' (Get-ScenarioRecord -Scenario $legacy -TxnId $lj.txnId).phase 'evidence: v4 transaction reaches committed without schema rewrite'
+    Assert-Equal 2 $legacyCommit.code 'NEXT-STAGE: legacy v4/boot-only evidence cannot authorize a new Commit'
+    Assert-Equal 'promoted' (Get-ScenarioRecord -Scenario $legacy -TxnId $lj.txnId).phase 'NEXT-STAGE: refused legacy Commit leaves the transaction recoverable, not committed'
 } finally {
     if ($null -eq $savedNoMarker) { Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue } else { $env:FAKE_BOOT_NO_MARKER = $savedNoMarker }
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue

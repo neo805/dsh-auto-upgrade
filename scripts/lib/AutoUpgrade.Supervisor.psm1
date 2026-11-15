@@ -2,12 +2,19 @@
 #
 # The queue is deliberately outside the DSH host process. A job is a single
 # `queue/<txnId>/job.json` record; every transition is written atomically under
-# a per-job mutex. The lease is a 60 second heartbeat window, and fencingToken
-# prevents an expired worker from overwriting its successor.
+# a per-job mutex. The lease is a 60 second heartbeat window, and the fencing
+# token prevents an expired worker from overwriting its successor.
+#
+# Execution never holds the job mutex across the handler: ownership is reserved
+# (and leased) under the mutex, the mutex is released, the handler runs under a
+# profile-scoped lease, and the result is only committed when the worker still
+# owns the exact fencing token it reserved. A late worker therefore fails the
+# compare-and-swap instead of rewriting its successor's checkpoint.
 Set-StrictMode -Version Latest
 
 $script:SupervisorSchemaVersion = 1
 $script:SupervisorLeaseSeconds = 60
+$script:SupervisorProfileLeaseSeconds = 300
 $script:SupervisorRequiredFields = @(
     'schemaVersion', 'txnId', 'profile', 'kind', 'revision', 'state', 'workerId',
     'heartbeat', 'fencingToken', 'attempt', 'committedEnabledBundles', 'failedBundles',
@@ -72,13 +79,45 @@ function ConvertTo-SupervisorUtcTime {
         [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
 }
 
+function ConvertTo-SupervisorCanonical {
+    # Deterministic JSON used only for identity comparison of a re-submitted intent.
+    param([object]$Value)
+    if ($null -eq $Value) { return 'null' }
+    if ($Value -is [bool]) { if ($Value) { return 'true' } else { return 'false' } }
+    if ($Value -is [string]) { return (ConvertTo-Json -InputObject $Value -Compress) }
+    if ($Value -is [System.Collections.IDictionary]) {
+        $parts = foreach ($key in @($Value.Keys | Sort-Object { [string]$_ })) {
+            '{0}:{1}' -f (ConvertTo-Json -InputObject ([string]$key) -Compress), (ConvertTo-SupervisorCanonical -Value $Value[$key])
+        }
+        return '{' + ($parts -join ',') + '}'
+    }
+    if ($Value -is [pscustomobject]) {
+        $parts = foreach ($property in @($Value.PSObject.Properties | Sort-Object Name)) {
+            '{0}:{1}' -f (ConvertTo-Json -InputObject $property.Name -Compress), (ConvertTo-SupervisorCanonical -Value $property.Value)
+        }
+        return '{' + ($parts -join ',') + '}'
+    }
+    if ($Value -is [System.Collections.IEnumerable]) {
+        $parts = foreach ($item in $Value) { ConvertTo-SupervisorCanonical -Value $item }
+        return '[' + ($parts -join ',') + ']'
+    }
+    return (ConvertTo-Json -InputObject $Value -Compress)
+}
+
 function Assert-SupervisorSafePayload {
     param([object]$Value, [string]$Path = 'payload')
     if ($null -eq $Value) { return }
+    if ($Value -is [string]) {
+        # A URL or connection string must not smuggle a credential past the key check.
+        if ($Value -match '(?i)([?&;,\s])(token|access_token|refresh_token|secret|password|passwd|credential|api[_-]?key|private[_-]?key|authorization)=') {
+            throw "supervisor payload: sensitive value at '$Path' is not allowed"
+        }
+        return
+    }
     if ($Value -is [System.Collections.IDictionary]) {
         foreach ($key in $Value.Keys) {
             $name = [string]$key
-            if ($name -match '(?i)^(token|cookie|secret|password|passwd|authorization|api[_-]?key|credential)$') {
+            if ($name -match '(?i)(token|secret|password|passwd|credential|cookie|authorization|api[_-]?key|private[_-]?key|access[_-]?key)') {
                 throw "supervisor payload: sensitive field '$name' is not allowed"
             }
             Assert-SupervisorSafePayload -Value $Value[$key] -Path "$Path.$name"
@@ -87,7 +126,7 @@ function Assert-SupervisorSafePayload {
     }
     if ($Value -is [pscustomobject]) {
         foreach ($property in $Value.PSObject.Properties) {
-            if ($property.Name -match '(?i)^(token|cookie|secret|password|passwd|authorization|api[_-]?key|credential)$') {
+            if ($property.Name -match '(?i)(token|secret|password|passwd|credential|cookie|authorization|api[_-]?key|private[_-]?key|access[_-]?key)') {
                 throw "supervisor payload: sensitive field '$($property.Name)' is not allowed"
             }
             Assert-SupervisorSafePayload -Value $property.Value -Path "$Path.$($property.Name)"
@@ -117,6 +156,14 @@ function Read-SupervisorJobFile {
     foreach ($field in $script:SupervisorRequiredFields) {
         if ($names -notcontains $field) { throw "supervisor: job.json is missing field '$field'" }
     }
+    # Optional delivery evidence is added by newer workers; older durable jobs must
+    # remain readable and become writable once a worker records the evidence.
+    foreach ($field in @('candidateVersion', 'finalHost', 'interventionRequired')) {
+        if ($names -notcontains $field) {
+            $null = $job | Add-Member -NotePropertyName $field -NotePropertyValue $null
+            $names += $field
+        }
+    }
     if ([int]$job.schemaVersion -ne $script:SupervisorSchemaVersion) {
         throw "supervisor: unsupported job schemaVersion '$($job.schemaVersion)'"
     }
@@ -141,14 +188,14 @@ function Write-SupervisorJobFile {
 }
 
 function Enter-SupervisorMutex {
-    param([string]$Path)
+    param([string]$Path, [int]$TimeoutSeconds = 10)
     $bytes = [System.Text.Encoding]::UTF8.GetBytes($Path.ToLowerInvariant())
     $sha = [System.Security.Cryptography.SHA256]::Create()
     try { $hash = [System.BitConverter]::ToString($sha.ComputeHash($bytes)).Replace('-', '') }
     finally { $sha.Dispose() }
     $mutex = [System.Threading.Mutex]::new($false, "Local\DSHAU-$($hash.Substring(0, 32))")
     try {
-        if (-not $mutex.WaitOne([TimeSpan]::FromSeconds(10))) {
+        if (-not $mutex.WaitOne([TimeSpan]::FromSeconds($TimeoutSeconds))) {
             throw 'supervisor: timed out waiting for the durable queue lock'
         }
         return $mutex
@@ -166,9 +213,110 @@ function Exit-SupervisorMutex {
     }
 }
 
+function Get-SupervisorProfileLockPath {
+    param([string]$QueueRoot, [string]$Profile)
+    Assert-SupervisorIdentifier -Value $Profile -Label 'profile'
+    $root = [System.IO.Path]::GetFullPath($QueueRoot)
+    return (Join-Path (Join-Path $root 'locks') ("profile-$Profile.json"))
+}
+
+function Enter-SupervisorProfileLease {
+    <#
+    .SYNOPSIS  Claim the profile-scoped execution lease before any host side effect.
+    .DESCRIPTION  Two distinct transactions can never execute handlers for one
+                  profile at the same time. The same transaction may transfer its
+                  own profile lease to a successor worker (fencing takeover).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$QueueRoot,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [Parameter(Mandatory = $true)][string]$WorkerId,
+        [Parameter(Mandatory = $true)][int]$FencingToken,
+        [datetime]$Now = [datetime]::UtcNow
+    )
+    $path = Get-SupervisorProfileLockPath -QueueRoot $QueueRoot -Profile $Profile
+    $directory = Split-Path -Parent $path
+    if (-not (Test-Path -LiteralPath $directory -PathType Container)) {
+        $null = New-Item -ItemType Directory -Force -Path $directory
+    }
+    $mutex = Enter-SupervisorMutex -Path $path
+    try {
+        if (Test-Path -LiteralPath $path -PathType Leaf) {
+            try {
+                $owner = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -ErrorAction Stop
+            } catch {
+                $owner = $null
+            }
+            if ($null -ne $owner) {
+                $ownerTxn = [string](Get-SupervisorOptional -Object $owner -Name 'txnId')
+                $ownerUntil = $null
+                $leaseText = Get-SupervisorOptional -Object $owner -Name 'leaseUntil'
+                if (-not [string]::IsNullOrWhiteSpace([string]$leaseText)) {
+                    $ownerUntil = ConvertTo-SupervisorUtcTime -Value $leaseText
+                }
+                $live = ($null -ne $ownerUntil -and $Now -lt $ownerUntil)
+                if ($live -and $ownerTxn -ne $TxnId) {
+                    throw "supervisor: profile '$Profile' is leased by transaction '$ownerTxn' until $($owner.leaseUntil)"
+                }
+            }
+        }
+        $lease = [pscustomobject][ordered]@{
+            schemaVersion = 1
+            profile       = $Profile
+            txnId         = $TxnId
+            workerId      = $WorkerId
+            fencingToken  = $FencingToken
+            workerPid     = $PID
+            acquiredAt    = (ConvertTo-SupervisorUtcText -Value $Now)
+            leaseUntil    = (ConvertTo-SupervisorUtcText -Value $Now.AddSeconds($script:SupervisorProfileLeaseSeconds))
+        }
+        Write-SupervisorJobFile -Path $path -Job $lease
+        return [pscustomobject]@{ path = $path; txnId = $TxnId; workerId = $WorkerId; fencingToken = $FencingToken }
+    } finally {
+        Exit-SupervisorMutex -Mutex $mutex
+    }
+}
+
+function Exit-SupervisorProfileLease {
+    param([object]$Lease)
+    if ($null -eq $Lease) { return }
+    $path = [string](Get-SupervisorOptional -Object $Lease -Name 'path')
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) { return }
+    $mutex = Enter-SupervisorMutex -Path $path
+    try {
+        try {
+            $owner = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -ErrorAction Stop
+        } catch {
+            return
+        }
+        $ownerTxn = [string](Get-SupervisorOptional -Object $owner -Name 'txnId')
+        $ownerWorker = [string](Get-SupervisorOptional -Object $owner -Name 'workerId')
+        $ownerFencing = [int](Get-SupervisorOptional -Object $owner -Name 'fencingToken')
+        if ($ownerTxn -eq [string](Get-SupervisorOptional -Object $Lease -Name 'txnId') -and
+            $ownerWorker -eq [string](Get-SupervisorOptional -Object $Lease -Name 'workerId') -and
+            $ownerFencing -eq [int](Get-SupervisorOptional -Object $Lease -Name 'fencingToken')) {
+            Remove-Item -LiteralPath $path -Force -ErrorAction SilentlyContinue
+        }
+    } finally {
+        Exit-SupervisorMutex -Mutex $mutex
+    }
+}
+
+function Assert-SupervisorOwnership {
+    param([object]$Job, [string]$WorkerId, [int]$FencingToken)
+    $currentWorker = [string](Get-SupervisorOptional -Object $Job -Name 'workerId')
+    $currentFencing = [int](Get-SupervisorOptional -Object $Job -Name 'fencingToken')
+    if ($currentWorker -ne $WorkerId -or $currentFencing -ne $FencingToken) {
+        throw "supervisor: worker '$WorkerId' lost the fencing token (current '$currentWorker'/$currentFencing)"
+    }
+}
+
 function New-AutoUpgradeSupervisorJob {
     <#
-    .SYNOPSIS  Create a durable supervisor job or return the existing record.
+    .SYNOPSIS  Create a durable supervisor job or return the identical existing record.
+    .DESCRIPTION  Re-using an intent id is not permission to change its profile,
+                  kind or payload. A conflicting submission throws without writing.
     #>
     [CmdletBinding()]
     param(
@@ -186,34 +334,40 @@ function New-AutoUpgradeSupervisorJob {
     $mutex = Enter-SupervisorMutex -Path $path
     try {
         if (Test-Path -LiteralPath $path -PathType Leaf) {
-            return Read-SupervisorJobFile -Path $path
+            $existing = Read-SupervisorJobFile -Path $path
+            if ([string]$existing.profile -ne $Profile -or [string]$existing.kind -ne $Kind -or
+                (ConvertTo-SupervisorCanonical -Value $existing.payload) -ne (ConvertTo-SupervisorCanonical -Value $Payload)) {
+                throw "supervisor: txn '$TxnId' already exists with a different profile, kind or payload"
+            }
+            return $existing
         }
         $job = [pscustomobject][ordered]@{
-            schemaVersion            = $script:SupervisorSchemaVersion
-            txnId                    = $TxnId
-            profile                  = $Profile
-            kind                     = $Kind
-            revision                 = 1
-            state                    = 'PENDING'
-            workerId                 = $null
-            workerPid                = 0
-            heartbeat                = (ConvertTo-SupervisorUtcText -Value $Now)
-            leaseUntil               = $null
-            fencingToken             = 0
-            attempt                  = 0
-            committedEnabledBundles  = @()
-            failedBundles            = @()
-            lastStep                 = 'created'
-            nextAction               = 'START'
-            terminal                 = $false
-            intervention             = $false
-            payload                  = $Payload
-            checkpoint               = [pscustomobject]@{}
-            recoverable              = $false
-            deliveryGuarantee        = 'at-least-once'
-            error                    = $null
-            intentId                 = $null
-            recoveryOf               = $null
+            schemaVersion        = $script:SupervisorSchemaVersion
+            txnId                = $TxnId
+            profile              = $Profile
+            kind                 = $Kind
+            revision             = 1
+            state                = 'PENDING'
+            workerId             = $null
+            workerPid            = 0
+            heartbeat            = (ConvertTo-SupervisorUtcText -Value $Now)
+            leaseUntil           = $null
+            fencingToken         = 0
+            attempt              = 0
+            committedEnabledBundles = @()
+            failedBundles        = @()
+            lastStep             = 'created'
+            nextAction           = 'START'
+            terminal             = $false
+            intervention         = $false
+            interventionRequired = $false
+            payload              = $Payload
+            checkpoint           = [pscustomobject]@{}
+            recoverable          = $false
+            deliveryGuarantee    = 'at-least-once'
+            error                = $null
+            intentId             = $null
+            recoveryOf           = $null
         }
         Write-SupervisorJobFile -Path $path -Job $job
         return $job
@@ -225,10 +379,9 @@ function New-AutoUpgradeSupervisorJob {
 function Invoke-AutoUpgradeSupervisorStep {
     <#
     .SYNOPSIS  Execute one durable supervisor step with lease and fencing.
-    .DESCRIPTION  The handler receives { txnId, checkpoint, fencingToken, ... } and
-                  returns an outcome. Every non-terminal transition is persisted.
-                  A terminal replay does not invoke the handler and does not rewrite
-                  the record, which keeps retries idempotent at the queue layer.
+    .DESCRIPTION  Ownership is reserved under the job mutex, the handler runs under
+                  a profile-scoped lease outside that mutex, and the result is only
+                  committed when the worker still owns the reserved fencing token.
     #>
     [CmdletBinding()]
     param(
@@ -243,7 +396,10 @@ function Invoke-AutoUpgradeSupervisorStep {
     if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
         throw "supervisor: job '$TxnId' does not exist at '$path'"
     }
-    $mutex = Enter-SupervisorMutex -Path $path
+
+    $profile = $null
+    $fencing = 0
+    $jobMutex = Enter-SupervisorMutex -Path $path
     try {
         $job = Read-SupervisorJobFile -Path $path
         if ([bool]$job.terminal) {
@@ -255,7 +411,6 @@ function Invoke-AutoUpgradeSupervisorStep {
         if (-not $sameWorker -and $Now -lt $leaseUntil) {
             throw "supervisor: lease is held by worker '$($job.workerId)' until $($job.leaseUntil)"
         }
-
         if ($sameWorker) {
             $fencing = [int]$job.fencingToken
         } else {
@@ -263,6 +418,7 @@ function Invoke-AutoUpgradeSupervisorStep {
             $job.fencingToken = $fencing
             $job.workerId = $WorkerId
         }
+        $profile = [string]$job.profile
         $job.workerPid = $PID
         $job.heartbeat = ConvertTo-SupervisorUtcText -Value $Now
         $job.leaseUntil = ConvertTo-SupervisorUtcText -Value $Now.AddSeconds($script:SupervisorLeaseSeconds)
@@ -270,8 +426,30 @@ function Invoke-AutoUpgradeSupervisorStep {
         $job.state = 'RUNNING'
         $job.nextAction = 'CONTINUE'
         # Persist ownership before execution so a successor cannot be fooled by a
-        # worker that dies inside the handler. The revision advances on the result.
+        # worker that dies inside the handler.
         Write-SupervisorJobFile -Path $path -Job $job
+    } finally {
+        Exit-SupervisorMutex -Mutex $jobMutex
+    }
+
+    $lease = $null
+    try {
+        $lease = Enter-SupervisorProfileLease -QueueRoot $QueueRoot -Profile $profile -TxnId $TxnId `
+            -WorkerId $WorkerId -FencingToken $fencing -Now $Now
+
+        # The profile wait may have outlived the reservation lease. Refresh it only
+        # while this worker still owns the job.
+        $refreshMutex = Enter-SupervisorMutex -Path $path
+        try {
+            $job = Read-SupervisorJobFile -Path $path
+            if ([bool]$job.terminal) { return $job }
+            Assert-SupervisorOwnership -Job $job -WorkerId $WorkerId -FencingToken $fencing
+            $job.heartbeat = ConvertTo-SupervisorUtcText -Value $Now
+            $job.leaseUntil = ConvertTo-SupervisorUtcText -Value $Now.AddSeconds($script:SupervisorLeaseSeconds)
+            Write-SupervisorJobFile -Path $path -Job $job
+        } finally {
+            Exit-SupervisorMutex -Mutex $refreshMutex
+        }
 
         $context = [pscustomobject]@{
             txnId        = $job.txnId
@@ -282,92 +460,134 @@ function Invoke-AutoUpgradeSupervisorStep {
             workerId     = $WorkerId
             payload      = $job.payload
         }
+        $handlerError = $null
         try {
             $result = & $Handler $context
         } catch {
-            $message = $_.Exception.Message
-            $job.state = 'RETRYABLE'
-            $job.terminal = $false
-            $job.intervention = $false
-            $job.nextAction = 'RETRY'
-            $job.lastStep = 'handler-error'
-            $job.error = $message
-            $job.revision = [int]$job.revision + 1
-            Write-SupervisorJobFile -Path $path -Job $job
-            throw "supervisor: handler failed: $message"
+            $handlerError = $_.Exception.Message
+            $result = $null
         }
-        if ($null -eq $result -or $result -isnot [System.Collections.IDictionary] -and $result -isnot [pscustomobject]) {
-            throw 'supervisor: handler must return an outcome object'
-        }
-        $outcome = [string](Get-SupervisorOptional -Object $result -Name 'outcome')
-        if ($outcome -notin @('continue', 'success', 'retry', 'permanent', 'unacknowledged', 'attention')) {
-            throw "supervisor: unknown handler outcome '$outcome'"
-        }
-        $resultCheckpoint = Get-SupervisorOptional -Object $result -Name 'checkpoint'
-        $resultCommitted = Get-SupervisorOptional -Object $result -Name 'committedEnabledBundles'
-        $resultFailed = Get-SupervisorOptional -Object $result -Name 'failedBundles'
-        $resultLastStep = Get-SupervisorOptional -Object $result -Name 'lastStep'
-        $resultError = Get-SupervisorOptional -Object $result -Name 'error'
-        $resultIntent = Get-SupervisorOptional -Object $result -Name 'intentId'
-        $resultRecovery = Get-SupervisorOptional -Object $result -Name 'recoveryOf'
-        $resultNextAction = Get-SupervisorOptional -Object $result -Name 'nextAction'
-        $resultTerminalState = Get-SupervisorOptional -Object $result -Name 'terminalState'
-        if ($resultCheckpoint) { $job.checkpoint = $resultCheckpoint }
-        if ($null -ne $resultCommitted) { $job.committedEnabledBundles = @($resultCommitted) }
-        if ($null -ne $resultFailed) { $job.failedBundles = @($resultFailed) }
-        if ($resultLastStep) { $job.lastStep = [string]$resultLastStep }
-        if ($resultError) { $job.error = [string]$resultError }
-        if ($resultIntent) { $job.intentId = [string]$resultIntent }
-        if ($resultRecovery) { $job.recoveryOf = [string]$resultRecovery }
 
-        switch ($outcome) {
-            'continue' {
-                $job.state = 'RUNNING'
-                $job.terminal = $false
-                $job.intervention = $false
-                $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'CONTINUE' }
-            }
-            'success' {
-                $job.state = if ($resultTerminalState) { [string]$resultTerminalState } else { 'SUCCEEDED' }
-                $job.terminal = $true
-                $job.intervention = $false
-                $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'NONE' }
-                $job.recoverable = $false
-            }
-            'retry' {
+        $finalMutex = Enter-SupervisorMutex -Path $path
+        try {
+            $job = Read-SupervisorJobFile -Path $path
+            if ([bool]$job.terminal) { return $job }
+            # Compare-and-swap: a successor that reserved a newer fencing token wins.
+            Assert-SupervisorOwnership -Job $job -WorkerId $WorkerId -FencingToken $fencing
+
+            if ($null -ne $handlerError) {
                 $job.state = 'RETRYABLE'
                 $job.terminal = $false
                 $job.intervention = $false
+                $job.interventionRequired = $false
                 $job.nextAction = 'RETRY'
+                $job.lastStep = 'handler-error'
+                $job.error = $handlerError
+                $job.revision = [int]$job.revision + 1
+                Write-SupervisorJobFile -Path $path -Job $job
+                throw "supervisor: handler failed: $handlerError"
             }
-            'permanent' {
-                $job.state = 'FAILED'
-                $job.terminal = $true
-                $job.intervention = $true
-                $job.nextAction = 'INTERVENTION'
+            if ($null -eq $result -or $result -isnot [System.Collections.IDictionary] -and $result -isnot [pscustomobject]) {
+                throw 'supervisor: handler must return an outcome object'
             }
-            'attention' {
+            $outcome = [string](Get-SupervisorOptional -Object $result -Name 'outcome')
+            if ($outcome -notin @('continue', 'success', 'retry', 'permanent', 'unacknowledged', 'attention')) {
+                # An unknown contract must become a durable intervention, not a
+                # RUNNING job that replays its external side effects on the next worker.
                 $job.state = 'ATTENTION'
                 $job.terminal = $true
                 $job.intervention = $true
+                $job.interventionRequired = $true
                 $job.nextAction = 'INTERVENTION'
                 $job.recoverable = $true
-                $job.deliveryGuarantee = 'at-least-once'
+                $job.lastStep = 'unknown-outcome'
+                $job.error = "supervisor: unknown handler outcome '$outcome'"
+                $job.revision = [int]$job.revision + 1
+                Write-SupervisorJobFile -Path $path -Job $job
+                throw "supervisor: unknown handler outcome '$outcome'"
             }
-            'unacknowledged' {
-                $job.state = 'ATTENTION'
-                $job.terminal = $false
-                $job.intervention = $true
-                $job.nextAction = 'RECOVER'
-                $job.recoverable = $true
-                $job.deliveryGuarantee = 'at-least-once'
+            $resultCheckpoint = Get-SupervisorOptional -Object $result -Name 'checkpoint'
+            $resultCommitted = Get-SupervisorOptional -Object $result -Name 'committedEnabledBundles'
+            $resultFailed = Get-SupervisorOptional -Object $result -Name 'failedBundles'
+            $resultLastStep = Get-SupervisorOptional -Object $result -Name 'lastStep'
+            $resultError = Get-SupervisorOptional -Object $result -Name 'error'
+            $resultIntent = Get-SupervisorOptional -Object $result -Name 'intentId'
+            $resultRecovery = Get-SupervisorOptional -Object $result -Name 'recoveryOf'
+            $resultNextAction = Get-SupervisorOptional -Object $result -Name 'nextAction'
+            $resultTerminalState = Get-SupervisorOptional -Object $result -Name 'terminalState'
+            if ($resultCheckpoint) { $job.checkpoint = $resultCheckpoint }
+            if ($null -ne $resultCommitted) { $job.committedEnabledBundles = @($resultCommitted) }
+            if ($null -ne $resultFailed) { $job.failedBundles = @($resultFailed) }
+            if ($resultLastStep) { $job.lastStep = [string]$resultLastStep }
+            if ($resultError) { $job.error = [string]$resultError }
+            if ($resultIntent) { $job.intentId = [string]$resultIntent }
+            if ($resultRecovery) { $job.recoveryOf = [string]$resultRecovery }
+            # Acceptance evidence travels with the durable job so a human can verify the
+            # surviving final host and the promoted version without re-deriving them.
+            $resultCandidateVersion = Get-SupervisorOptional -Object $result -Name 'candidateVersion'
+            if ($null -ne $resultCandidateVersion -and -not [string]::IsNullOrWhiteSpace([string]$resultCandidateVersion)) {
+                $job.candidateVersion = [string]$resultCandidateVersion
             }
+            $resultFinalHost = Get-SupervisorOptional -Object $result -Name 'finalHost'
+            if ($null -ne $resultFinalHost) { $job.finalHost = $resultFinalHost }
+
+            switch ($outcome) {
+                'continue' {
+                    $job.state = 'RUNNING'
+                    $job.terminal = $false
+                    $job.intervention = $false
+                    $job.interventionRequired = $false
+                    $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'CONTINUE' }
+                }
+                'success' {
+                    $job.state = if ($resultTerminalState) { [string]$resultTerminalState } else { 'SUCCEEDED' }
+                    $job.terminal = $true
+                    $job.intervention = $false
+                    $job.interventionRequired = $false
+                    $job.nextAction = if ($resultNextAction) { [string]$resultNextAction } else { 'NONE' }
+                    $job.recoverable = $false
+                }
+                'retry' {
+                    $job.state = 'RETRYABLE'
+                    $job.terminal = $false
+                    $job.intervention = $false
+                    $job.interventionRequired = $false
+                    $job.nextAction = 'RETRY'
+                }
+                'permanent' {
+                    $job.state = 'FAILED'
+                    $job.terminal = $true
+                    $job.intervention = $true
+                    $job.interventionRequired = $true
+                    $job.nextAction = 'INTERVENTION'
+                }
+                'attention' {
+                    $job.state = 'ATTENTION'
+                    $job.terminal = $true
+                    $job.intervention = $true
+                    $job.interventionRequired = $true
+                    $job.nextAction = 'INTERVENTION'
+                    $job.recoverable = $true
+                    $job.deliveryGuarantee = 'at-least-once'
+                }
+                'unacknowledged' {
+                    $job.state = 'ATTENTION'
+                    $job.terminal = $false
+                    $job.intervention = $true
+                    $job.interventionRequired = $true
+                    $job.nextAction = 'RECOVER'
+                    $job.recoverable = $true
+                    $job.deliveryGuarantee = 'at-least-once'
+                }
+            }
+            $job.revision = [int]$job.revision + 1
+            Write-SupervisorJobFile -Path $path -Job $job
+            return $job
+        } finally {
+            Exit-SupervisorMutex -Mutex $finalMutex
         }
-        $job.revision = [int]$job.revision + 1
-        Write-SupervisorJobFile -Path $path -Job $job
-        return $job
     } finally {
-        Exit-SupervisorMutex -Mutex $mutex
+        Exit-SupervisorProfileLease -Lease $lease
     }
 }
 

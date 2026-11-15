@@ -18,9 +18,16 @@ function Add-TestPostcheck {
         note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $true
         durationMs = 1; error = $null; stdoutTail = $null; stderrTail = $null
         hostExecutable = 'C:\fixture\dsh.cmd'
+        hostProbe = [pscustomobject]@{
+            schemaVersion = 1; kind = 'host-rpc'; ok = $true; status = 'passed'
+            endpoint = 'pluginInventory/list'; durationMs = 1; entryCount = 1; activeCount = 1
+            entries = @([pscustomobject]@{ entryId = 'demo'; moduleName = 'demo'; enabled = $true; fiberPhase = 'active' })
+            error = $null
+        }
     }
     $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
-        -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'test' -AttemptId 'pc-transaction'
+        -Gate $gate -HostVersion '0.2.1-rc.2' -HostSource 'test' -AttemptId 'pc-transaction' `
+        -RequireToolProbe -ToolProbe (Get-TestReportToolProbe -Record $Record)
     return (Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $journal)
 }
 
@@ -34,6 +41,7 @@ function Set-VerifiedFixture {
         schemaVersion = 3; txnId = $Record.txnId; profile = $Record.profile
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $ready; verificationLevel = $level
+        toolProbe = New-TestToolProbeMatrix -Record $Record -LivePath $live
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidence) + "`n")
     return (Complete-AutoUpgradeVerification -Record $Record -JournalPath $journal `
@@ -147,6 +155,7 @@ try {
         schemaVersion = 3; txnId = $txn.txnId; profile = $txn.profile
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $txn -LivePath $live
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $mainEvidence) + "`n")
     $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journal -ReadyToPromote $true `

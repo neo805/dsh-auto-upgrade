@@ -49,6 +49,7 @@ function New-VerifiedReadyRecord {
         schemaVersion = 3; txnId = $TxnId; profile = $Profile
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $record -LivePath $live
     }
     $reportPath = Join-Path $data "reports\$TxnId-verification.json"
     Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")

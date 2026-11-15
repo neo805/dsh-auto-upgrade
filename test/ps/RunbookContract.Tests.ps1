@@ -32,13 +32,21 @@ Assert-Match $gatesScript 'CORE_BUNDLE_SKIPPED' 'core dump gate hard-fails skipp
 Assert-True (-not $decision.Contains('可开「版本豁免」')) 'decision: unsupported version exemption is removed'
 Assert-True (-not $decision.Contains('静态 import 的官方导出是否还在')) 'decision: export/API diff is not overclaimed'
 Assert-Match $decision '当前未实现导出符号 API diff' 'decision: G1 states its real limit'
-Assert-True (-not $decision.Contains('## G5 候选 A/B')) 'decision: G5 is not presented as tool-level A/B'
-Assert-Match $decision '工具级 A/B 属 M1 范围' 'decision: paused A/B scope is explicit'
+Assert-Match $decision 'tool-ab-v1|工具级 A/B' 'NEXT-STAGE: decision table documents the real tool A/B gate'
+Assert-True (-not $decision.Contains('工具级 A/B 属 M1 范围')) 'NEXT-STAGE: tool A/B is no longer documented as paused future work'
 
-Assert-True (-not $report.Contains('probeSuite.version=2')) 'report-format: suite version is current'
-Assert-Match $report 'probeSuite.version=4' 'report-format: candidate suite v4 is documented'
+Assert-True (-not $report.Contains('probeSuite.version=4')) 'NEXT-STAGE: boot-only suite v4 is not a current acceptance claim'
+Assert-Match $report 'probeSuite.version=5' 'NEXT-STAGE: candidate suite v5 is documented'
+Assert-Match $report 'tool-ab-v1' 'NEXT-STAGE: raw tool A/B evidence is documented'
 Assert-Match $report 'live-base 为 3' 'report-format: live-base suite v3 is documented'
 Assert-Match $report 'hostIdentityDigest' 'report-format: verification host binding is documented'
+
+Assert-Match $apply 'modelInvocable:\s*false' 'NEXT-STAGE: apply remains user-invoked rather than model-invocable'
+Assert-Match $apply 'WebSession\.Acceptance\.ps1' 'NEXT-STAGE: runbook includes the model-driven Web session acceptance'
+Assert-Match $apply 'session/create' 'NEXT-STAGE: runbook uses a real session RPC rather than only HTTP/pluginInventory'
+Assert-Match $apply 'skills/list' 'NEXT-STAGE: runbook verifies model-visible skills'
+Assert-Match $apply 'committed-degraded' 'NEXT-STAGE: runbook distinguishes an explicitly degraded success'
+Assert-Match $apply '人工.{0,20}Web.{0,20}会话|Web.{0,20}会话.{0,20}人工' 'NEXT-STAGE: human review of Web sessions gates Desktop'
 
 if ($script:Failures.Count -gt 0) {
     Write-Host "FAIL runbook-contract: $($script:Failures.Count)/$($script:Assertions) assertions failed" -ForegroundColor Red

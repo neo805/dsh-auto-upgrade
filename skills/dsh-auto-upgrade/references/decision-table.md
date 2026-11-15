@@ -60,11 +60,13 @@
 
 ## G5 候选验证（当前实现）
 
-当前实现是**形状检查 + dump + 隔离 boot + 宿主 inventory + 内容指纹**，不是工具/槽位
-A/B 探针矩阵；inventory 只证明 bundle 已挂载。
-工具级 A/B 属 M1 范围；矩阵/证据与真实宿主 transport 已实现，并在测试影子完成
-`markitdown` 双宿主 A/B，但尚未接入 Postcheck，也未在 promoted core candidate 上运行；
-报告不得把测试影子结果或 inventory 写成 promoted-candidate live A/B。
+当前实现是**形状检查 + dump + 隔离 boot + 宿主 inventory + 内容指纹 + 工具级 A/B**。
+工具级 A/B（`tool-ab-v1`）先在变更前的宿主上跑同一套工具矩阵，再在候选宿主上跑同一
+矩阵；每个工具只执行一次，协议在首次调用前按能力一次性选定，执行失败不重试。
+矩阵以 `argumentsHash` 记录参数而不泄露原始参数，报告用 `toolProbe` 与
+`toolProbeHash` 冻结原始证据，Postcheck 的 v5 attestation 会把矩阵纳入 `planHash`。
+inventory 只证明 bundle 已挂载；报告不得把测试影子结果或 inventory 写成
+promoted-candidate live A/B，只有 v5 原始矩阵才可作为工具级证据。
 
 | 现象 | 判定 |
 |---|---|

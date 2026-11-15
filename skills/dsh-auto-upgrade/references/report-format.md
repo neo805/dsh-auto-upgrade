@@ -73,9 +73,15 @@ JSON 侧同一份数据，字段：
   `candidate` 字段记录内容 hash、文件数与总字节数；它只约束提升前的候选，激活后的运行期
   `settings.yaml` 由 ownership-v1 容纳。`candidate-content-v1` 的非终态记录不能 finalize
   或提升，必须重新 Verify；这不是内容篡改。v4 记录仍可读取和恢复：缺省 `kind=upgrade`、
-  `attestations=[]`；v4 promoted 可在补 passed Postcheck 后 Commit，但不能绕过健康门。
+  `attestations=[]`；v4 promoted 仍可恢复或回滚，但升级方向的新 Commit 必须有 v5 工具
+  证据，不能只凭 boot-only 证据越过健康门。
+- 升级报告必须冻结 `toolProbe`（`tool-ab-v1` 完整矩阵）与 `toolProbeHash`；`sceneA` 绑定
+  Verify 时 live 内容指纹，`sceneB` 绑定候选内容指纹（staged 候选用 `candidateSourceContentHash`
+  记录提升前的字节）。没有矩阵的 fresh install 只能停在 `rehearsed`，由 Switch 在首次
+  rename 前用 `Set-AutoUpgradeStagedToolEvidence` 补证据后才允许提升。
 - Revert 报告使用同一报告 schema，`mode=revert`、`sourceTxnId` 必须与事务的
-  `kind=revert` / `revertOf` 一致；它证明源现场已验证，不代表已通过工具级 A/B。
+  `kind=revert` / `revertOf` 一致；创建 Revert 事务时矩阵可延后，但 Promote/Postcheck/Commit
+  仍必须补齐 `tool-ab-v1` 矩阵并以 `sceneB` 绑定被恢复的候选字节。
 
 任一条件不满足都拒绝提升。失败报告固定 `verificationLevel=failed`，不得保留
 `verified` / `rehearsed`。
@@ -86,13 +92,15 @@ Postcheck 不是只存在于 CLI 返回值。它必须落一份机器 attestatio
 `attestations[]` 以 `path + sha256` 引用。至少校验：
 
 - `schemaVersion=1`、`type=postcheck`、`scene` 与本次用途一致（Commit 用
-  `live-candidate`，回滚后用 `live-base`）、`probeSuite.id=boot-web-v1`；candidate 为
-  `probeSuite.version=4`，live-base 为 3；
+  `live-candidate`，回滚后用 `live-base`）；升级 candidate 的 `probeSuite.id=tool-ab-v1`、
+  `probeSuite.version=5`，live-base 为 3（`probeSuite.id=boot-web-v1`）；
 - `txnId` / `profile` 与当前事务一致；
 - `result.status=passed`，且 `gateOk` 是真正的 JSON boolean `true`（字符串/数字不算）；
 - 带 token 的启动 URL 必须得到 HTTP 200 且 marker=true；401 只允许用于无 token 降级探针；
-- v4 candidate 的 raw evidence 必须含 `hostProbe.schemaVersion=1`、`kind=host-rpc`、
+- candidate 的 raw evidence 必须含 `hostProbe.schemaVersion=1`、`kind=host-rpc`、
   `ok=true`、`status=passed` 和 entries 数组；inventory 只证明挂载，不证明工具可调用；
+  v5 还必须含原始 `gate.toolProbe` 矩阵，且 `probeSuite.planHash` 与矩阵重新计算结果一致；
+  没有矩阵的 boot-only 证据不得用于升级方向的 Commit。
 - `artifactIdentity.liveOwnership` 与当前 live 重算值一致，并等于该场景要求的 transaction
   ownership（候选场景用 `candidateOwnershipFingerprint`，回滚场景用
   `baseOwnershipFingerprint`）；

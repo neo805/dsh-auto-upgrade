@@ -155,7 +155,8 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [AllowNull()]$Report,
-        [switch]$BindOnly
+        [switch]$BindOnly,
+        [switch]$AllowMissingToolMatrix
     )
     $problems = [System.Collections.Generic.List[string]]::new()
     if ($null -eq $Report) {
@@ -264,6 +265,15 @@ function Get-AutoUpgradeVerificationEvidenceProblems {
     if ([string]::IsNullOrWhiteSpace($recordLevel)) { $recordLevel = [string]$Record.phase }
     if ($reportLevel -cne $recordLevel) {
         $problems.Add("verification report level '$reportLevel' does not match '$recordLevel'")
+    }
+    # A *verified* report is promotable only when it carries the pre-change tool A/B matrix
+    # that was frozen before the switch and that names this transaction's candidate. A
+    # rehearsal (fresh-install path, whose candidate bytes did not exist when the matrix was
+    # produced) is explicitly not promotable, so it is not failed for lacking the matrix.
+    if ($reportLevel -eq 'verified' -and -not $AllowMissingToolMatrix) {
+        foreach ($toolProblem in @(Get-AutoUpgradeToolAbCommitProblems -Record $Record -Report $Report)) {
+            $problems.Add([string]$toolProblem)
+        }
     }
 
     $kind = [string](Get-RecordField -Record $Record -Name 'kind')
@@ -745,6 +755,18 @@ function New-AutoUpgradeRevertTransaction {
             validatedAt                        = $Now
         }
         $record.target = $SourceRecord.target
+        if ($targetKind -eq 'core') {
+            # A revert's post-switch host is the base core the source verified, not the
+            # candidate that source promoted. Bind that identity so the revert Postcheck
+            # and Commit compare against the artifact actually restored.
+            $baseIdentity = Get-RecordField -Record $SourceRecord -Name 'verificationHostIdentity'
+            $baseDigest = [string](Get-RecordField -Record $SourceRecord -Name 'verificationHostIdentityDigest')
+            if ($null -eq $baseIdentity -or [string]::IsNullOrWhiteSpace($baseDigest)) {
+                throw 'revert source has no verified base host identity; re-run Verify on the source transaction'
+            }
+            $record.promotionHostIdentity = $baseIdentity
+            $record.promotionHostIdentityDigest = $baseDigest
+        }
         Add-Step -Record $record -Name 'revert-source'
         Save-Record -Record $record
         return $record
@@ -906,7 +928,8 @@ function Update-AutoUpgradeVerificationEvidence {
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$JournalPath,
         [Parameter(Mandatory = $true)][string]$ReportPath,
-        [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash
+        [Parameter(Mandatory = $true)][ValidatePattern('^[0-9a-f]{64}$')][string]$ReportHash,
+        [switch]$DeferToolMatrix
     )
     if ([int](Get-RecordField -Record $Record -Name 'schemaVersion') -ne $script:CurrentSchemaVersion) {
         throw 'verification: transaction schema is not current'
@@ -921,7 +944,7 @@ function Update-AutoUpgradeVerificationEvidence {
         throw 'verification: final evidence report hash does not match'
     }
     $report = Get-JsonFile -Path $ReportPath
-    $reportProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report)
+    $reportProblems = @(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report -AllowMissingToolMatrix:([bool]$DeferToolMatrix))
     if ($reportProblems.Count -gt 0) {
         throw "verification: final evidence report disagrees with the finalized transaction: $($reportProblems -join '; ')"
     }
@@ -935,6 +958,61 @@ function Update-AutoUpgradeVerificationEvidence {
     return $Record
 }
 
+function Set-AutoUpgradeStagedToolEvidence {
+    <#
+    .SYNOPSIS  Attach the pre-change tool A/B matrix to a rehearsed (fresh-install) verification.
+    .DESCRIPTION  A fresh install cannot freeze a candidate matrix before the package exists.
+                  The install path therefore ends `rehearsed`; the matrix is produced once the
+                  staged candidate is on disk and attached here, immediately before the first
+                  rename. Scene A must name the current live profile, scene B the staged
+                  candidate, so the promotion still compares the same two artifacts.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$JournalPath,
+        [Parameter(Mandatory = $true)][string]$ToolProbePath
+    )
+    if ([string]$Record.phase -cne 'rehearsed') {
+        throw "verification: phase '$($Record.phase)' cannot accept staged tool evidence"
+    }
+    if (-not (Test-Path -LiteralPath $ToolProbePath -PathType Leaf)) {
+        throw "verification: tool A/B report '$ToolProbePath' is missing"
+    }
+    $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')
+    $reportHash = [string](Get-RecordField -Record $Record -Name 'reportHash')
+    if ([string]::IsNullOrWhiteSpace($reportPath) -or -not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+        throw 'verification: rehearsed transaction has no verification report to extend'
+    }
+    if ([string]::IsNullOrWhiteSpace($reportHash) -or (Get-FileHashHex -Path $reportPath) -cne $reportHash) {
+        throw 'verification: rehearsed verification report hash does not match the transaction'
+    }
+    $raw = Get-JsonFile -Path $ToolProbePath
+    if ($null -eq $raw) { throw 'verification: tool A/B report is empty' }
+    $evidence = ConvertTo-ToolProbeEvidence -Report $raw
+    $liveHash = [string](Get-ProfileContentFingerprint -ProfilePath ([string]$Record.livePath)).hash
+    if ([string]$evidence.sceneA.candidateHash -cne $liveHash) {
+        throw 'verification: tool A/B scene A candidateHash does not match the live profile'
+    }
+    if ([string]$evidence.sceneB.candidateHash -cne [string]$Record.candidateContentFingerprint) {
+        throw 'verification: tool A/B scene B candidateHash does not match the staged candidate'
+    }
+    $report = Get-JsonFile -Path $reportPath
+    $report['toolProbe'] = $evidence
+    $report['toolProbeHash'] = Get-FileHashHex -Path $ToolProbePath
+    $report['candidateSourceContentHash'] = [string]$Record.candidateContentFingerprint
+    $report['verificationLevel'] = 'verified'
+    $report['readyToPromote'] = $true
+    $report['evidenceComplete'] = $true
+    Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")
+    $finalHash = Get-FileHashHex -Path $reportPath
+    $Record.verificationLevel = 'verified'
+    $Record.readyToPromote = $true
+    $Record.evidenceComplete = $true
+    $Record.phase = 'verified'
+    $Record = Update-AutoUpgradeVerificationEvidence -Record $Record -JournalPath $JournalPath -ReportPath $reportPath -ReportHash $finalHash
+    Add-JournalEntry -Path $JournalPath -Phase $Record.phase -Target $Record.txnId -Op 'verify.staged-tool-evidence' -Ok $true -Detail @{ toolProbeHash = [string]$report['toolProbeHash'] }
+    return $Record
+}
 function Test-AutoUpgradeDurableFinalization {
     <#
     .SYNOPSIS  Decide finalization from the persisted record and report, not a caller-local flag.
@@ -956,7 +1034,10 @@ function Test-AutoUpgradeDurableFinalization {
         if (-not (Test-Path -LiteralPath $reportPath -PathType Leaf)) { return $false }
         if ((Get-FileHashHex -Path $reportPath) -cne $reportHash) { return $false }
         $report = Get-JsonFile -Path $reportPath
-        return (@(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report).Count -eq 0)
+        # A revert is created with its tool matrix deferred until the operator attaches the
+        # pre-change A/B run; that deferred state is still durable, trustworthy evidence.
+        $defer = [string](Get-RecordField -Record $Record -Name 'kind') -eq 'revert'
+        return (@(Get-AutoUpgradeVerificationEvidenceProblems -Record $Record -Report $report -AllowMissingToolMatrix:$defer).Count -eq 0)
     } catch {
         return $false
     }
@@ -1914,6 +1995,54 @@ function Invoke-RollbackTransaction {
     }
 }
 
+function Get-AutoUpgradeToolAbCommitProblems {
+    <#
+    .SYNOPSIS  Prove the verification report itself carries the pre-change tool A/B matrix.
+    .DESCRIPTION  A tool-attested postcheck (suite v5) says the live host was probed after the
+                  switch; it does not say the matrix was frozen before the switch. Commit
+                  additionally requires the verification report to name a complete tool A/B
+                  report whose scene B candidate hash is this transaction's candidate.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$Report
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    $kind = [string](Get-RecordField -Record $Record -Name 'kind')
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
+    # A revert restores a previously verified base artifact, but the upgrade must still prove
+    # the tool surface it is about to promote; the revert matrix names the restored candidate.
+    if ($null -eq $Report) {
+        $problems.Add('verification report is empty or unparsable')
+        return $problems.ToArray()
+    }
+    $tool = Get-RecordField -Record $Report -Name 'toolProbe'
+    if ($null -eq $tool) { $tool = Get-RecordField -Record $Report -Name 'toolAB' }
+    if ($null -eq $tool -or $tool -is [string]) {
+        $problems.Add('verification report has no pre-change tool A/B matrix (tool-ab-v1)')
+        return $problems.ToArray()
+    }
+    try {
+        $safe = ConvertTo-ToolProbeEvidence -Report $tool
+    } catch {
+        $problems.Add("verification report tool A/B matrix is invalid: $($_.Exception.Message)")
+        return $problems.ToArray()
+    }
+    # The matrix is produced before Verify boots the candidate, so it names the staged bytes.
+    # Verify records that identity separately when a boot writes runtime files into the profile;
+    # records without the field (manual evidence, reverts) bind to the frozen candidate.
+    $expected = [string](Get-RecordField -Record $Report -Name 'candidateSourceContentHash')
+    if ([string]::IsNullOrWhiteSpace($expected)) {
+        $expected = [string](Get-RecordField -Record $Record -Name 'candidateContentFingerprint')
+    }
+    if ([string]::IsNullOrWhiteSpace($expected)) {
+        $problems.Add('transaction candidate content fingerprint is missing; tool A/B matrix cannot bind the candidate')
+    } elseif ([string]$safe.sceneB.candidateHash -cne $expected) {
+        $problems.Add('verification report tool A/B scene B candidateHash does not match the transaction candidate')
+    }
+    return $problems.ToArray()
+}
+
 function Get-AutoUpgradeCommitPreflight {
     <#
     .SYNOPSIS  Shared first-Commit proof used by readiness and the executor.
@@ -1930,6 +2059,8 @@ function Get-AutoUpgradeCommitPreflight {
     $evidenceOk = $true
     $evaluationOk = $true
     $evidenceProblems = [System.Collections.Generic.List[string]]::new()
+    $kind = [string]$Record.kind
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
 
     $phase = [string]$Record.phase
     if ($phase -ne 'promoted') {
@@ -1970,6 +2101,26 @@ function Get-AutoUpgradeCommitPreflight {
             if (-not $health.ok) {
                 $evidenceOk = $false
                 foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
+            } else {
+                $latestSuite = [string](Get-RecordField -Record $health.reference -Name 'suiteId')
+                if ($latestSuite -cne 'tool-ab-v1') {
+                    $evidenceOk = $false
+                    $problem = "commit requires tool-ab-v1 pre-change A/B evidence; latest live-candidate attestation is '$latestSuite'"
+                    $evidenceProblems.Add($problem); $problems.Add($problem)
+                }
+                $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')
+                $verificationReport = $null
+                if (-not [string]::IsNullOrWhiteSpace($reportPath) -and (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+                    try { $verificationReport = Get-JsonFile -Path $reportPath } catch {
+                        $evidenceOk = $false
+                        $problem = "verification report cannot be read: $($_.Exception.Message)"
+                        $evidenceProblems.Add($problem); $problems.Add($problem)
+                    }
+                }
+                foreach ($toolProblem in @(Get-AutoUpgradeToolAbCommitProblems -Record $Record -Report $verificationReport)) {
+                    $evidenceOk = $false
+                    $evidenceProblems.Add([string]$toolProblem); $problems.Add([string]$toolProblem)
+                }
             }
         } catch {
             $evidenceOk = $false
@@ -2085,4 +2236,5 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeCommitPreflight'
     'Complete-Transaction'
     'Read-TransactionRecord'
+    'Set-AutoUpgradeStagedToolEvidence'
 )

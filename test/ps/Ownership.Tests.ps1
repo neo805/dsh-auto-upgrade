@@ -157,6 +157,7 @@ try {
         schemaVersion = 3; txnId = 'T1'; profile = 'demo'
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $txn -LivePath $live
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidenceFixture) + "`n")
     $evidenceHash = Get-FileHashHex -Path $evidencePath

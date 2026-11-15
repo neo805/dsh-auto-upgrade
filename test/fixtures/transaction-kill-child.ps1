@@ -18,10 +18,22 @@ $txn = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'demo' -LivePath $l
     -CandidatePath $candidate -Now (Get-Date).ToString('o') -TxnId 'KILL'
 $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journal
 $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
+$killSceneA = [ordered]@{ hostIdentity = 'kill-host-a'; candidateHash = (Get-ProfileContentFingerprint -ProfilePath $live).hash }
+$killSceneB = [ordered]@{ hostIdentity = 'kill-host-b'; candidateHash = [string]$txn.candidateContentFingerprint }
+$killProbe = [ordered]@{
+    id = 'kill-smoke'; tool = 'markitdown'; classification = 'pass'; veto = $false
+    warningReasons = @(); fixture = 'safe.txt'; arguments = [ordered]@{ fixture = 'safe.txt' }
+    sceneA = $killSceneA; sceneB = $killSceneB; durationMsA = 1; durationMsB = 1
+}
 $report = [ordered]@{
     schemaVersion = 3; txnId = 'KILL'; profile = 'demo'
     gatePassed = $true; finalized = $true; evidenceComplete = $true
     readyToPromote = $true; verificationLevel = 'verified'
+    toolProbe = [ordered]@{
+        schemaVersion = 1; kind = 'tool-ab-v1'; sceneA = $killSceneA; sceneB = $killSceneB
+        summary = [ordered]@{ total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0; preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0 }
+        probes = @($killProbe)
+    }
 }
 $reportPath = Join-Path $dataDir 'reports\kill-evidence.json'
 Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")
@@ -36,6 +48,19 @@ $null = Set-AutoUpgradeEntryFile -DshHome $DshHome -TxnId 'KILL' -Phase 'SWITCHI
 if ($Mode -like 'revert-*') {
     Invoke-Promote -Record $txn -JournalPath $journal
     $txn.phase = 'committed'
+    # A revert binds its post-switch identity to the base host that the source verified.
+    $baseDescriptor = [ordered]@{
+        executable      = Join-Path $DshHome 'bin\dsh.cmd'
+        version         = '1.1.0'
+        source          = 'kill-fixture'
+        packageJson     = Join-Path $live 'package.json'
+        packageRoot     = $live
+        nodeModulesRoot = (Split-Path -Parent $live)
+        node            = 'node'
+        pnpm            = 'pnpm'
+    }
+    $txn.verificationHostIdentity = Get-AutoUpgradeHostIdentity -HostDescriptor $baseDescriptor
+    $txn.verificationHostIdentityDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $baseDescriptor
     Write-TextAtomic -Path $txn.recordPath -Text ((ConvertTo-CanonicalJson -Value $txn) + "`n")
     $source = Read-TransactionRecord -Path $txn.recordPath
     $revertNow = (Get-Date).ToString('o')
@@ -44,11 +69,23 @@ if ($Mode -like 'revert-*') {
         -Now $revertNow -StateOwner 'KILL' -TxnId $t2Id
     $t2 = Set-AutoUpgradePhase -Record $t2 -Phase 'staged' -JournalPath $journal
     $t2 = Set-AutoUpgradeCandidateFingerprint -Record $t2
+    $t2SceneA = [ordered]@{ hostIdentity = 'kill-revert-a'; candidateHash = (Get-ProfileContentFingerprint -ProfilePath $live).hash }
+    $t2SceneB = [ordered]@{ hostIdentity = 'kill-revert-b'; candidateHash = [string]$t2.candidateContentFingerprint }
+    $t2Probe = [ordered]@{
+        id = 'kill-revert-smoke'; tool = 'markitdown'; classification = 'pass'; veto = $false
+        warningReasons = @(); fixture = 'safe.txt'; arguments = [ordered]@{ fixture = 'safe.txt' }
+        sceneA = $t2SceneA; sceneB = $t2SceneB; durationMsA = 1; durationMsB = 1
+    }
     $t2Report = [ordered]@{
         schemaVersion = 3; txnId = $t2Id; profile = 'demo'
         mode = 'revert'; sourceTxnId = 'KILL'; revertOf = 'KILL'
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = [ordered]@{
+            schemaVersion = 1; kind = 'tool-ab-v1'; sceneA = $t2SceneA; sceneB = $t2SceneB
+            summary = [ordered]@{ total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0; preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0 }
+            probes = @($t2Probe)
+        }
     }
     $t2ReportPath = Join-Path $dataDir 'reports\revert-kill-evidence.json'
     Write-TextAtomic -Path $t2ReportPath -Text ((ConvertTo-CanonicalJson -Value $t2Report) + "`n")

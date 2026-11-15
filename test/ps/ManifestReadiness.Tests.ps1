@@ -3,6 +3,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
@@ -40,7 +41,10 @@ function Convert-JsonSafe {
 
 function Invoke-ManifestVerify {
     param($Scenario)
-    $run = Invoke-Script @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $evidence = New-TestToolAbEvidence -DshHome $Scenario.home -LivePath $Scenario.live `
+        -CandidatePath $Scenario.candidate -Name ('manifest-' + (Split-Path -Leaf $Scenario.base))
+    $arguments = @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $run = Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $evidence -Name ('manifest-' + (Split-Path -Leaf $Scenario.base) + '-verify')
     $json = Convert-JsonSafe $run.json
     if ($run.code -ne 0) { throw "scenario verify failed: $($run.text)" }
     return $json

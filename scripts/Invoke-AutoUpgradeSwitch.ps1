@@ -27,7 +27,8 @@ param(
     [switch]$Commit,
     [switch]$Postcheck,
     [switch]$StagedActivation,
-    [string]$DshCommand
+    [string]$DshCommand,
+    [string]$ToolProbePath
 )
 
 $ErrorActionPreference = 'Stop'
@@ -202,9 +203,58 @@ function Invoke-PostcheckEvidence {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$JournalPath,
-        [switch]$StagedActivation
+        [switch]$StagedActivation,
+        [string]$ToolProbePath
     )
     $descriptor = Resolve-SwitchHostDescriptor
+    $kind = [string]$Record.kind
+    if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
+    # Pre-change tool A/B evidence is bound to this transaction's candidate. A postcheck
+    # without it would produce a boot-only attestation that can never authorize Commit,
+    # so refuse before starting any probe process. Revert transactions carry the matrix
+    # for the restored base artifact on the same terms as an upgrade.
+    $toolProbe = $null
+    if (-not [string]::IsNullOrWhiteSpace($ToolProbePath)) {
+        if (-not (Test-Path -LiteralPath $ToolProbePath -PathType Leaf)) {
+            throw "pre-change tool A/B evidence '$ToolProbePath' was not found"
+        }
+        $toolProbeReport = Get-JsonFile -Path $ToolProbePath
+        if ($null -eq $toolProbeReport) { throw "pre-change tool A/B evidence '$ToolProbePath' is empty" }
+        $toolProbe = ConvertTo-ToolProbeEvidence -Report $toolProbeReport
+    } else {
+        # Standalone postcheck on an N1 transaction reuses the exact matrix frozen into
+        # the verified report; the pre-N1 record schema cannot prove it ever had one.
+        $schema = 0
+        [void][int]::TryParse([string]$Record.schemaVersion, [ref]$schema)
+        if ($schema -lt 5) {
+            throw 'postcheck requires pre-change tool A/B evidence (re-run with -ToolProbePath)'
+        }
+        $reportPath = [string]$Record.reportPath
+        if ([string]::IsNullOrWhiteSpace($reportPath) -or -not (Test-Path -LiteralPath $reportPath -PathType Leaf)) {
+            throw "postcheck requires pre-change tool A/B evidence: verification report '$reportPath' was not found"
+        }
+        $verifiedReport = Get-JsonFile -Path $reportPath
+        $frozen = if ($verifiedReport.Contains('toolProbe')) { $verifiedReport['toolProbe'] } elseif ($verifiedReport.Contains('toolAB')) { $verifiedReport['toolAB'] } else { $null }
+        if ($null -eq $frozen -or $frozen -is [string]) {
+            throw 'postcheck requires pre-change tool A/B evidence: the verification report has no tool matrix'
+        }
+        $toolProbe = ConvertTo-ToolProbeEvidence -Report $frozen
+    }
+    if ($null -ne $toolProbe) {
+        # The matrix names the staged candidate bytes captured before Verify boots it. A boot
+        # may write runtime files (settings.yaml) into the profile, so the frozen record
+        # fingerprint can legitimately differ; the report records the staged identity.
+        $expectedCandidateHash = [string]$Record.candidateContentFingerprint
+        $recordReportPath = [string]$Record.reportPath
+        if (-not [string]::IsNullOrWhiteSpace($recordReportPath) -and (Test-Path -LiteralPath $recordReportPath -PathType Leaf)) {
+            $recordReport = Get-JsonFile -Path $recordReportPath
+            $stagedHash = if ($recordReport.Contains('candidateSourceContentHash')) { [string]$recordReport['candidateSourceContentHash'] } else { '' }
+            if (-not [string]::IsNullOrWhiteSpace($stagedHash)) { $expectedCandidateHash = $stagedHash }
+        }
+        if ([string]$toolProbe.sceneB.candidateHash -cne $expectedCandidateHash) {
+            throw 'pre-change tool A/B scene B candidateHash does not match this transaction candidate'
+        }
+    }
     $attemptId = 'pc-' + (Get-ShortHash -Text ("$($Record.txnId)|$([guid]::NewGuid())|$((Get-Date).ToString('o'))") -Length 16)
     # Intent is durable before the probe side effect: a crash cannot leave an unexplained attempt.
     $Record = Add-SwitchStep -Record $Record -Name 'postcheck-intent' -Fields @{
@@ -243,12 +293,27 @@ function Invoke-PostcheckEvidence {
         $gate.error = "staged activation failed bundles: $(@($staged.Result.failed) -join ', ')"
     }
     if ($null -ne $descriptor -and -not [string]::IsNullOrWhiteSpace([string]$descriptor.executable)) {
-        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
-            -Gate $gate -HostDescriptor $descriptor -AttemptId $attemptId -Scene 'live-candidate' -RequireHostProbe
+        $attestationParams = @{
+            Record = $Record; DshHome = $resolvedHome; Gate = $gate; HostDescriptor = $descriptor
+            AttemptId = $attemptId; Scene = 'live-candidate'; RequireHostProbe = $true
+        }
+        if ($null -ne $toolProbe) {
+            $attestationParams['RequireToolProbe'] = $true
+            $attestationParams['ToolProbe'] = $toolProbe
+        }
+        $reference = Write-AutoUpgradePostcheckAttestation @attestationParams
     } else {
         $dshInfo = Get-DshVersion -DshHome $resolvedHome
-        $reference = Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $resolvedHome `
-            -Gate $gate -HostVersion $dshInfo.version -HostSource $dshInfo.source -AttemptId $attemptId -Scene 'live-candidate' -RequireHostProbe
+        $attestationParams = @{
+            Record = $Record; DshHome = $resolvedHome; Gate = $gate
+            HostVersion = $dshInfo.version; HostSource = $dshInfo.source
+            AttemptId = $attemptId; Scene = 'live-candidate'; RequireHostProbe = $true
+        }
+        if ($null -ne $toolProbe) {
+            $attestationParams['RequireToolProbe'] = $true
+            $attestationParams['ToolProbe'] = $toolProbe
+        }
+        $reference = Write-AutoUpgradePostcheckAttestation @attestationParams
     }
     $updated = Add-AutoUpgradeAttestationReference -Record $Record -Reference $reference -JournalPath $JournalPath
     # Raw + main + tx reference + fresh validator all describe one attempt. The probe result
@@ -592,7 +657,9 @@ try {
                     error = "standalone Postcheck requires phase 'promoted'; current phase is '$($record.phase)'"
                 }) 2
         }
-        $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation
+        $expectedFailureCode = 2
+        $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation -ToolProbePath $ToolProbePath
+        $expectedFailureCode = 1
         $stateChanged = $true
         $record = $post.Record
         if (-not $post.Ok) {
@@ -639,6 +706,20 @@ try {
             }) 0
     }
 
+    # A fresh install ends `rehearsed`: the candidate did not exist before Verify, so its
+    # pre-change tool matrix can only be captured once the staged bytes exist. Accept it
+    # here, immediately before the first rename, then promote normally.
+    if ([string]$record.phase -eq 'rehearsed') {
+        if ([string]::IsNullOrWhiteSpace($ToolProbePath)) {
+            Write-Result ([ordered]@{
+                    ok = $false; phase = [string]$record.phase; txnId = $TxnId
+                    status = 'tool-probe-required'; reasonCode = 'TOOL_PROBE_REQUIRED'
+                    error = 'promotion requires pre-change tool A/B evidence (Invoke-AutoUpgradeSwitch.ps1 -Confirm -ToolProbePath)'
+                }) 2
+        }
+        $record = Set-AutoUpgradeStagedToolEvidence -Record $record -JournalPath $journalPath -ToolProbePath $ToolProbePath
+        $record = Read-TransactionRecord -Path $record.recordPath
+    }
     # -Confirm: promote, optionally postcheck, roll back automatically on failure.
     $switchEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $TxnId -Phase "SWITCHING（$TxnId）" `
         -Summary "即将执行两次 rename 提升事务 $TxnId。若本文件之后进程中断，生产目录可能停在 rename 之间。" `
@@ -658,7 +739,9 @@ try {
 
     $postcheckEvidence = $null
     if ($Postcheck) {
-        $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation
+        $expectedFailureCode = 2
+        $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation -ToolProbePath $ToolProbePath
+        $expectedFailureCode = 1
         $stateChanged = $true
         $record = $postcheckEvidence.Record
         if (-not $postcheckEvidence.Ok) {

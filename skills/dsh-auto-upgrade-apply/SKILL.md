@@ -133,16 +133,31 @@ inventory、fixture 结果或 Postcheck 表述成“已通过真实工具级 A/B
 ## v0.3 当前实现边界
 
 包外 `Invoke-AutoUpgradeSupervisor.ps1` 已以 `queue/<txnId>/job.json` 持久化任务，
-`AutoUpgrade.Supervisor.psm1` 提供 revision、lease/fencing、heartbeat、终态幂等和
-ATTENTION 对账；生产 scan/switch handler 尚未接入，当前只有 `noop`/测试 fixture。
-`AutoUpgrade.ProfileActivation.psm1` 可原子提交/恢复 live `cordis.patch.yml` 的受管禁用块，
-但尚未由生产 Switch 调用。
+`AutoUpgrade.Supervisor.psm1` 提供 revision、lease/fencing、profile 互斥、heartbeat、
+终态幂等和 ATTENTION 对账。生产 `-Kind live` 直接从事务 journal 取候选与回退字节，
+只接受 `phase=promoted` 的 core 事务；未知 handler 结果落 durable ATTENTION，不会被
+下一个 worker 当成成功。`AutoUpgrade.ProfileActivation.psm1` 原子提交/恢复 live
+`cordis.patch.yml` 的受管禁用块，由 live 激活路径调用。
 
 原子提升段仍只 rename；首次新 core 启动时第三方插件（含自身）全禁用，平台 keep-list 除外。
 `AutoUpgrade.LiveActivation.psm1` 已实现注入式 stop→commit→start→probe 与
-baseline/batch/final 失败分层；正常 Web 宿主 adapter 已实现并通过隔离真实 Web live
-验收，但尚未接入生产 Switch 的默认路径。检测到用户手工宿主时只记录
-`CONCURRENT_HOST_DETECTED`，不杀进程、不盲回滚。现有 `-StagedActivation` 仍只是候选
-port-0 探针，不能替代 live AC-6 闭环。工具级 A/B 已有真实宿主 transport：`host-probe`
-创建 scoped agent 执行工具，并在测试影子完成双宿主 A/B；但它尚未接入 Postcheck，也未在
-promoted core candidate 上运行，不能据此宣称 promoted-candidate live A/B。
+baseline/batch/final 失败分层；Web 宿主 adapter 负责停止证明、启停、RPC 探针、回滚和
+并发宿主检测。检测到用户手工宿主时只记录 `CONCURRENT_HOST_DETECTED`，不杀进程、不盲
+回滚；停机无法证明时冻结在 ATTENTION，不启动替代宿主。工具级 A/B 已接入 Postcheck：
+`host-probe` 在真实宿主上执行同一矩阵，`tool-ab-v1` suite v5 冻结原始证据并把矩阵纳入
+`planHash`；没有矩阵的候选不能 Promote/Commit。工具协议在首次执行前一次性选定，执行
+失败不换协议重试。
+## Web 实机会话验收（人工过目后才进入 Desktop）
+
+1. 先由 `Invoke-AutoUpgradeScan.ps1` 只读扫描，记录可升级插件与 DSH 版本。
+2. 用 `test/ps/WebSession.Acceptance.ps1 -Confirm -Scenario scan -StartupLogPath <web 日志> -DshHome <home>`
+   附加到现有 loopback Web 宿主：它通过 `session/create`、`skills/list`、可选
+   `session/selectModel` 与一次 `session/prompt` 投递只读扫描，并要求产生新的扫描报告、
+   Markdown 与 journal 条目。
+3. 升级方向必须有 v5 证据：`tool-ab-v1`、`probeSuite.version=5`、矩阵 hash 与
+   `planHash` 全部匹配；只有 `committed` 或显式隔离后的 `committed-degraded` 允许
+   继续。`attention`、`rolled-back`、`failed`、超时一律失败，不允许改判。
+4. `WebLive.Acceptance.ps1 -RealWeb -AllowedRoot <$env:TEMP 下> -TransactionRecordPath <事务>`
+   启动隔离 Web 宿主完成真实激活，终态后保留最终宿主 PID/RPC/启用集合证据供人工复查。
+5. 人工逐条过目上述 Web 会话记录与 WebLive 证据；确认符合预期后，才允许在 Desktop
+   生产环境手动发起升级。Desktop 升级只能由用户手动发起，升级后的 Web 作为兜底。

@@ -44,6 +44,7 @@ function New-VerifiedCommitFixture {
         schemaVersion = 3; txnId = $Name; profile = 'demo'
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $record -LivePath $live
     }
     $reportPath = Join-Path $data "reports\$Name-verification.json"
     Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")
@@ -68,7 +69,8 @@ function New-PromotedCommitFixture {
         }
     }
     $reference = Write-AutoUpgradePostcheckAttestation -Record $fixture.Record -DshHome $fixture.Home `
-        -Gate $gate -HostDescriptor $hostDescriptor -AttemptId "pc-$Name"
+        -Gate $gate -HostDescriptor $hostDescriptor -AttemptId "pc-$Name" `
+        -RequireToolProbe -ToolProbe (Get-TestReportToolProbe -Record $fixture.Record)
     $fixture.Record = Add-AutoUpgradeAttestationReference -Record $fixture.Record -Reference $reference -JournalPath $fixture.Journal
     return $fixture
 }

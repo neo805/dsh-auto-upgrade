@@ -3,6 +3,10 @@
 # This launcher exits after detaching the worker. The worker imports
 # AutoUpgrade.Supervisor.psm1 and owns queue/<txnId>/job.json. It never accepts
 # web tokens/cookies and persists intervention evidence for the next scan.
+#
+# Durable identity: the queue record, not the launcher's command line, is the
+# source of truth. Resume restores profile/kind/payload from job.json, so an
+# omitted -Kind cannot silently downgrade a live intent to the noop fixture.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$QueueRoot,
@@ -13,6 +17,8 @@ param(
     [string]$DshCommand,
     [string]$CandidatePackageRoot,
     [string]$FixtureProfile,
+    [string]$TransactionRecordPath,
+    [string]$ProfilePath,
     [int]$TimeoutSeconds = 1800,
     [string]$Kind = 'noop',
     [string]$FixtureMode,
@@ -31,25 +37,201 @@ $webAdapterModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.WebHostAdapter.psm1
 $gatesModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1'
 $coreModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1'
 
+function Get-SupervisorJobRecord {
+    $path = Join-Path (Join-Path (Join-Path ([System.IO.Path]::GetFullPath($QueueRoot)) 'queue') $TxnId) 'job.json'
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return $null }
+    try {
+        return (Get-Content -LiteralPath $path -Raw | ConvertFrom-Json -AsHashtable)
+    } catch {
+        throw "supervisor: job.json for '$TxnId' is not readable: $($_.Exception.Message)"
+    }
+}
+
+function Get-SupervisorPayloadValue {
+    param([object]$Job, [string]$Name)
+    if ($null -eq $Job) { return $null }
+    if ($Job -is [System.Collections.IDictionary]) {
+        if (-not $Job.Contains('payload') -or $null -eq $Job['payload']) { return $null }
+        $payload = $Job['payload']
+        if ($payload -is [System.Collections.IDictionary]) {
+            if ($payload.Contains($Name)) { return $payload[$Name] }
+            return $null
+        }
+        $property = $payload.PSObject.Properties[$Name]
+        if ($null -ne $property) { return $property.Value }
+        return $null
+    }
+    return $null
+}
+
+function Build-SupervisorPayload {
+    $payload = @{
+        fixtureMode          = $FixtureMode
+        candidatePackageRoot = $CandidatePackageRoot
+        fixtureProfile       = $FixtureProfile
+        transactionRecordPath = $TransactionRecordPath
+        profilePath          = $ProfilePath
+        dshHome              = $DshHome
+        dshCommand           = $DshCommand
+        timeoutSeconds       = $TimeoutSeconds
+    }
+    # Optional routing hints must be absent, not null: a resumed worker rebuilds the
+    # payload and the durable identity check compares it value for value.
+    if ([string]::IsNullOrWhiteSpace($TransactionRecordPath)) { $payload.Remove('transactionRecordPath') }
+    if ([string]::IsNullOrWhiteSpace($ProfilePath)) { $payload.Remove('profilePath') }
+    return $payload
+}
+
 function Invoke-SupervisorWorker {
     param([switch]$SingleStep)
 
-    $payload = @{
-        fixtureMode         = $FixtureMode
-        candidatePackageRoot = $CandidatePackageRoot
-        fixtureProfile      = $FixtureProfile
-        dshCommand          = $DshCommand
-        timeoutSeconds      = $TimeoutSeconds
+    # The durable record wins over CLI defaults: a resumed worker must execute the
+    # intent that was persisted, not the launcher's ambient parameters.
+    $persisted = Get-SupervisorJobRecord
+    if ($null -ne $persisted) {
+        $script:Kind = [string]$persisted.kind
+        $script:Profile = [string]$persisted.profile
+        $payloadHome = Get-SupervisorPayloadValue -Job $persisted -Name 'dshHome'
+        if ($null -ne $payloadHome) { $script:DshHome = [string]$payloadHome }
+        $payloadDsh = Get-SupervisorPayloadValue -Job $persisted -Name 'dshCommand'
+        if ($null -ne $payloadDsh) { $script:DshCommand = [string]$payloadDsh }
+        $payloadCandidate = Get-SupervisorPayloadValue -Job $persisted -Name 'candidatePackageRoot'
+        if ($null -ne $payloadCandidate) { $script:CandidatePackageRoot = [string]$payloadCandidate }
+        $payloadFixture = Get-SupervisorPayloadValue -Job $persisted -Name 'fixtureProfile'
+        if ($null -ne $payloadFixture) { $script:FixtureProfile = [string]$payloadFixture }
+        $payloadMode = Get-SupervisorPayloadValue -Job $persisted -Name 'fixtureMode'
+        if ($null -ne $payloadMode) { $script:FixtureMode = [string]$payloadMode }
+        $payloadRecord = Get-SupervisorPayloadValue -Job $persisted -Name 'transactionRecordPath'
+        if ($null -ne $payloadRecord) { $script:TransactionRecordPath = [string]$payloadRecord }
+        $payloadProfilePath = Get-SupervisorPayloadValue -Job $persisted -Name 'profilePath'
+        if ($null -ne $payloadProfilePath) { $script:ProfilePath = [string]$payloadProfilePath }
+        $payloadTimeout = Get-SupervisorPayloadValue -Job $persisted -Name 'timeoutSeconds'
+        if ($null -ne $payloadTimeout -and [string]$payloadTimeout -ne '') { $script:TimeoutSeconds = [int]$payloadTimeout }
     }
-    $null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload $payload
+
+    $payload = Build-SupervisorPayload
+    $null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $script:Profile -Kind $script:Kind -Payload $payload
+    $workerKind = $script:Kind
+    $workerFixtureMode = $script:FixtureMode
+    $workerDshHome = $script:DshHome
+    $workerFixtureProfile = $script:FixtureProfile
+    $workerCandidateRoot = $script:CandidatePackageRoot
+    $workerDshCommand = $script:DshCommand
+    $workerTimeoutSeconds = $script:TimeoutSeconds
+    $workerProfile = $script:Profile
+    $workerTransactionRecordPath = $script:TransactionRecordPath
+    $workerProfilePath = $script:ProfilePath
+    $workerTxnId = $TxnId
+    $workerQueueRoot = $QueueRoot
+    $transactionModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1'
     $handler = {
         param($Context)
-        if ($Kind -eq 'live') {
+        if ($workerKind -eq 'live') {
             Import-Module $liveModule -Force -Global
             Import-Module $webAdapterModule -Force -Global
             Import-Module $gatesModule -Force -Global
             Import-Module $coreModule -Force -Global
-            if ([string]::IsNullOrWhiteSpace($DshHome) -or [string]::IsNullOrWhiteSpace($FixtureProfile) -or [string]::IsNullOrWhiteSpace($CandidatePackageRoot)) {
+            Import-Module $transactionModule -Force -Global
+            # Production entry (for example the real-Web acceptance launcher) names only
+            # the durable queue and transaction id; the journal record is resolved from
+            # that queue. Explicit paths remain supported for controlled harnesses.
+            $recordPath = [string]$workerTransactionRecordPath
+            if ([string]::IsNullOrWhiteSpace($recordPath)) {
+                $candidateRecord = Join-Path (Join-Path $workerQueueRoot 'tx') "$workerTxnId.json"
+                if (Test-Path -LiteralPath $candidateRecord -PathType Leaf) { $recordPath = $candidateRecord }
+            }
+            if (-not [string]::IsNullOrWhiteSpace($recordPath)) {
+                # The verified transaction journal is the only source of the candidate
+                # core and of the rollback bytes; no caller-supplied core path is used.
+                $recordPath = [System.IO.Path]::GetFullPath($recordPath)
+                if (-not (Test-Path -LiteralPath $recordPath -PathType Leaf)) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor transaction record is missing'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $record = Read-TransactionRecord -Path $recordPath
+                if ([string]$record.targetKind -ne 'core' -or [string]$record.phase -ne 'promoted') {
+                    return @{
+                        outcome = 'permanent'
+                        error = "live supervisor requires a promoted core transaction; got '$($record.targetKind)'/'$($record.phase)'"
+                        lastStep = 'live-validation'; failedBundles = @()
+                    }
+                }
+                $profilePath = [string]$workerProfilePath
+                if ([string]::IsNullOrWhiteSpace($profilePath) -and -not [string]::IsNullOrWhiteSpace([string]$env:DSH_HOME)) {
+                    $profilePath = Join-Path (Join-Path ([string]$env:DSH_HOME) 'profiles') $workerProfile
+                }
+                if ([string]::IsNullOrWhiteSpace($profilePath)) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor cannot resolve the target profile path'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $profilePath = [System.IO.Path]::GetFullPath($profilePath)
+                if (-not (Test-Path -LiteralPath $profilePath -PathType Container)) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor profile path is invalid'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $livePath = [System.IO.Path]::GetFullPath([string]$record.livePath)
+                if (-not (Test-Path -LiteralPath $livePath -PathType Container)) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor transaction live core is missing'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $dsh = if (-not [string]::IsNullOrWhiteSpace($workerDshCommand)) { $workerDshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+                $home = Split-Path -Parent (Split-Path -Parent $profilePath)
+                $manifest = Get-Content -LiteralPath (Join-Path $profilePath 'package.json') -Raw | ConvertFrom-Json
+                $bundles = @($manifest.dsh.profile.bundles)
+                if ($bundles.Count -eq 0) {
+                    return @{ outcome = 'permanent'; error = 'live profile has no dsh.profile.bundles'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $configText = Get-AutoUpgradeConfigText -DshCommand $dsh -Profile $workerProfile -DshHome $home -TimeoutMs 120000
+                $policy = Get-AutoUpgradeConfig -DshHome $home
+                $adapter = New-AutoUpgradeWebHostAdapter -DshCommand $dsh -DshHome $home -Profile $workerProfile -ProfilePath $profilePath -ConfigText $configText -Bundles $bundles -TimeoutSeconds ([Math]::Min($workerTimeoutSeconds, 120))
+                $journalPath = Join-Path (Split-Path -Parent (Split-Path -Parent ([string]$record.recordPath))) 'journal.jsonl'
+                $rollback = {
+                    param($RollbackContext)
+                    $null = & $adapter.RollbackCore $RollbackContext
+                    Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+                }.GetNewClosure()
+                $result = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $configText -Bundles $bundles -BatchSize ([int]$policy.rollout.batchSize) `
+                    -CommitEnabledSet $adapter.CommitEnabledSet -StopHost $adapter.StopHost -StartHost $adapter.StartHost `
+                    -ProbeHost $adapter.ProbeHost -RollbackCore $rollback -DetectConcurrentHost $adapter.DetectConcurrentHost
+                $state = [string]$result.terminal
+                if ($state -in @('committed', 'committed-degraded')) {
+                    $candidateVersion = ''
+                    try {
+                        $liveManifest = Join-Path $livePath 'package.json'
+                        if (Test-Path -LiteralPath $liveManifest -PathType Leaf) {
+                            $candidateVersion = [string](Get-Content -LiteralPath $liveManifest -Raw | ConvertFrom-Json).version
+                        }
+                    } catch { }
+                    $finalHost = $null
+                    try {
+                        $evidence = & $adapter.FinalHostEvidence @{ phase = $state }
+                        if ($null -ne $evidence) {
+                            $finalHost = [pscustomobject]@{
+                                version   = $candidateVersion
+                                processId = [int]$evidence.processId
+                                port      = [int]$evidence.port
+                                rpc       = $evidence.rpc
+                            }
+                        }
+                    } catch { }
+                    return @{
+                        outcome = 'success'; terminalState = $state; lastStep = 'live-activation'; nextAction = 'NONE'
+                        committedEnabledBundles = @($result.committedEnabledBundles); failedBundles = @($result.failedBundles)
+                        candidateVersion = $candidateVersion; finalHost = $finalHost
+                        checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode; probes = @($result.probes).Count }
+                    }
+                }
+                if ($state -eq 'rolled-back') {
+                    return @{
+                        outcome = 'success'; terminalState = 'rolled-back'; lastStep = 'live-activation'; nextAction = 'NONE'
+                        committedEnabledBundles = @(); failedBundles = @($result.failedBundles)
+                        checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
+                    }
+                }
+                return @{
+                    outcome = 'attention'; lastStep = 'live-activation'; nextAction = 'INTERVENTION'
+                    error = "live activation ended in $state ($($result.reasonCode))"
+                    committedEnabledBundles = @($result.committedEnabledBundles); failedBundles = @($result.failedBundles)
+                    checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
+                }
+            }
+            if ([string]::IsNullOrWhiteSpace($workerDshHome) -or [string]::IsNullOrWhiteSpace($workerFixtureProfile) -or [string]::IsNullOrWhiteSpace($workerCandidateRoot)) {
                 return @{
                     outcome = 'permanent'
                     error = 'live supervisor requires DshHome, FixtureProfile and CandidatePackageRoot'
@@ -57,8 +239,8 @@ function Invoke-SupervisorWorker {
                     failedBundles = @()
                 }
             }
-            $candidate = [System.IO.Path]::GetFullPath($CandidatePackageRoot)
-            $fixture = [System.IO.Path]::GetFullPath($FixtureProfile)
+            $candidate = [System.IO.Path]::GetFullPath($workerCandidateRoot)
+            $fixture = [System.IO.Path]::GetFullPath($workerFixtureProfile)
             if (-not (Test-Path -LiteralPath (Join-Path $candidate 'package.json') -PathType Leaf) -or
                 -not (Test-Path -LiteralPath $fixture -PathType Container)) {
                 return @{
@@ -68,9 +250,9 @@ function Invoke-SupervisorWorker {
                     failedBundles = @()
                 }
             }
-            $dsh = if (-not [string]::IsNullOrWhiteSpace($DshCommand)) { $DshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-            $home = [System.IO.Path]::GetFullPath($DshHome)
-            $targetProfile = Join-Path (Join-Path $home 'profiles') $Profile
+            $dsh = if (-not [string]::IsNullOrWhiteSpace($workerDshCommand)) { $workerDshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
+            $home = [System.IO.Path]::GetFullPath($workerDshHome)
+            $targetProfile = Join-Path (Join-Path $home 'profiles') $workerProfile
             New-Item -ItemType Directory -Force -Path $targetProfile | Out-Null
             Copy-Item -Path (Join-Path $fixture '*') -Destination $targetProfile -Recurse -Force
             $manifest = Get-Content -LiteralPath (Join-Path $targetProfile 'package.json') -Raw | ConvertFrom-Json
@@ -78,9 +260,9 @@ function Invoke-SupervisorWorker {
             if ($bundles.Count -eq 0) {
                 return @{ outcome = 'permanent'; error = 'live supervisor fixture has no dsh.profile.bundles'; lastStep = 'live-validation'; failedBundles = @() }
             }
-            $configText = Get-AutoUpgradeConfigText -DshCommand $dsh -Profile $Profile -DshHome $home -TimeoutMs 120000
+            $configText = Get-AutoUpgradeConfigText -DshCommand $dsh -Profile $workerProfile -DshHome $home -TimeoutMs 120000
             $policy = Get-AutoUpgradeConfig -DshHome $home
-            $adapter = New-AutoUpgradeWebHostAdapter -DshCommand $dsh -DshHome $home -Profile $Profile -ProfilePath $targetProfile -ConfigText $configText -Bundles $bundles -TimeoutSeconds ([Math]::Min($TimeoutSeconds, 120))
+            $adapter = New-AutoUpgradeWebHostAdapter -DshCommand $dsh -DshHome $home -Profile $script:Profile -ProfilePath $targetProfile -ConfigText $configText -Bundles $bundles -TimeoutSeconds ([Math]::Min($workerTimeoutSeconds, 120))
             $result = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $configText -Bundles $bundles -BatchSize ([int]$policy.rollout.batchSize) `
                 -CommitEnabledSet $adapter.CommitEnabledSet -StopHost $adapter.StopHost -StartHost $adapter.StartHost `
                 -ProbeHost $adapter.ProbeHost -RollbackCore $adapter.RollbackCore -DetectConcurrentHost $adapter.DetectConcurrentHost
@@ -117,21 +299,21 @@ function Invoke-SupervisorWorker {
                 checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
             }
         }
-        if ($Kind -eq 'noop' -and $FixtureMode -eq 'heartbeat') {
+        if ($workerKind -eq 'noop' -and $workerFixtureMode -eq 'heartbeat') {
             return @{ outcome = 'continue'; checkpoint = @{ fixture = 'heartbeat' }; lastStep = 'heartbeat'; nextAction = 'CONTINUE' }
         }
-        if ($Kind -eq 'noop') {
+        if ($workerKind -eq 'noop') {
             return @{ outcome = 'success'; checkpoint = @{ fixture = 'noop' }; lastStep = 'noop'; nextAction = 'NONE' }
         }
         return @{
             outcome = 'permanent'
-            error = "supervisor kind '$Kind' is not implemented by this worker"
+            error = "supervisor kind '$workerKind' is not implemented by this worker"
             lastStep = 'dispatch'
             failedBundles = @()
         }
     }.GetNewClosure()
 
-    if ($Kind -eq 'noop' -and $FixtureMode -eq 'heartbeat') {
+    if ($workerKind -eq 'noop' -and $workerFixtureMode -eq 'heartbeat') {
         # The detached heartbeat fixture is deliberately long-lived: killing the
         # launcher/model must not stop it. The test owns the stop signal.
         while ($true) {
@@ -158,15 +340,68 @@ function ConvertTo-SupervisorArgument {
     return $Value
 }
 
+function Start-SupervisorDetachedWorker {
+    param([hashtable]$WorkerArguments)
+
+    $childArgs = @(
+        '-NoProfile', '-File', $PSCommandPath,
+        '-Worker', '-Confirm',
+        '-QueueRoot', $QueueRoot,
+        '-TxnId', $TxnId,
+        '-WorkerId', $WorkerId
+    )
+    foreach ($key in $WorkerArguments.Keys) {
+        $value = $WorkerArguments[$key]
+        if ($null -eq $value) { continue }
+        if ($value -is [bool]) { if ($value) { $childArgs += "-$key" }; continue }
+        if ($value -is [int] -and $key -eq 'TimeoutSeconds' -and $value -eq 1800) { continue }
+        if ($value -is [string] -and [string]::IsNullOrWhiteSpace($value)) { continue }
+        $childArgs += @("-$key", [string]$value)
+    }
+    $argumentLine = ($childArgs | ForEach-Object { ConvertTo-SupervisorArgument -Value $_ }) -join ' '
+    $commandLine = "pwsh $argumentLine"
+    $startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
+    $created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
+        CommandLine               = $commandLine
+        CurrentDirectory          = $PSScriptRoot
+        ProcessStartupInformation = $startup
+    }
+    if ([int]$created.ReturnValue -ne 0) {
+        throw "supervisor: failed to create detached worker (Win32_Process.Create=$($created.ReturnValue))"
+    }
+    return [int]$created.ProcessId
+}
+
+function Wait-SupervisorWorkerPid {
+    param([int]$PreviousPid, [int]$ChildPid, [int]$TimeoutSeconds = 10)
+    $deadline = [datetime]::UtcNow.AddSeconds($TimeoutSeconds)
+    $jobPath = Join-Path (Join-Path (Join-Path ([System.IO.Path]::GetFullPath($QueueRoot)) 'queue') $TxnId) 'job.json'
+    while ([datetime]::UtcNow -lt $deadline) {
+        if (Test-Path -LiteralPath $jobPath -PathType Leaf) {
+            try {
+                $job = Get-Content -LiteralPath $jobPath -Raw | ConvertFrom-Json
+                $pidNow = [int]$job.workerPid
+                if ($pidNow -gt 0 -and $pidNow -ne $PreviousPid) { return $pidNow }
+            } catch { }
+        }
+        if ($ChildPid -gt 0 -and -not (Get-Process -Id $ChildPid -ErrorAction SilentlyContinue)) { return 0 }
+        Start-Sleep -Milliseconds 100
+    }
+    return 0
+}
+
+# Approval is checked before any privileged branch: -Worker is a worker launch,
+# not a read-only queue inspection.
+if (-not $Confirm) {
+    Write-Error 'supervisor: -Confirm is required before starting or resuming a worker' -ErrorAction Stop
+    exit 3
+}
+
 if ($Worker) {
     Invoke-SupervisorWorker -SingleStep:([bool]$Once)
     exit 0
 }
 
-if (-not $Confirm) {
-    Write-Error 'supervisor: -Confirm is required before starting or resuming a worker' -ErrorAction Stop
-    exit 3
-}
 if ($Start -and $Resume) {
     Write-Error 'supervisor: -Start and -Resume are mutually exclusive' -ErrorAction Stop
     exit 3
@@ -177,53 +412,84 @@ if (-not $Start -and -not $Resume) {
 }
 
 if ($Resume) {
-    $jobPath = Join-Path (Join-Path (Join-Path ([System.IO.Path]::GetFullPath($QueueRoot)) 'queue') $TxnId) 'job.json'
-    if (-not (Test-Path -LiteralPath $jobPath -PathType Leaf)) {
+    $job = Get-SupervisorJobRecord
+    if ($null -eq $job) {
         Write-Error "supervisor: cannot resume missing job '$TxnId'" -ErrorAction Stop
         exit 1
     }
-    Invoke-SupervisorWorker -SingleStep:([bool]$Once)
+    # An explicit CLI identity must agree with the durable record; omitted values
+    # are restored from job.json instead of the launcher defaults.
+    if ($PSBoundParameters.ContainsKey('Kind') -and [string]$job.kind -ne $Kind) {
+        Write-Error "supervisor: Resume -Kind '$Kind' disagrees with durable kind '$($job.kind)'" -ErrorAction Stop
+        exit 3
+    }
+    if ($PSBoundParameters.ContainsKey('Profile') -and [string]$job.profile -ne $Profile) {
+        Write-Error "supervisor: Resume -Profile '$Profile' disagrees with durable profile '$($job.profile)'" -ErrorAction Stop
+        exit 3
+    }
+    $restored = @{
+        Profile             = [string]$job.profile
+        Kind                = [string]$job.kind
+        DshHome             = Get-SupervisorPayloadValue -Job $job -Name 'dshHome'
+        DshCommand          = Get-SupervisorPayloadValue -Job $job -Name 'dshCommand'
+        CandidatePackageRoot = Get-SupervisorPayloadValue -Job $job -Name 'candidatePackageRoot'
+        FixtureProfile      = Get-SupervisorPayloadValue -Job $job -Name 'fixtureProfile'
+        TransactionRecordPath = Get-SupervisorPayloadValue -Job $job -Name 'transactionRecordPath'
+        ProfilePath         = Get-SupervisorPayloadValue -Job $job -Name 'profilePath'
+        FixtureMode         = Get-SupervisorPayloadValue -Job $job -Name 'fixtureMode'
+        TimeoutSeconds      = Get-SupervisorPayloadValue -Job $job -Name 'timeoutSeconds'
+    }
+    # A resumed worker is the same logical owner: it keeps the durable worker id,
+    # which is what lets a crashed worker's unexpired lease be reclaimed without a
+    # second owner racing it. A brand-new worker still has to wait or take over.
+    if (-not $PSBoundParameters.ContainsKey('WorkerId') -and -not [string]::IsNullOrWhiteSpace([string]$job.workerId)) {
+        $WorkerId = [string]$job.workerId
+    }
+    if ($Once) { $restored['Once'] = $true }
+    $previousPid = [int]$job.workerPid
+    $childPid = 0
+    try {
+        $childPid = Start-SupervisorDetachedWorker -WorkerArguments $restored
+    } catch {
+        Write-Error "$($_.Exception.Message)" -ErrorAction Stop
+        exit 1
+    }
+    $newPid = Wait-SupervisorWorkerPid -PreviousPid $previousPid -ChildPid $childPid -TimeoutSeconds 10
+    if ($newPid -le 0) {
+        Write-Error 'supervisor: resumed worker did not persist a replacement workerPid within 10 seconds' -ErrorAction Stop
+        exit 1
+    }
+    if ($Once) {
+        # A single resumed step is synchronous from the launcher's point of view:
+        # callers may read the durable outcome as soon as Resume returns.
+        $deadline = [datetime]::UtcNow.AddSeconds(120)
+        while ([datetime]::UtcNow -lt $deadline) {
+            if (-not (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) { break }
+            Start-Sleep -Milliseconds 100
+        }
+    }
     exit 0
 }
 
-$payload = @{
-    fixtureMode          = $FixtureMode
-    candidatePackageRoot = $CandidatePackageRoot
-    fixtureProfile       = $FixtureProfile
-    dshCommand           = $DshCommand
-    timeoutSeconds       = $TimeoutSeconds
-}
+$payload = Build-SupervisorPayload
 $null = New-AutoUpgradeSupervisorJob -QueueRoot $QueueRoot -TxnId $TxnId -Profile $Profile -Kind $Kind -Payload $payload
-$childArgs = @(
-    '-NoProfile', '-File', $PSCommandPath,
-    '-Worker', '-Confirm',
-    '-QueueRoot', $QueueRoot,
-    '-TxnId', $TxnId,
-    '-WorkerId', $WorkerId,
-    '-Profile', $Profile,
-    '-Kind', $Kind
-)
-if ($Once) { $childArgs += '-Once' }
-if ($DshHome) { $childArgs += @('-DshHome', $DshHome) }
-if ($DshCommand) { $childArgs += @('-DshCommand', $DshCommand) }
-if ($CandidatePackageRoot) { $childArgs += @('-CandidatePackageRoot', $CandidatePackageRoot) }
-if ($FixtureProfile) { $childArgs += @('-FixtureProfile', $FixtureProfile) }
-if ($TimeoutSeconds -ne 1800) { $childArgs += @('-TimeoutSeconds', [string]$TimeoutSeconds) }
-if ($FixtureMode) { $childArgs += @('-FixtureMode', $FixtureMode) }
-$argumentLine = ($childArgs | ForEach-Object { ConvertTo-SupervisorArgument -Value $_ }) -join ' '
-
-# Win32_Process.Create is intentional: Start-Process children stay in the caller's
-# Windows job, so a launcher invoked with -Wait would wait for the long-lived worker.
-# The supervisor must outlive the model/host that asked for it.
-$commandLine = "pwsh $argumentLine"
-$startup = New-CimInstance -ClassName Win32_ProcessStartup -ClientOnly -Property @{ ShowWindow = [uint16]0 }
-$created = Invoke-CimMethod -ClassName Win32_Process -MethodName Create -Arguments @{
-    CommandLine               = $commandLine
-    CurrentDirectory          = $PSScriptRoot
-    ProcessStartupInformation = $startup
+$childArgs = @{
+    Profile              = $Profile
+    Kind                 = $Kind
+    DshHome              = $DshHome
+    DshCommand           = $DshCommand
+    CandidatePackageRoot = $CandidatePackageRoot
+    FixtureProfile       = $FixtureProfile
+    TransactionRecordPath = $TransactionRecordPath
+    ProfilePath          = $ProfilePath
+    FixtureMode          = $FixtureMode
+    TimeoutSeconds       = $TimeoutSeconds
 }
-if ([int]$created.ReturnValue -ne 0) {
-    Write-Error "supervisor: failed to create detached worker (Win32_Process.Create=$($created.ReturnValue))" -ErrorAction Stop
+if ($Once) { $childArgs['Once'] = $true }
+try {
+    $childPid = Start-SupervisorDetachedWorker -WorkerArguments $childArgs
+} catch {
+    Write-Error "$($_.Exception.Message)" -ErrorAction Stop
     exit 1
 }
 $deadline = [datetime]::UtcNow.AddSeconds(10)
@@ -235,7 +501,7 @@ while ([datetime]::UtcNow -lt $deadline) {
             if ([int]$job.workerPid -gt 0) { exit 0 }
         } catch { }
     }
-    if ([int]$created.ProcessId -gt 0 -and -not (Get-Process -Id ([int]$created.ProcessId) -ErrorAction SilentlyContinue)) {
+    if ($childPid -gt 0 -and -not (Get-Process -Id $childPid -ErrorAction SilentlyContinue)) {
         Write-Error 'supervisor: detached worker exited before persisting its workerPid' -ErrorAction Stop
         exit 1
     }
@@ -243,3 +509,4 @@ while ([datetime]::UtcNow -lt $deadline) {
 }
 Write-Error 'supervisor: detached worker did not persist a workerPid within 10 seconds' -ErrorAction Stop
 exit 1
+

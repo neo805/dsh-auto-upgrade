@@ -97,6 +97,7 @@ function New-VerifiedRecord {
         hostIdentity       = $reportHostIdentity
     }
     $verification['hostIdentityDigest'] = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $verification['hostIdentity']
+    $verification['toolProbe'] = New-TestToolProbeMatrix -Record $record -LivePath $live
     Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $verification) + "`n")
     $record = Complete-AutoUpgradeVerification -Record $record -JournalPath $journal `
         -ReadyToPromote $true -ReportPath $reportPath -ReportHash (Get-FileHashHex -Path $reportPath) `

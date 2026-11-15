@@ -17,6 +17,7 @@ $stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 function New-RevertScenario {
     param([string]$Name)
@@ -29,15 +30,20 @@ function New-RevertScenario {
     Set-Content -LiteralPath (Join-Path $live 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $candidate 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' -Encoding utf8
     Set-Content -LiteralPath (Join-Path $candidate 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.1.0"}' -Encoding utf8
-    return [pscustomobject]@{ base = $base; home = $homeDir; live = $live; candidate = $candidate }
+    $toolEvidence = New-TestToolAbEvidence -DshHome $homeDir -LivePath $live -CandidatePath $candidate -Name "revert-$Name"
+    return [pscustomobject]@{
+        base = $base; home = $homeDir; live = $live; candidate = $candidate; toolEvidence = $toolEvidence
+    }
 }
 
 function Complete-CommittedUpgrade {
     param($Scenario)
-    $v = Invoke-Script @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v = Invoke-ToolEvidenceScript -ToolEvidence $Scenario.toolEvidence -Name "revert-$(Split-Path -Leaf $Scenario.base)-source-verify" `
+        -Arguments @($verifyScript, '-DshHome', $Scenario.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Scenario.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
     if ($v.code -ne 0) { throw "verify failed: $($v.text)" }
-    $c = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+    $c = Invoke-ToolEvidenceScript -ToolEvidence $Scenario.toolEvidence -Name "revert-$(Split-Path -Leaf $Scenario.base)-source-postcheck" `
+        -Arguments @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
     if ($c.code -ne 0) { throw "confirm/postcheck failed: $($c.text)" }
     $m = Invoke-Script @($switchScript, '-DshHome', $Scenario.home, '-TxnId', $vj.txnId, '-Commit', '-DshCommand', $stub)
     if ($m.code -ne 0) { throw "commit failed: $($m.text)" }
@@ -76,7 +82,10 @@ try {
     Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.1\.0' 'revert: dry-run leaves live on the new version'
 
     # ------------------------------------------------------------ confirm creates an independent verified T2
-    $create = Invoke-Script @($revertScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId, '-Confirm')
+    $revertToolEvidence = New-TestToolAbEvidence -DshHome $main.home -LivePath $main.live `
+        -CandidatePath $upgrade.Record.quarantinePath -Name 'revert-t2-pre-change'
+    $create = Invoke-ToolEvidenceScript -ToolEvidence $revertToolEvidence -Name 'revert-t2-verify' `
+        -Arguments @($revertScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId, '-Confirm')
     Assert-Equal 0 $create.code 'revert: T2 creation succeeds'
     $created = $create.json | ConvertFrom-Json
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$created.txnId)) 'revert: T2 id is returned'
@@ -121,14 +130,16 @@ try {
 
     $t2Dry = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-DryRun')
     Assert-Equal 0 $t2Dry.code 'revert: T2 promotion preview succeeds'
-    $t2Confirm = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm', '-DshCommand', $stub)
+    $t2Confirm = Invoke-ToolEvidenceScript -ToolEvidence $revertToolEvidence -Name 'revert-t2-promote' `
+        -Arguments @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Confirm', '-DshCommand', $stub)
     Assert-Equal 0 $t2Confirm.code 'revert: T2 promotion succeeds'
     Assert-Match (Get-Content -LiteralPath (Join-Path $main.live 'package.json') -Raw) '1\.0\.0' 'revert: live returns to the old version'
     Assert-True (-not (Test-Path -LiteralPath $upgrade.Record.quarantinePath)) 'revert: T1 original is consumed by T2'
     $t2AfterPromote = Get-RecordFor -Scenario $main -TxnId $created.txnId
     Assert-True (Test-Path -LiteralPath $t2AfterPromote.quarantinePath) 'revert: T2 quarantines the previous new version'
     Assert-Match (Get-Content -LiteralPath (Join-Path $t2AfterPromote.quarantinePath 'package.json') -Raw) '1\.1\.0' 'revert: T2 quarantine holds the redo source'
-    $t2Post = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Postcheck', '-DshCommand', $stub)
+    $t2Post = Invoke-ToolEvidenceScript -ToolEvidence $revertToolEvidence -Name 'revert-t2-postcheck' `
+        -Arguments @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Postcheck', '-DshCommand', $stub)
     Assert-Equal 0 $t2Post.code 'revert: reverted live passes Postcheck'
     $t2Commit = Invoke-Script @($switchScript, '-DshHome', $main.home, '-TxnId', $created.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $t2Commit.code 'revert: T2 commits after health evidence'
@@ -138,11 +149,15 @@ try {
     # ------------------------------------------------------------ failed T2 health restores the new version
     $failure = New-RevertScenario -Name 'failure'
     $fUpgrade = Complete-CommittedUpgrade -Scenario $failure
-    $fCreate = Invoke-Script @($revertScript, '-DshHome', $failure.home, '-TxnId', $fUpgrade.TxnId, '-Confirm')
+    $fToolEvidence = New-TestToolAbEvidence -DshHome $failure.home -LivePath $failure.live `
+        -CandidatePath $fUpgrade.Record.quarantinePath -Name 'revert-failed-health-t2'
+    $fCreate = Invoke-ToolEvidenceScript -ToolEvidence $fToolEvidence -Name 'revert-failed-health-t2-verify' `
+        -Arguments @($revertScript, '-DshHome', $failure.home, '-TxnId', $fUpgrade.TxnId, '-Confirm')
     $fCreated = $fCreate.json | ConvertFrom-Json
     Assert-Equal 0 $fCreate.code 'revert-fail: T2 creation succeeds'
     $env:FAKE_BOOT_NO_MARKER = '1'
-    $fPromote = Invoke-Script @($switchScript, '-DshHome', $failure.home, '-TxnId', $fCreated.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+    $fPromote = Invoke-ToolEvidenceScript -ToolEvidence $fToolEvidence -Name 'revert-failed-health-postcheck' `
+        -Arguments @($switchScript, '-DshHome', $failure.home, '-TxnId', $fCreated.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
     Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue
     Assert-Equal 2 $fPromote.code 'revert-fail: failed revert Postcheck returns failure'
     Assert-Equal 'rolled-back' (Get-RecordFor -Scenario $failure -TxnId $fCreated.txnId).phase 'revert-fail: T2 rolls back'
@@ -218,7 +233,10 @@ try {
     $zUpgrade = Complete-CommittedUpgrade -Scenario $finalize
     $finalizeEntry = Join-Path $finalize.home 'AUTO-UPGRADE-START-HERE.md'
     New-Item -ItemType Directory -Force -Path "$finalizeEntry.tmp" | Out-Null
-    $fFinalize = Invoke-Script @($revertScript, '-DshHome', $finalize.home, '-TxnId', $zUpgrade.TxnId, '-Confirm')
+    $zToolEvidence = New-TestToolAbEvidence -DshHome $finalize.home -LivePath $finalize.live `
+        -CandidatePath $zUpgrade.Record.quarantinePath -Name 'revert-finalize-t2'
+    $fFinalize = Invoke-ToolEvidenceScript -ToolEvidence $zToolEvidence -Name 'revert-finalize-t2-verify' `
+        -Arguments @($revertScript, '-DshHome', $finalize.home, '-TxnId', $zUpgrade.TxnId, '-Confirm')
     Assert-Equal 1 $fFinalize.code 'revert-finalize: entry write failure is reported'
     $finalizeJson = $fFinalize.json | ConvertFrom-Json
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$finalizeJson.txnId)) 'revert-finalize: failed T2 id is still returned'

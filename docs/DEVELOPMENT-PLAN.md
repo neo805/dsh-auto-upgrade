@@ -1,122 +1,212 @@
-# DEVELOPMENT-PLAN
+# dsh-auto-upgrade 下一阶段开发计划
 
-> 本文件只保留当前基线、下一阶段施工契约和固定约束。历史交付进入 CHANGELOG，长期候选进入 ROADMAP，现行技术契约进入 TECHNICAL-DESIGN；不要把逐次试错日志写回这里。
+> 本版由 Kimi-K3.1-Pro 在 2026-11-15 按已批准需求、当前代码和 DSH 0.2.2-rc.2 审查后重排。上一版保留的 R0–R4 完成记录仅作历史，不再作为生产可用证明。
+>
+> 本阶段先交付红灯测试，再移交施工。任何真实 Web 升级、Desktop 升级和 GitHub push 均不属于测试编写阶段，必须分别满足下文门禁。
 
-## 1. 当前基线
+## 1. 审查结论与放行判断
 
-- 当前代码基线为 `5dd0851`；rc.5 收尾只修正真实 `policy.yml` 迁移与发布文档一致性，不改变运行时代码。T0–T5 已完成；测试影子 `web` 已运行 DSH `0.2.2-rc.2`，`dsh-markitdown 0.2.2` 与 `clearai-dsh 0.6.0` 已完成真实目录事务。历史证据见 CHANGELOG，不再在本文件展开。
-- 回归基线：Node 29/29、PowerShell 55/55 文件（3,392 assertions）、AST 23 个脚本/模块。后续以实际重跑结果更新，不把历史计数当作本轮验收。
-- **M1 部分完成**：`AutoUpgrade.ToolProbe.psm1` 与 `tool-ab-v1`/suite v5 证据已实现并通过模块测试；fixture CLI 可用；`lib/host-probe.js` 已能创建 scoped agent 并真实执行 `markitdown`，在测试影子完成双宿主 A/B。尚未接入 Postcheck，也未在 promoted core candidate 上运行。
-- **M2 / AC-6 仅部分完成**：`AutoUpgrade.Supervisor.psm1`、包外 CLI、`AutoUpgrade.LiveActivation.psm1`、`AutoUpgrade.WebHostAdapter.psm1`、`AutoUpgrade.ProfileActivation.psm1` 与失败分层已实现并有测试；隔离真实 Web live 验收达到 `committed`。生产 Switch 默认路径仍不执行 live 分批，promoted core candidate 上的 live A/B 仍开放。
-- T6-R0–R3 已落地：`coreImpact.skipProfiles` 与 `rollout` 只读取 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` 会 fail-closed 并提示迁移。测试影子已把旧 `config.json` 的值迁移到 `policy.yml` 并移走旧文件，`Get-AutoUpgradeConfig` 可正常读取。`job.json`、`state.json` 和报告是运行状态/证据，不是配置源。当前收尾版本为 `0.1.3-rc.5`；R4 的 WebHostAdapter/live supervisor 已落地，隔离真实 Web 验收得到 `committed`。rc.5 在最终文档定稿后打包，避免包内文档指向旧构建。
-- Desktop 保持 Electron 托管与 `auto-upgrade-skill` disabled；不得用 CLI 绕过。`web` 是开发测试影子，不是生产 Desktop。
-- 需求基准已升级为 [`REQUIREMENTS.html`](./REQUIREMENTS.html) **v0.3**：审批后的静默执行、持久恢复、live 启用集提交、失败分层、人工宿主优先五组变更已获批准。
+**结论：当前版本不可进入生产升级验收。** 现有 29 个 Node 测试和既有 PowerShell 测试主要证明底层原语及 fixture 路径，不能证明 M1/M2 的真实闭环。
 
-## 2. 下一阶段总体验收
+### P0：必须在任何真实升级前修复
 
-按 **T6-R0 → T6-R1 → T6-R2 → T6-R3 → T6-R4 → M1 → T7-R** 顺序施工。每一步先运行本节指定红灯测试，再写最小生产实现；不得通过删断言、降低身份/owner/证据要求或复用 port-0 结果求绿。
+1. **M1 工具 A/B 可能假绿。** `lib/host-probe.js` 只实现 `definitions()+calls/batch.results`；当前运行中的 Host 公开的是 `schemas()+单次 execute()`，而 npm 0.2.2-rc.2 静态包仍公开 legacy batch API。空工具清单还会回显 requested tools，矩阵对未知失败默认 `pass`。
+2. **证据没有绑定不可变计划。** Host 报告的场景、身份、候选哈希、工具、参数、超时和重复 ID 未完整校验；Postcheck 默认仍接受 boot-only v3/v4，tool-ab-v1/v5 未成为 Promote/Commit 硬门。
+3. **core Revert 身份方向错误。** 独立 Postcheck 与 Confirm Postcheck 当前都会重新解析 HostDescriptor，新增行为测试已覆盖并证实这一点；真正确认的阻断是 Revert 仍用切换前身份校验切回后的版本，且 `promotionHostIdentityDigest` 未绑定恢复后的 base artifact，导致合法回滚无法闭环。
+4. **Supervisor 恢复不可靠。** Resume 不读取持久 payload，默认 `noop` 可能把 live job 写成成功；`-Worker` 绕过 Confirm，心跳/fencing、跨 txn profile 互斥和旧 owner 晚写防护不完整。
+5. **live 路径没有升级候选。** `CandidatePackageRoot` 只校验不消费，fixture activation 却能写 `committed`；foreign-host 检查前已覆盖目标 profile，rollback 只恢复 patch 不恢复 core。
+6. **渐进启用失败策略不闭环。** batch 失败没有回到批前快照并复探，committed/failed 可重叠；final 失败直接把同一失败集标记为 `committed-degraded`；final probe 后又停止宿主。
+7. **实机验收曾有假阳性。** 原 `test/ps/WebLive.Acceptance.ps1` 允许 `attention`/`rolled-back` 仍 PASS，且不验证候选版本、最终宿主存活和真实 enabled set；本轮先行测试已收紧这些断言，生产证据生成链仍须完成 N4/N5 后才可实机运行。
 
-当前进度（2026-11-15）：R0–R3 的模块与注入式测试已完成；host-probe 与 profile activation 已落地，host-probe 通过 scoped agent 真实执行 `markitdown` 并完成测试影子双宿主 A/B；`0.1.3-rc.5` 是收尾版本，在最终文档定稿后打包。R4 的正常宿主 adapter 与隔离真实 Web live 验收已完成（`committed`，committedEnabledBundles=`dsh-auto-upgrade`）；promoted core candidate 上的 live A/B 尚未执行。
+### 跨版本判断
 
-完成定义：
+- `lib/index.js` 的 skill provider、`cordis.patch.yml`、CLI dump/patch、HTTP `pluginInventory/list` 和 `engines.dsh` 主路径暂未发现跨版本阻断。
+- 工具服务必须以**执行前能力检测**选择一次协议：有 `definitions` 时优先走 legacy batch（npm 0.2.2-rc.2 同时暴露 `definitions+schemas`，但 `execute` 仍是 batch）；只有无 `definitions` 且有 `schemas` 时才走 direct；两者都不可用则证据无效。**工具执行失败后不得换协议重试**，避免副作用执行两次。
+- 不用提高 `engines.dsh` 或收窄 Node 版本来掩盖适配问题。保留旧宿主支持，同时把 direct/legacy 两种运行合约都纳入测试。
+- DSH 0.2.2-rc.2 自身要求 Node `>=24.9.0`；实机验收必须记录实际 Node/DSH/OS，不能用插件包的 Node 范围替代宿主前置条件。
 
-1. 本体经事前审批后，包外 supervisor 能在模型与旧 Web 宿主均退出时继续完成静默窗口。
-2. 首次新 core 启动时第三方插件 100% disabled；正常 Web 宿主按每批 ≤5 启用，每批启动前 live 启用集已原子提交。
-3. baseline / batch / final 分别执行回滚 core / 隔离插件并续跑 / 回撤到可验证子集；部分停用时报告 `committed-degraded`。
-4. 用户手工宿主不被杀死或撤销，记录 `CONCURRENT_HOST_DETECTED` 并进入 ATTENTION。
-5. 单插件具备真实工具级 A/B；所有新增与既有测试通过，Web 实机 ≤30 分钟，Desktop 未被触碰。
-6. 使用新功能版本 `0.1.3-rc.5` 打包；禁止修改内容后继续复用 `0.1.2-rc.14` 或任何已打包版本。
+## 2. 技术路线取舍：截弯取直，不再叠补丁
 
-## 3. 施工任务、技术路线与验收目标
+本阶段不做大规模泛化重构，优先修通一条可恢复主链：
 
-### T6-R0：配置、完成度与发布身份纠偏
+```text
+不可变升级计划
+  → 变更前同矩阵 Host 工具 A/B
+  → Verify 冻结完整证据及报告哈希
+  → Supervisor 只消费 verified txn
+  → 复用 Transaction 的 Promote / Revert 原子 rename
+  → 每次切换后重新解析实际 Host 身份
+  → 全禁用 baseline → 小批启用 → final 验证
+  → 正常 Web 宿主持续存活
+  → Commit / 可证明子集 / Revert + ATTENTION
+```
 
-**技术路线**：保留 `Get-AutoUpgradeConfig` 公共入口，把唯一用户配置路径改为 `$DSH_HOME/auto-upgrade/policy.yml`，读取 `coreImpact.skipProfiles` 与 `rollout.batchSize/heartbeatSeconds/recovery`。旧 `config.json` 含配置时 fail closed 并提示迁移，不静默双读。文档把 M1/M2 标为部分完成，下一发布版本固定为 `0.1.3-rc.5`。
+具体取舍：
 
-**测试**：扩展 `CoreImpact.Tests.ps1`；新增 `ReleaseDiscipline.Tests.ps1`（需求、计划、版本与实机入口契约）。
+- **统一入口，不并行维护两套升级链。** 删除 Supervisor 自行复制 fixture、直接宣布 committed 的旁路；生产 Switch 与 Supervisor 共用同一事务和同一 Postcheck 编排。
+- **统一证据，不在末尾补看 summary。** 完整 tool plan、A/B 身份、原始报告哈希、分类和计数在 Verify 时冻结，后续只验证，不信任报告自报身份。
+- **统一状态方向。** upgrade 和 revert 都以“本次切换完成后的预期 artifact”为 current identity 的比较目标，不再分别补丁式传 base/promotion descriptor。
+- **保留必要安全成本。** 原子 rename 前的重读、候选哈希、路径边界、脱敏和进程所有权检查不是可随意删除的“低效代码”。扫描并行化、缓存哈希等非阻断优化延后。
+- **新主链稳定后再删旧旁路。** StagedActivation/BootGate 的重复 Postcheck、旧 boot-only 验收分支和 fixture 专用兜底，在等价测试转绿后删除，避免一边施工一边维护两套行为。
 
-**验收**：policy 缺失时使用安全默认值；合法 skip 生效；旧 config、畸形 YAML、非法 profile、batchSize 非 1..5 均拒绝。需求/计划不再宣称 M1/M2 完整完成。
+### 非阻断优化清单（不得抢跑）
 
-### T6-R1：持久 supervisor 与可恢复任务
+- **恢复逻辑去重。** Switch/Restore/Supervisor 中重复的状态恢复和 Postcheck 编排，应在 N2–N5 主链转绿后收敛为同一个按持久 `nextAction` 执行的恢复器；现在不另起第四套抽象。
+- **哈希复用而非跳检。** 对同一不可变 candidate 可在事务内复用已经验证的内容摘要，避免重复全树哈希；不得用 mtime/size 代替内容哈希，也不得省略切换前后的边界重读。
+- **扫描加总预算。** 在线扫描可从逐项串行改为有上限的并发，并增加整体取消/超时，继续满足 AC-1 的 5 分钟、零模型约束；该项不是当前可用性的前置。
+- **错误分类显式化。** 普通 rollback 不应以 `expectedFailureCode=2` 猜测 I/O 与业务失败，后续用结构化 outcome 取代退出码推断。统一 Decision/ActionSpec 属于后续重构，不在本阶段大爆炸式改写。
+- **保留有效实现。** bundle 的单 provider 注册、部署 staging+哈希+rename+回滚、ProfileActivation 原子 managed block 暂未发现需要推倒重来的理由；这些安全重读不是冗余代码。
 
-**技术路线**：新增 `scripts/lib/AutoUpgrade.Supervisor.psm1` 与 `scripts/Invoke-AutoUpgradeSupervisor.ps1`。任务持久化为 `<QueueRoot>/queue/<txnId>/job.json`（生产 QueueRoot 为 `$DSH_HOME/auto-upgrade`），包含 schemaVersion、txnId、profile、kind、revision、state、workerId、lease/fencingToken、attempt/idempotencyKey、heartbeat、committedEnabledBundles、failedBundles、lastStep、nextAction、terminal、intervention。保存采用同目录临时文件 + rename 和 expected-revision/fencing 检查；重复提交按 txnId/idempotencyKey 去重，旧 fencing 不得覆盖新状态。业务副作用 intent 后、ack 前崩溃必须进入对账/ATTENTION，不能假称 exactly-once。先用独立 `pwsh` 进程，禁止把 `Start-Job` 当持久队列；只有实测进程树仍被连带终止才申请引入 Windows 计划任务。
+## 3. 下一阶段任务、技术路线与验收目标
 
-**模块测试契约**：`New-AutoUpgradeSupervisorJob -QueueRoot -TxnId -Profile -Kind -Payload -Now`、`Invoke-AutoUpgradeSupervisorStep -QueueRoot -TxnId -WorkerId -Now -Handler`。脚本 CLI 至少提供 `-Start`、`-Resume`、`-Once`、`-Confirm`、`-QueueRoot`、`-TxnId`、`-Profile`、`-DshHome`、`-WorkerId`；实机夹具另显式传候选与 fixture 路径；`-Kind noop -FixtureMode heartbeat` 只允许测试夹具使用，不得成为生产升级旁路。
+### N1 — M1：工具协议适配与证据硬门
 
-**测试**：`SupervisorQueue.Tests.ps1` 覆盖创建、原子保存、lease/fencing、heartbeat、重复投递、从 nextAction 恢复、终态幂等、崩溃对账与敏感字段不落盘；`SupervisorCli.Tests.ps1` 覆盖 CLI 合同；`SupervisorProcess.Tests.ps1` 用测试 fixture 证明父进程退出后 worker 仍存活并可恢复。
+**技术路线**
 
-**验收**：旧宿主/模型退出不终止 worker；半写状态不可见；两个 writer 不能同时推进；崩溃后从持久 nextAction 继续而非重做 rename；重复恢复不产生第二次提交。
+- 在 `lib/host-probe.js` 增加 direct/legacy 一次性能力选择、统一结果映射、硬超时和结构化脱敏；空清单与协议异常均为 invalid evidence。
+- 在 `AutoUpgrade.ToolProbe.psm1` 穷尽分类，未知/畸形组合默认 `invalid-evidence + veto`；拒绝重复 ID 和缺失 outcome。
+- 在 `AutoUpgrade.HostToolProbe.psm1` 用原始不可变 plan 逐项核对 scene、hostIdentity、candidateHash、probe ID/tool/arguments/timeout；每次运行使用唯一输出路径，拒绝陈旧报告。
+- 将 tool-ab-v1 / suite v5 接入 Verify→Promote→Commit 硬门，planHash 覆盖完整工具矩阵，证据保存 A/B 原始报告哈希并重算 summary。Verify 报告固定使用 `toolProbe` 完整对象和 `toolProbeHash` 精确 SHA-256，不另设路径引用或替代字段旁路。
 
-### T6-R2：正常 Web 宿主的 live 分批启用
+**验收目标**
 
-**技术路线**：新增 `AutoUpgrade.LiveActivation.psm1`，复用现有 bundle 映射和拆单逻辑，但把 `OverlayWriter/BootProbe` 换成 `CommitEnabledSet/StopHost/StartHost/ProbeHost/RollbackCore/DetectConcurrentHost` 六个可注入边界。每次严格按「停受管宿主 → 原子提交启用集 → 启动正常宿主 → RPC/确定性探针 → 持久化结果」执行。事务 overlay 只用于候选，不再是 live 启用状态的唯一载体；auto-upgrade 自身放最后一批。模型型探针必须在静默窗口外预先完成。
+- direct 与 legacy 测试均通过；任一工具只执行一次；无能力、超时、空清单、失败签名不明均不放行。
+- 交换场景、替换同 total 报告、改任一参数/阈值/候选哈希都使验证失败。
+- 新事务只有 boot-only v3/v4 或无原始工具证据时不能 Promote/Commit；历史 promoted 可恢复/回滚，但不能靠事后补一份工具报告直接 Commit，必须重建具备变更前同矩阵 A/B 的候选事务。
+- 最终落盘 JSON 不含 token、Cookie、Authorization/Bearer 后缀、用户绝对路径。
 
-**主入口契约**：`Invoke-AutoUpgradeLiveStagedActivation -ConfigText -Bundles [-BatchSize]` 加上述六个 scriptblock；外层 supervisor 负责把结果写入 job。probe 返回至少 `{ ok, error, activeEntryIds }`；并发检测返回 `{ detected = $false }` 或带 foreign host 身份的对象。每一步更新同一个 job，恢复读取已提交启用集。
+**先行测试**：`test/host-probe.next-stage.test.mjs`、`test/ps/M1EvidenceClosure.Tests.ps1`，并更新既有 `ToolProbe.Tests.ps1`、`ToolEvidence.Tests.ps1`、`Evidence.Tests.ps1`、`HostIdentity.Tests.ps1`、`Revert.Tests.ps1`、`Workflow.Tests.ps1` 中与新门禁冲突的断言；正向用例必须自带合法的变更前 A/B，不得靠删除新门禁维持旧绿灯。
 
-**测试**：`LiveActivation.Tests.ps1` 覆盖 baseline 全禁用、keep-list、每批 ≤5、自身最后、commit 先于 start、正常宿主而非 port-0、崩溃后续跑和最终清单一致。
+### N2 — core：升级与回滚的身份闭环
 
-**验收**：回调顺序与 job 证据证明每批先提交再启动；任何崩溃后手工启动都不会意外启用未验证集合；不能把一次临时 BootGate 当作 live AC-6。
+**技术路线**
 
-### T6-R3：失败分层与用户人工介入
+- 独立 Postcheck、Confirm Postcheck、StagedActivation 统一在 rename 后从实际 packageRoot 重新解析 HostDescriptor。
+- upgrade 以 promotion identity 为期望值；revert 以恢复后的 base identity 为期望值；两者共用同一 preflight 比较函数。
+- 证据的 `completed/evidenceComplete/readyToCommit` 必须由当前实际身份和完整 v5 报告共同决定。
 
-**技术路线**：在 live activation 中分层，不改写需求去迁就现有统一 rollback。baseline 失败才走 core 反向 rename；batch 失败拆单，提交失败项 disabled 并继续其余批次；final 失败先重试，再按最近批次回撤，直到探针通过并提交 `committed-degraded`，无法得到安全子集则 ATTENTION。并发检测发现用户手工宿主时，不调用停止/删除逻辑，记录事件并冻结后续自动变更。
+**验收目标**
 
-**测试**：`FailurePolicy.Tests.ps1` 覆盖 baseline 回滚、单插件失败保留新 core、后续批次继续、final 回撤不误伤健康插件、final 不可恢复进入 ATTENTION、真实测试进程在 `CONCURRENT_HOST_DETECTED` 后仍存活。
+- 普通 core 独立 Postcheck 可完成，Confirm 不依赖 StagedActivation 才碰巧正确。
+- 新版 core 只能由新版身份 Commit；切回旧版后只能由旧版身份完成 revert Commit。
+- base/new/current 任一项不匹配均 fail closed，且无二次 rename。
 
-**验收**：插件失败不会触发 core rollback；final 失败不会把单独通过的插件全部判坏；报告区分 `committed`、`committed-degraded`、`rolled-back`、`attention`；恢复入口准确指向最后提交状态。
+**先行测试**：`test/ps/CoreIdentityClosure.Tests.ps1`（独立/Confirm Postcheck、upgrade/revert 身份与 Commit 端到端）；保留 `TargetAwareTransaction.Tests.ps1` 作为既有事务边界回归，不用缺少证据的假红灯替代行为验证。
 
-### T6-R4：故障注入与 Web 影子实机
+### N3 — Supervisor：唯一持久事实、恢复与互斥
 
-**技术路线**：用 fake host/fixture 自动化停宿主、rename、启动、探针和 kill 点，再在隔离 core 候选或测试影子 `web` 做一次真实流程。模型会话只负责审批前准备与窗口后报告；静默窗口完全由 supervisor 驱动。不得在 Desktop 上演练。
+**技术路线**
 
-**测试**：`SupervisorProcess.Tests.ps1`、`WebLive.Acceptance.ps1`；后者默认输出 SKIP，不进入默认 `Run-All`；只有同时设置 `-RealWeb`、`DSH_AUTO_UPGRADE_LIVE_ACCEPTANCE=1` 和隔离 `AllowedRoot`/fixture 才执行真实 Web 流程。
+- `job.json` 持久化不可变 request（kind/profile/txn/payload），Start、Resume、Worker 全部从它恢复；同 txn 重投必须身份一致。
+- Resume 与 Start 一样 detached；`-Worker` 也执行审批检查，禁止 CLI 默认 `noop` 改写已有 live job。
+- handler 执行期间持续 heartbeat；所有 job 写回使用 revision+fencingToken CAS，旧 owner 晚写必须失败。
+- 增加同一 DshHome+Profile 的跨 txn lease；在任何文件/进程副作用前获取。未知 outcome、异常和崩溃统一形成 durable ATTENTION/可恢复状态。
 
-**验收**：SCANNING/CANDIDATE/SWITCHING/ACTIVATING 故障注入可恢复；旧 Web 与模型退出后 worker 存活；真实 normal-host baseline→批次→final 证据完整；注入一个人工宿主后进程仍存活且任务转 ATTENTION；Web 实机总时长 ≤30 分钟。
+**验收目标**
 
-### M1：工具级 A/B 收口
+- 清空进程参数后 Resume 仍恢复相同请求；改变 Kind/Profile/payload 的重投被拒绝且 job 字节不变。
+- kill 模型/launcher/旧 worker 后，新 worker 可接管；旧 worker 晚完成不能覆盖新状态或重复提交 enabled set。
+- 两个 txn 不能同时修改同一 profile；未 Confirm 的任何入口都没有副作用。
+- 持久 job、stdout/stderr 和异常文本不含秘密或用户路径。
 
-**技术路线**：`AutoUpgrade.ToolProbe.psm1` 已实现同一 `tools/list` + 本地 fixture `tools/call` 矩阵；`Invoke-AutoUpgradeToolProbe.ps1` 提供从相对 fixture 生成报告的入口。真实宿主 transport 由 `lib/host-probe.js` 通过 `ctx.get("agents")` 创建 scoped Agent，把它传给 `ctx.tools.execute` 后销毁；`Invoke-AutoUpgradeHostToolProbe.ps1` 用两个隔离宿主跑 A/B。证据不含 token/cookie/绝对路径，模型调用不属于确定性 gate。剩余工作是把该报告以 `tool-ab-v1` / suite v5 写入 Postcheck，并在 promoted core candidate 上跑同一 plan；不能直接把 inventory 或测试影子结果改名为 promoted live A/B。
+**先行测试**：`test/ps/SupervisorRecoveryClosure.Tests.ps1` 与 `test/ps/SupervisorProcess.Tests.ps1`（真实子进程 kill/resume fixture，不启动真实 DSH）。
 
-**测试**：`ToolProbe.Tests.ps1` 覆盖 plain-object args、成功/失败矩阵、回归/警告/既有失败分类、证据脱敏、错误 fail-closed；`HostToolProbe.Tests.ps1` 覆盖 overlay/request/A-B/身份去重/脱敏；`ToolEvidence.Tests.ps1` 覆盖 v5 写入、原始证据绑定、校验与缺失/畸形报告拒绝；真实验收使用 markitdown 的本地文本 fixture。
+### N4 — Web live：真实候选事务与进程所有权
 
-**验收**：A/B 使用同一工具、同一参数、同一 fixture；工具消失或 B 新失败判回归；A 已失败不算本次回归；报告可复核且不含凭据。测试影子双宿主 A/B 已通过；promoted core candidate 的同一 plan 尚未执行，因此 M1 仍为部分完成。
+**技术路线**
 
-### T7-R：发布与固定验收阶梯
+- Supervisor 不再接收“任意 candidate 目录即可 committed”的旁路，只消费 N1 已 verified、路径和哈希匹配的 txn。
+- 直接复用 Transaction Promote/Revert，候选 package.json/version、可执行入口和实际进程三者一致；rollback 同时恢复 core 与 profile/config 快照。
+- 在任何复制、覆盖或启停之前完成 foreign-host 检查并保存原始 profile；preexisting sentinel 必须逐字节可恢复。
+- 持久化自有宿主 PID/startTime/commandLine，Stop 必须确认退出；崩溃后 Resume 能认领自己的 normal host，人工宿主只能 ATTENTION，绝不 kill。
+- 移除每次 probe 后无条件停宿主的行为；探针可停止临时 shadow host，但最终 normal host 必须持续运行。
 
-**技术路线**：功能完成后把 package 提升为 `0.1.3-rc.5`，更新 CHANGELOG、README、TECHNICAL-DESIGN、skill/runbook 和 ROADMAP。 tarball 只从最终工作树生成一次；**同一版本不得换内容重复 pack**，任何内容变化都必须递增版本，不覆盖旧 hash。按测试/打包 → Web 安装 → Web RPC 实机 → Desktop disabled 结论 → 出品人验收执行。
+**验收目标**
 
-**测试**：`ReleaseDiscipline.Tests.ps1`、`RunbookContract.Tests.ps1`、完整 Node/PowerShell/AST、`git diff --check`。
+- 启动后实际 DSH 版本等于候选版本；baseline 失败恢复旧 core 和原 profile，并用旧 core 复探成功。
+- foreign host 在 preflight/batch/final 出现时均无未授权写入或 kill。
+- committed 后 final PID 存活、RPC 可访问、enabled set 与 job 一致，延迟复验仍存活。
 
-**验收**：包内版本、tarball 与文档一致；Web 安装和 RPC 通过；Desktop 保持 disabled；只本地提交，push/tag 仍需当次批准。
+**先行测试**：`test/ps/WebHostLifecycle.Tests.ps1`；真实版本与 RPC 由 N6 opt-in 验收覆盖。
 
-## 4. 本轮测试先行清单与状态
+### N5 — 渐进启用：批失败与 final 失败可恢复
 
-R0–R4 与 M1 模块已实现；以下测试锁定契约，除 T7 仍待完成的打包/安装入口外均应按绿运行。既有测试不得为了适应新实现而降低原断言：
+**技术路线**
 
-| 文件 | 覆盖任务 |
-|---|---|
-| `test/ps/CoreImpact.Tests.ps1`（修改） | T6-R0 policy.yml 单一来源 |
-| `test/ps/ReleaseDiscipline.Tests.ps1` | 需求 v0.3、计划、完成度与新版本身份 |
-| `test/ps/SupervisorQueue.Tests.ps1` | T6-R1 持久状态、lease/fencing、恢复 |
-| `test/ps/SupervisorCli.Tests.ps1` | T6-R1 外部 CLI 合同 |
-| `test/ps/SupervisorProcess.Tests.ps1` | T6-R1/R4 出进程存活 |
-| `test/ps/LiveActivation.Tests.ps1` | T6-R2 正常宿主与提交顺序 |
-| `test/ps/FailurePolicy.Tests.ps1` | T6-R3 失败分层与人工宿主 |
-| `test/ps/WebLive.Acceptance.ps1`（独立 opt-in） | T6-R4 实机入口与可选 live 验收 |
-| `test/ps/ToolProbe.Tests.ps1` | M1 工具级 A/B 矩阵 |
-| `test/ps/ToolProbeCli.Tests.ps1` | M1 fixture transport、回归退出码与路径/凭据安全 |
-| `test/ps/ToolEvidence.Tests.ps1` | M1 tool-ab-v1/suite v5 证据集成 |
-| `test/ps/ProfileActivation.Tests.ps1` | live `cordis.patch.yml` 启用集原子提交与恢复 |
-| `test/ps/WebHostAdapter.Tests.ps1` | T6-R4 宿主识别、启用集提交与回滚 |
-| `test/ps/HostToolProbe.Tests.ps1` | 实验性宿主内 probe 的编排/脱敏契约（不证明活动 session 可执行） |
+- baseline 全禁用对预先 disabled/missing entry 幂等；启用集只由 `enabled` 与真实 `fiberPhase` 共同判定。
+- 每批先保存已验证快照；批失败先回滚并复探，再按探针证据拆单隔离。commit/start/RPC 异常不得冒充某个插件失败。
+- `committedEnabledBundles` 与 `failedBundles` 永远不相交；存在隔离插件时终态必须为 `committed-degraded`。
+- final 失败先重试，再回撤到较小候选集；只有重新 commit/start/probe 成功的集合才可提交。无已证明子集则 Revert/ATTENTION，不把失败集改名后放行。
+- 每批和 final 都检查并发宿主；人工宿主出现即冻结后续写入。
 
-当前默认 `Run-All.ps1` 会发现 **55 个 `.Tests.ps1` 文件**（原 43 个 + 本轮 12 个）；`WebLive.Acceptance.ps1` 因独立 opt-in 不计入默认套件。R0–R4/M1 的 focused 测试已转绿；T7 的 rc.5 在最终文档定稿后打包，安装/BootGate 证据记录在交接报告，promoted candidate 的 A/B 仍开放。不得把模块测试、宿主加载、inventory 或 port-0 探针当作 live AC-6 或真实工具 A/B。
+**验收目标**
 
-## 5. 固定约束
+- batch/final 各失败点都有“回滚动作 + 回滚后探针”证据；通过者与失败者不重叠。
+- final 成功集必然有最后一次成功 probe；最终 normal host 不被测试清理逻辑提前停止。
+- 空启用集、预 disabled、批内 interaction、单插件失败和基础设施异常分别得到可解释状态。
 
-1. 新功能与 bug 均先写能复现缺失/缺陷的红灯测试，再改生产代码；不得删断言或降低身份、owner、证据与隐私要求来求绿。
-2. 安全边界上的新鲜身份/内容重读不是天然冗余。优化前必须证明安全等价并测量收益。
-3. 原子提升段只 rename；激活段的启用配置必须原子提交，二者不得混为一个无约束写入窗口。
-4. `web` 测试影子的安装、切换和停机演练无需逐次批准；Desktop、push、tag 仍需当次明确批准。
-5. 发现范围变化或新技术路线时先回到本计划和需求决策，不在施工中顺手扩面。M3–M5 不在本阶段开工。
-6. 历史交付见 [CHANGELOG.md](../CHANGELOG.md)，长期残留见 [ROADMAP.md](../ROADMAP.md)，机器证据只留在 `$DSH_HOME/auto-upgrade/`。
+**先行测试**：`test/ps/LiveActivationClosure.Tests.ps1`，并修正 `FailurePolicy.Tests.ps1` 将 final 失败直接视为 committed-degraded 的旧预期。
+
+### N6 — DSH Web 实机验收：模型会话驱动，而不是只跑脚本
+
+**技术路线**
+
+1. 在独立 Web 备份/隔离 AllowedRoot 上安装本插件的新包，先 disabled，核对哈希后启用。
+2. 用真实 DSH 0.2.2-rc.2 候选和明确可升级插件生成计划，通过模型投递 Web 会话发起只读扫描；实际 apply 仍遵守 `modelInvocable:false`，由验收控制器在显式 `-Confirm` 后以用户身份经 RPC 发送 `/dsh-auto-upgrade-apply` 或等价 user-invoked 消息，禁止模型自我审批。保留完整会话、job、journal、A/B 和版本证据。
+3. 严格验收只允许预期 `committed` 或有明确隔离项的 `committed-degraded`；`attention`、`rolled-back`、超时均为失败，不能换算成 PASS。
+4. 验收后保留现场和最终 normal host 供人工复核，不由测试默认删除。先完成 Web 本体升级，再完成各明确可升级插件升级，总预算不超过 30 分钟（不含人工审批等待）。
+
+**验收目标**
+
+- 会话中可见真实工具调用和结果，不是仅HTTP 200/pluginInventory；升级前后工具集合、skill 目录、fiberPhase 和 same-plan 探针可比较。
+- Web core/package 版本、插件版本、最终 enabled set、final PID/RPC 全部与 job 一致。
+- 用户人工过目 Web 会话记录并确认符合预期后，双方才共同授权进入 Desktop。
+- Desktop 只由用户手动发起；已有升级后的 Web 作为临时生产兜底。Desktop 验收通过后，用户才决定是否批准 push。
+
+**先行测试/验收脚本**：严格化 `test/ps/WebLive.Acceptance.ps1`，新增 `test/ps/WebSession.Acceptance.ps1` 驱动真实 session/create、skills/list、selectModel、prompt 会话。两者都保持 opt-in，不进入默认 `Run-All.ps1`；本轮只做解析与未启用时的安全拒绝验证，不得实际执行 RealWeb。
+
+### N7 — 收口、文档与发布门禁
+
+**技术路线**
+
+- 新主链转绿后删除重复 Postcheck、fixture committed 旁路、旧 boot-only 通过路径；同步修正 Runbook 中“尚未实现”的过时文字和历史测试预期。
+- 更新 `CHANGELOG.md`、版本号和支持矩阵；版本不得复用已 pack 的 `0.1.3-rc.5`，**同一版本不得换内容重复 pack**，按新增功能/不兼容修复选择下一个小版本或 rc。
+- 全量 Node/PowerShell 测试、npm pack、隔离 Web 安装、实机会话依次通过；机器证据留在 `$DSH_HOME/auto-upgrade`，仓库不留 token、用户路径或临时审查文件。
+
+**验收目标**
+
+- 默认测试全绿，新增红灯全部转绿，无通过删除断言或接受失败终态来“修测试”。
+- 代码中不再有“候选未使用却 committed”“失败集直接 committed-degraded”“boot-only 可 Commit”等旧路径。
+- 本地 commit 可整理；**push/tag 仍需用户当次明确批准**，且以 Desktop 人工升级验收完成为前置。
+
+## 4. 测试执行约定
+
+本轮（计划与测试编写）：
+
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/M1EvidenceClosure.Tests.ps1
+pwsh -File test/ps/CoreIdentityClosure.Tests.ps1
+pwsh -File test/ps/SupervisorRecoveryClosure.Tests.ps1
+pwsh -File test/ps/SupervisorProcess.Tests.ps1
+pwsh -File test/ps/LiveActivationClosure.Tests.ps1
+pwsh -File test/ps/WebHostLifecycle.Tests.ps1
+pwsh -File test/ps/FailurePolicy.Tests.ps1
+```
+
+新增测试在当前生产代码上应当**按预期失败**，且失败原因必须对应上述缺陷；语法错误、fixture 路径错误、测试自身超时不能算有效红灯。施工代理先阅读失败输出，再逐项实现，不得修改断言来迁就旧行为。
+
+本轮已确认的有效红灯基线：Node 36 项中 5 项失败；M1EvidenceClosure 17/19、CoreIdentityClosure 9/27、SupervisorRecoveryClosure 18/26、SupervisorProcess 2/12、LiveActivationClosure 19/34、WebHostLifecycle 16/37 条断言失败。共享证据 fixture 收紧后，Evidence 38/116、HostIdentity 2/52、Workflow 18/213、Revert 29/98 条断言失败，原有非目标身份/回滚/幂等断言保持绿色。ReleaseDiscipline 38 条通过；所有 PowerShell 文件通过 parser。WebSession/WebLive 仅验证安全拒绝路径，未执行真实升级。上述失败均已经过 fixture 和失败原因复核，不是为了让测试变红而删改合法行为。
+
+施工完成后才运行完整门禁：
+
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/Run-All.ps1
+npm pack --dry-run
+# RealWeb 仅在用户确认的隔离环境中显式 opt-in，本轮禁止。
+```
+
+## 5. 移交给 DeepSeek-V4.1-Flash-1017 的施工顺序
+
+严格按 **N1 → N2 → N3 → N4 → N5 → N6 → N7** 推进，不跨级做 Desktop。每完成一项：先让对应红灯转绿，再跑相关回归，再提交一个语义清晰的本地 commit。N1/N2 未通过前不得尝试真实 core 切换；N3–N5 未通过前不得运行 RealWeb；N6 未经人工审阅不得进入 Desktop；任何阶段都不得自行 push。

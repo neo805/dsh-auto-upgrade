@@ -33,6 +33,7 @@ function New-PromoteBoundaryScenario {
         schemaVersion = 3; txnId = $Name; profile = 'demo'
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $record -LivePath $live
     }
     $reportPath = Join-Path $data "reports\$Name-verification.json"
     Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")

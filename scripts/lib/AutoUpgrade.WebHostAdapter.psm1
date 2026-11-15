@@ -31,15 +31,38 @@ function Copy-WebHostAdapterProfile {
     Copy-Item -Path (Join-Path $Source '*') -Destination $Destination -Recurse -Force
 }
 
+function Redact-WebHostAdapterText {
+    <# .SYNOPSIS Remove credentials and user absolute paths before text can be persisted. #>
+    param([AllowNull()][string]$Text)
+    if ([string]::IsNullOrEmpty($Text)) { return '' }
+    $value = $Text
+    $value = [regex]::Replace($value, '(?i)\b(token|access_token|refresh_token|secret|password|passwd|api[_-]?key)=([^&\s"'']+)', '$1=REDACTED')
+    $value = [regex]::Replace($value, '(?i)(Cookie:\s*)[^\r\n]*', '$1[REDACTED]')
+    $value = [regex]::Replace($value, '(?i)(Bearer\s+)\S+', '$1[REDACTED]')
+    $value = [regex]::Replace($value, '[A-Za-z]:\\[^\s"'')]*', '$DSH_HOME')
+    return $value
+}
+
 function Stop-WebHostAdapterProcess {
     param([System.Diagnostics.Process]$Process)
-    if ($null -eq $Process) { return }
+    if ($null -eq $Process) { return [pscustomobject]@{ ok = $true; pid = 0 } }
     try {
         if (-not $Process.HasExited) {
-            $null = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID', [string]$Process.Id, '/T', '/F') -NoNewWindow -Wait -PassThru
+            $kill = Start-Process -FilePath 'taskkill.exe' -ArgumentList @('/PID', [string]$Process.Id, '/T', '/F') -NoNewWindow -Wait -PassThru
             $null = $Process.WaitForExit(10000)
+            $exitCode = if ($null -ne $kill -and $null -ne $kill.ExitCode) { [int]$kill.ExitCode } else { 0 }
+            if ($exitCode -ne 0) {
+                return [pscustomobject]@{ ok = $false; pid = [int]$Process.Id; error = "stop was not verified: taskkill exited $exitCode" }
+            }
         }
-    } catch { }
+        if (-not $Process.HasExited) {
+            return [pscustomobject]@{ ok = $false; pid = [int]$Process.Id; error = 'stop was not verified: process is still running' }
+        }
+        Remove-WebHostAdapterOwnedHost -ProcessId ([int]$Process.Id)
+        return [pscustomobject]@{ ok = $true; pid = [int]$Process.Id }
+    } catch {
+        return [pscustomobject]@{ ok = $false; pid = [int]$Process.Id; error = (Redact-WebHostAdapterText -Text $_.Exception.Message) }
+    }
 }
 
 function Get-WebHostAdapterProcesses {
@@ -52,6 +75,95 @@ function Get-WebHostAdapterProcesses {
         $command -notmatch '(?i)Invoke-AutoUpgradeSupervisor\.ps1' -and
         ($command -match '(?i)(?:\\|/)bin\.js' -or $command -match '(?i)(?:^|[\\\s"])dsh(?:\.cmd|\.exe)?"?(?:\s|$)')
     })
+}
+
+function Get-WebHostAdapterRegistryPath {
+    return (Join-Path ([System.IO.Path]::GetTempPath()) 'dsh-auto-upgrade-owned-hosts.json')
+}
+
+function Get-WebHostAdapterProcessStamp {
+    param([AllowNull()][object]$Process)
+    if ($null -eq $Process) { return '' }
+    $created = Get-WebHostAdapterOptional -Object $Process -Name 'CreationDate'
+    if ($null -eq $created) { return '' }
+    return ([datetime]$created).ToUniversalTime().ToString('yyyyMMddHHmmss')
+}
+
+function Read-WebHostAdapterOwnedHosts {
+    $path = Get-WebHostAdapterRegistryPath
+    if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { return @() }
+    try { $parsed = Get-Content -LiteralPath $path -Raw | ConvertFrom-Json } catch { return @() }
+    return @($parsed | Where-Object { $null -ne $_ -and $null -ne (Get-WebHostAdapterOptional -Object $_ -Name 'pid') })
+}
+
+function Write-WebHostAdapterOwnedHosts {
+    param([AllowNull()][object[]]$Entries)
+    $path = Get-WebHostAdapterRegistryPath
+    $temp = "$path.$PID.tmp"
+    $payload = if ($null -eq $Entries -or @($Entries).Count -eq 0) { '[]' } else { @($Entries) | ConvertTo-Json -Depth 6 -Compress }
+    Set-Content -LiteralPath $temp -Value $payload -Encoding UTF8
+    Move-Item -LiteralPath $temp -Destination $path -Force
+}
+
+function Invoke-WebHostAdapterRegistryLock {
+    param([Parameter(Mandatory = $true)][scriptblock]$Action)
+    $mutex = $null
+    try {
+        $mutex = [System.Threading.Mutex]::new($false, 'Local\DSHAU-OwnedHostRegistry')
+        if (-not $mutex.WaitOne(10000)) { throw 'web host adapter: owned-host registry lock timed out' }
+        & $Action
+    } finally {
+        if ($null -ne $mutex) {
+            try { $mutex.ReleaseMutex() } catch { }
+            $mutex.Dispose()
+        }
+    }
+}
+
+function Add-WebHostAdapterOwnedHost {
+    <# .SYNOPSIS  Persist the rollout-owned host identity (PID + command line + start time). #>
+    param([int]$ProcessId, [AllowNull()][string]$CommandLine, [AllowNull()][string]$StartTime, [string]$Profile, [string]$DshHome)
+    if ($ProcessId -le 0) { return }
+    Invoke-WebHostAdapterRegistryLock {
+        $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object { [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId })
+        $entries += [pscustomobject]@{
+            pid          = $ProcessId
+            commandLine  = [string]$CommandLine
+            startTime    = [string]$StartTime
+            profile      = [string]$Profile
+            dshHome      = [string]$DshHome
+            owner        = 'auto-upgrade'
+            registeredAt = [DateTime]::UtcNow.ToString('o')
+        }
+        Write-WebHostAdapterOwnedHosts -Entries $entries
+    }
+}
+
+function Remove-WebHostAdapterOwnedHost {
+    param([int]$ProcessId)
+    if ($ProcessId -le 0) { return }
+    try {
+        Invoke-WebHostAdapterRegistryLock {
+            $entries = @(Read-WebHostAdapterOwnedHosts | Where-Object { [int](Get-WebHostAdapterOptional -Object $_ -Name 'pid') -ne $ProcessId })
+            Write-WebHostAdapterOwnedHosts -Entries $entries
+        }
+    } catch { }
+}
+
+function Test-WebHostAdapterOwnedHostProcess {
+    param([Parameter(Mandatory = $true)][object]$Process, [AllowNull()][object[]]$Entries)
+    $pidValue = [int]$Process.ProcessId
+    $command = [string]$Process.CommandLine
+    $stamp = Get-WebHostAdapterProcessStamp -Process $Process
+    foreach ($entry in @($Entries)) {
+        if ([int](Get-WebHostAdapterOptional -Object $entry -Name 'pid') -ne $pidValue) { continue }
+        $entryCommand = [string](Get-WebHostAdapterOptional -Object $entry -Name 'commandLine')
+        if ($entryCommand -and $command -and $entryCommand -cne $command) { continue }
+        $entryStamp = [string](Get-WebHostAdapterOptional -Object $entry -Name 'startTime')
+        if ($entryStamp -and $stamp -and $entryStamp -cne $stamp) { continue }
+        return $true
+    }
+    return $false
 }
 
 function New-AutoUpgradeWebHostAdapter {
@@ -86,6 +198,7 @@ function New-AutoUpgradeWebHostAdapter {
         Url           = $null
         PreviousText  = $null
         HasPrevious   = $false
+        LastProbe     = $null
         Stdout        = Join-Path $liveDir 'stdout.log'
         Stderr        = Join-Path $liveDir 'stderr.log'
     }
@@ -93,10 +206,12 @@ function New-AutoUpgradeWebHostAdapter {
 
     $stopHost = {
         param($Context)
-        AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
-        $state.Process = $null
-        $state.Url = $null
-        return [pscustomobject]@{ ok = $true; pid = 0 }
+        $stopped = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+        if ([bool]$stopped.ok) {
+            $state.Process = $null
+            $state.Url = $null
+        }
+        return $stopped
     }.GetNewClosure()
 
     $commitEnabledSet = {
@@ -112,7 +227,8 @@ function New-AutoUpgradeWebHostAdapter {
 
     $startHost = {
         param($Context)
-        AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+        $previousStop = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+        if (-not [bool]$previousStop.ok) { return [pscustomobject]@{ ok = $false; pid = 0; error = [string]$previousStop.error } }
         $state.Process = $null
         $state.Url = $null
         Remove-Item -LiteralPath $state.Stdout, $state.Stderr -Force -ErrorAction SilentlyContinue
@@ -133,7 +249,12 @@ function New-AutoUpgradeWebHostAdapter {
                         $urlMatch = [regex]::Match([string]$match.Line, 'http://127\.0\.0\.1:\d+/\?\S+')
                         if ($urlMatch.Success) {
                             $state.Url = $urlMatch.Value
-                            return [pscustomobject]@{ ok = $true; pid = [int]$process.Id; url = $state.Url }
+                            $cim = Get-CimInstance Win32_Process -Filter "ProcessId=$($process.Id)" -ErrorAction SilentlyContinue
+                            AutoUpgrade.WebHostAdapter\Add-WebHostAdapterOwnedHost -ProcessId ([int]$process.Id) `
+                                -CommandLine ([string]$cim.CommandLine) `
+                                -StartTime (AutoUpgrade.WebHostAdapter\Get-WebHostAdapterProcessStamp -Process $cim) `
+                                -Profile $Profile -DshHome $dshHomeFull
+                            return [pscustomobject]@{ ok = $true; pid = [int]$process.Id; port = ([uri]$state.Url).Port }
                         }
                     }
                 }
@@ -141,9 +262,9 @@ function New-AutoUpgradeWebHostAdapter {
                 Start-Sleep -Milliseconds 200
             }
             $tail = if (Test-Path -LiteralPath $state.Stderr) { (Get-Content -LiteralPath $state.Stderr -Tail 8) -join ' ' } else { '' }
-            AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+            $null = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
             $state.Process = $null
-            return [pscustomobject]@{ ok = $false; pid = 0; error = "web host did not print a token URL: $tail" }
+            return [pscustomobject]@{ ok = $false; pid = 0; error = (AutoUpgrade.WebHostAdapter\Redact-WebHostAdapterText -Text "web host did not print a token URL: $tail") }
         } finally {
             if ($null -eq $previousHome) { Remove-Item -Path Env:DSH_HOME -ErrorAction SilentlyContinue } else { $env:DSH_HOME = $previousHome }
             if ($null -eq $previousProfile) { Remove-Item -Path Env:DSH_PROFILE -ErrorAction SilentlyContinue } else { $env:DSH_PROFILE = $previousProfile }
@@ -153,14 +274,17 @@ function New-AutoUpgradeWebHostAdapter {
     $probeHost = {
         param($Context)
         if ([string]::IsNullOrWhiteSpace([string]$state.Url)) {
+            $state.LastProbe = [pscustomobject]@{ entries = @(); result = [pscustomobject]@{ ok = $false; error = 'web host has no token URL' } }
             return [pscustomobject]@{ ok = $false; error = 'web host has no token URL'; failedBundles = @() }
         }
         $probe = AutoUpgrade.HostProbe\Invoke-AutoUpgradeHostRpcProbe -Url $state.Url -TimeoutSeconds ([Math]::Min($TimeoutSeconds, 30))
         $probeResult = $null
+        $probeEntries = @()
         if (-not [bool]$probe.ok) {
             $probeResult = [pscustomobject]@{ ok = $false; error = [string]$probe.error; failedBundles = @() }
         } else {
             $entries = @($probe.entries)
+            $probeEntries = $entries
             $active = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             foreach ($entry in $entries) {
                 if ([bool]$entry.enabled -or [string]$entry.fiberPhase -eq 'active') {
@@ -180,18 +304,39 @@ function New-AutoUpgradeWebHostAdapter {
                 error          = if ($missing.Count -eq 0) { '' } else { "enabled bundles are not active: $($missing -join ', ')" }
             }
         }
-        # Every probe owns a short-lived normal host. Stopping it here prevents a
-        # detached supervisor from orphaning a host after the job is terminal.
-        AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
-        $state.Process = $null
-        $state.Url = $null
+        # The probe leaves the host it just verified alive: a terminal commit must
+        # leave the rollout-owned normal host serving production. The next StartHost
+        # or StopHost owns disposal.
+        $state.LastProbe = [pscustomobject]@{ entries = @($probeEntries); result = $probeResult }
         return $probeResult
+    }.GetNewClosure()
+
+    $finalHostEvidence = {
+        param($Context)
+        if ($null -eq $state.Process -or $null -eq $state.Url) { return $null }
+        $exited = $true
+        try { $exited = [bool]$state.Process.HasExited } catch { $exited = $true }
+        if ($exited) { return $null }
+        $probe = $state.LastProbe
+        $result = if ($null -ne $probe) { $probe.result } else { $null }
+        $entries = if ($null -ne $probe) { @($probe.entries) } else { @() }
+        return [pscustomobject]@{
+            processId    = [int]$state.Process.Id
+            port         = ([uri]$state.Url).Port
+            rpc          = [pscustomobject]@{
+                ok         = [bool](AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $result -Name 'ok')
+                entryCount = [int](AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $result -Name 'entryCount')
+                activeCount = [int](AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $result -Name 'activeCount')
+                entries    = @($entries)
+            }
+        }
     }.GetNewClosure()
 
     $rollbackCore = {
         param($Context)
-        AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+        $null = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
         $state.Process = $null
+        $state.Url = $null
         if ($state.HasPrevious) {
             $null = AutoUpgrade.ProfileActivation\Restore-AutoUpgradeProfileActivationPatch -ProfilePath $targetProfile -PreviousText $state.PreviousText
         }
@@ -201,15 +346,26 @@ function New-AutoUpgradeWebHostAdapter {
     $detectConcurrentHost = {
         param($Context)
         $processes = @(AutoUpgrade.WebHostAdapter\Get-WebHostAdapterProcesses -Profile $Profile)
+        $ownedEntries = @(AutoUpgrade.WebHostAdapter\Read-WebHostAdapterOwnedHosts)
+        $ownPid = if ($null -ne $state.Process) { [int]$state.Process.Id } else { 0 }
+        $foreignProcesses = @($processes | Where-Object {
+            -not (AutoUpgrade.WebHostAdapter\Test-WebHostAdapterOwnedHostProcess -Process $_ -Entries $ownedEntries) -and
+            [int]$_.ProcessId -ne $ownPid
+        })
+        $ownProcess = @($processes | Where-Object { [int]$_.ProcessId -eq $ownPid }) | Select-Object -First 1
         $detected = $processes.Count -gt 0
+        # Report the rollout's own process when it is alive: the decision helper compares
+        # the reported command line/start time against the expected own identity, and a
+        # neighbouring rollout-owned host must not make our own host look foreign.
+        $reported = if ($null -ne $ownProcess) { $ownProcess } elseif ($detected) { $processes[0] } else { $null }
         return [pscustomobject]@{
             detected            = $detected
-            foreign             = $detected
-            ownedByRollout      = $false
-            commandLine         = if ($detected) { [string]$processes[0].CommandLine } else { '' }
-            startTime           = if ($detected) { [string]$processes[0].CreationDate } else { '' }
-            expectedCommandLine = ''
-            expectedStartTime   = ''
+            foreign             = $foreignProcesses.Count -gt 0
+            ownedByRollout      = ($detected -and $foreignProcesses.Count -eq 0)
+            commandLine         = if ($null -ne $reported) { [string]$reported.CommandLine } else { '' }
+            startTime           = if ($null -ne $reported) { [string]$reported.CreationDate } else { '' }
+            expectedCommandLine = if ($null -ne $ownProcess) { [string]$ownProcess.CommandLine } else { '' }
+            expectedStartTime   = if ($null -ne $ownProcess) { [string]$ownProcess.CreationDate } else { '' }
         }
     }.GetNewClosure()
 
@@ -220,9 +376,10 @@ function New-AutoUpgradeWebHostAdapter {
         ProbeHost           = $probeHost
         RollbackCore        = $rollbackCore
         DetectConcurrentHost = $detectConcurrentHost
+        FinalHostEvidence   = $finalHostEvidence
         TargetProfilePath   = $targetProfile
         LiveDirectory       = $liveDir
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile
+Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess

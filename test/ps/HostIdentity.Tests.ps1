@@ -17,6 +17,7 @@ Import-Module $coreModule -Force
 Import-Module $evidenceModulePath -Force
 Import-Module $transactionModule -Force
 Import-Module $readinessModulePath -Force
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 function New-PortableHostFixture {
     param(
@@ -64,7 +65,8 @@ function New-PortableHostFixture {
 function New-PromotedHostRecord {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
-        [Parameter(Mandatory = $true)][string]$DshHome
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        $ToolEvidence = $null
     )
 
     $dataDir = Join-Path $DshHome 'auto-upgrade'
@@ -86,6 +88,12 @@ function New-PromotedHostRecord {
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
     }
+    if ($null -ne $ToolEvidence) {
+        $verification['toolProbe'] = $ToolEvidence.Report
+        $verification['toolProbeHash'] = $ToolEvidence.Hash
+    } else {
+        $verification['toolProbe'] = New-TestToolProbeMatrix -Record $record -LivePath $live
+    }
     Write-TextAtomic -Path $reportPath -Text ((ConvertTo-CanonicalJson -Value $verification) + "`n")
     $record = Complete-AutoUpgradeVerification -Record $record -JournalPath $journal `
         -ReadyToPromote $true -ReportPath $reportPath -ReportHash (Get-FileHashHex -Path $reportPath) `
@@ -100,7 +108,8 @@ function Write-HostAttestation {
         [Parameter(Mandatory = $true)][string]$DshHome,
         [Parameter(Mandatory = $true)]$HostDescriptor,
         [Parameter(Mandatory = $true)][string]$Now,
-        [string]$AttemptId = 'pc-host-fixture'
+        [string]$AttemptId = 'pc-host-fixture',
+        $ToolEvidence = $null
     )
 
     $gate = [pscustomobject]@{
@@ -108,6 +117,16 @@ function Write-HostAttestation {
         note = $null; url = 'http://127.0.0.1:1'; status = 200; marker = $true
         durationMs = 1; error = $null; stdoutTail = $null; stderrTail = $null
         hostExecutable = [string]$HostDescriptor.executable
+    }
+    if ($null -ne $ToolEvidence) {
+        $gate | Add-Member -NotePropertyName hostProbe -NotePropertyValue ([ordered]@{
+            schemaVersion = 1; kind = 'host-rpc'; ok = $true; status = 'passed'
+            endpoint = 'http://127.0.0.1:1/rpc'; durationMs = 1; entryCount = 0; activeCount = 0
+            entries = @(); error = $null
+        })
+        return Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
+            -Gate $gate -HostDescriptor $HostDescriptor -AttemptId $AttemptId -Now $Now `
+            -RequireHostProbe -RequireToolProbe -ToolProbe $ToolEvidence.Report
     }
     return Write-AutoUpgradePostcheckAttestation -Record $Record -DshHome $DshHome `
         -Gate $gate -HostDescriptor $HostDescriptor -AttemptId $AttemptId -Now $Now
@@ -117,12 +136,23 @@ function New-AttestedHostScenario {
     param(
         [Parameter(Mandatory = $true)][string]$Name,
         [Parameter(Mandatory = $true)][string]$DshHome,
-        [Parameter(Mandatory = $true)]$HostDescriptor
+        [Parameter(Mandatory = $true)]$HostDescriptor,
+        [bool]$WithToolEvidence = $true
     )
 
-    $record = New-PromotedHostRecord -Name $Name -DshHome $DshHome
+    $toolEvidence = $null
+    if ($WithToolEvidence) {
+        $live = Join-Path $DshHome "profiles\$Name"
+        $candidate = Join-Path $DshHome "auto-upgrade\shadow\r123-$Name\home\profiles\$Name"
+        New-Item -ItemType Directory -Force -Path $live, $candidate | Out-Null
+        Set-Content -LiteralPath (Join-Path $live 'package.json') -Value '{"name":"base","version":"1.0.0"}' -Encoding utf8
+        Set-Content -LiteralPath (Join-Path $candidate 'package.json') -Value '{"name":"candidate","version":"1.1.0"}' -Encoding utf8
+        $toolEvidence = New-TestToolAbEvidence -DshHome $DshHome -LivePath $live -CandidatePath $candidate `
+            -Name "host-$Name" -HostIdentity ([string]$HostDescriptor.executable)
+    }
+    $record = New-PromotedHostRecord -Name $Name -DshHome $DshHome -ToolEvidence $toolEvidence
     $reference = Write-HostAttestation -Record $record -DshHome $DshHome `
-        -HostDescriptor $HostDescriptor -Now '2026-10-28T10:00:00+08:00'
+        -HostDescriptor $HostDescriptor -Now '2026-10-28T10:00:00+08:00' -ToolEvidence $toolEvidence
     $journal = Join-Path (Join-Path $DshHome 'auto-upgrade') 'journal.jsonl'
     $record = Add-AutoUpgradeAttestationReference -Record $record -Reference $reference -JournalPath $journal
     return [pscustomobject]@{ Record = $record; Reference = $reference }
@@ -271,7 +301,7 @@ try {
         $normalHome = Join-Path $tmp 'normal-home'
         $normal = New-AttestedHostScenario -Name 'normal' -DshHome $normalHome -HostDescriptor $descriptorA
         $normalDocument = Get-JsonFile -Path $normal.Reference.path
-        Assert-Equal 3 ([int]$normalDocument.probeSuite.version) 'evidence-normal: writer emits suite v3'
+        Assert-Equal 5 ([int]$normalDocument.probeSuite.version) 'NEXT-STAGE: positive host identity fixture emits suite v5'
         Assert-Equal $hostA.packageRoot ([string]$normalDocument.hostDescriptor.packageRoot) `
             'evidence-normal: complete descriptor packageRoot is persisted'
         $normalHealth = Test-AutoUpgradePostcheckEvidence -Record $normal.Record -HostDescriptor $descriptorA
@@ -304,6 +334,15 @@ try {
         Assert-Equal 0 $normalCommit.code 'evidence-normal: same-installation evidence permits Commit'
         Assert-Equal 'committed' (Read-TransactionRecord -Path $normal.Record.recordPath).phase `
             'evidence-normal: valid Commit reaches committed'
+
+        $bootOnlyHome = Join-Path $tmp 'boot-only-home'
+        $bootOnly = New-AttestedHostScenario -Name 'boot-only' -DshHome $bootOnlyHome `
+            -HostDescriptor $descriptorA -WithToolEvidence $false
+        $bootOnlyCommit = Invoke-Script @($switchScript, '-DshHome', $bootOnlyHome, '-TxnId', $bootOnly.Record.txnId, `
+                '-Commit', '-DshCommand', $hostA.executable)
+        Assert-Equal 2 $bootOnlyCommit.code 'NEXT-STAGE: boot-only attestation cannot authorize Commit'
+        Assert-Equal 'promoted' (Read-TransactionRecord -Path $bootOnly.Record.recordPath).phase `
+            'NEXT-STAGE: refused boot-only Commit leaves the transaction recoverable'
 
         # Re-hash both documents so this is a semantic host-mixing test, not a file-hash test.
         $mixedHome = Join-Path $tmp 'mixed-home'
@@ -354,7 +393,7 @@ try {
 
         # Keep exe and live ownership fixed: each newly bound field must independently affect planHash.
         $planHome = Join-Path $tmp 'plan-home'
-        $plan = New-AttestedHostScenario -Name 'plan' -DshHome $planHome -HostDescriptor $descriptorA
+        $plan = New-AttestedHostScenario -Name 'plan' -DshHome $planHome -HostDescriptor $descriptorA -WithToolEvidence $false
         $planDocument = Get-JsonFile -Path $plan.Reference.path
         $baselinePlanHash = [string]$planDocument.probeSuite.planHash
         Assert-Equal 3 ([int]$planDocument.probeSuite.version) 'evidence-plan: plan uses suite v3'

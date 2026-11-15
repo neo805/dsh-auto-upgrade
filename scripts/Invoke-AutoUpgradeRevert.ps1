@@ -16,13 +16,15 @@ param(
     [string]$DshHome,
     [Parameter(Mandatory = $true)][string]$TxnId,
     [switch]$DryRun,
-    [switch]$Confirm
+    [switch]$Confirm,
+    [string]$ToolProbePath
 )
 
 $ErrorActionPreference = 'Stop'
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 
 $homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
@@ -105,6 +107,33 @@ try {
     $stateChanged = $true
     $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
 
+    # Pre-change tool A/B evidence: a revert restores the base artifact, so scene A is the
+    # current (new) live profile and scene B is the restored candidate. When the caller
+    # supplies evidence, bind it here; when not, the report stays matrix-less until the
+    # operator attaches the A/B run before Promote (Promote/Postcheck/Commit stay strict).
+    $toolProbeEvidence = $null
+    $toolProbeHash = $null
+    $deferToolMatrix = $true
+    if (-not [string]::IsNullOrWhiteSpace($ToolProbePath)) {
+        if (-not (Test-Path -LiteralPath $ToolProbePath -PathType Leaf)) {
+            throw "pre-change tool A/B evidence '$ToolProbePath' was not found"
+        }
+        $expectedFailureCode = 2
+        $toolProbeReport = Get-JsonFile -Path $ToolProbePath
+        if ($null -eq $toolProbeReport) { throw "pre-change tool A/B evidence '$ToolProbePath' is empty" }
+        $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $toolProbeReport
+        $liveContent = Get-ProfileContentFingerprint -ProfilePath ([string]$txn.livePath)
+        if ([string]$toolProbeEvidence.sceneA.candidateHash -cne [string]$liveContent.hash) {
+            throw 'pre-change tool A/B scene A candidateHash does not match the live profile'
+        }
+        if ([string]$toolProbeEvidence.sceneB.candidateHash -cne [string]$txn.candidateContentFingerprint) {
+            throw 'pre-change tool A/B scene B candidateHash does not match the restored candidate'
+        }
+        $toolProbeHash = Get-FileHashHex -Path $ToolProbePath
+        $deferToolMatrix = $false
+        $expectedFailureCode = 1
+    }
+
     $plugin = if ($source.target -and $source.target.Contains('plugin')) { [string]$source.target['plugin'] } else { $null }
     $jsonPath = Join-Path $reportsDir "$stamp-revert.json"
     $pendingReport = [ordered]@{
@@ -116,6 +145,10 @@ try {
         gatePassed = $true; finalized = $false; evidenceComplete = $false
         readyToPromote = $false; verificationLevel = 'pending'
     }
+    if ($null -ne $toolProbeEvidence) {
+        $pendingReport['toolProbe'] = $toolProbeEvidence
+        $pendingReport['toolProbeHash'] = $toolProbeHash
+    }
     Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $pendingReport) + "`n")
     $pendingHash = Get-FileHashHex -Path $jsonPath
     $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journalPath -ReadyToPromote $true `
@@ -126,7 +159,7 @@ try {
     $pendingReport['verificationLevel'] = 'verified'
     Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $pendingReport) + "`n")
     $finalHash = Get-FileHashHex -Path $jsonPath
-    $txn = Update-AutoUpgradeVerificationEvidence -Record $txn -JournalPath $journalPath -ReportPath $jsonPath -ReportHash $finalHash
+    $txn = Update-AutoUpgradeVerificationEvidence -Record $txn -JournalPath $journalPath -ReportPath $jsonPath -ReportHash $finalHash -DeferToolMatrix:$deferToolMatrix
     $finalized = $true
 
     $mdPath = Join-Path $reportsDir "$stamp-revert.md"

@@ -12,6 +12,7 @@ $queue = Join-Path $autoRoot 'queue'
 $dshHome = Join-Path $tmp 'home'
 $txn = 'process-' + [guid]::NewGuid().ToString('n')
 $workerPid = 0
+$resumeWorkerPid = 0
 try {
     New-Item -ItemType Directory -Force -Path $autoRoot, $dshHome | Out-Null
     $args = @(
@@ -57,11 +58,78 @@ try {
     }
     Assert-True $advanced 'T6-R1: heartbeat advances without the model or old host process'
     Assert-True ($current.terminal -ne $true -or $current.state -eq 'noop-complete') 'T6-R1: fixture worker has an explicit state'
+
+    # T6-R4: crash the real detached worker, then resume with durable identity only.
+    # Resume must return promptly instead of running the infinite heartbeat inline.
+    $oldWorkerPid = $workerPid
+    $oldOwned = Get-CimInstance Win32_Process -Filter "ProcessId=$oldWorkerPid" -ErrorAction SilentlyContinue
+    if ($oldOwned -and $oldOwned.CommandLine -match [regex]::Escape($txn)) {
+        Stop-Process -Id $oldWorkerPid -Force -ErrorAction SilentlyContinue
+    }
+    $oldExitDeadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $oldExitDeadline -and (Get-Process -Id $oldWorkerPid -ErrorAction SilentlyContinue)) {
+        Start-Sleep -Milliseconds 100
+    }
+    Assert-True ($null -eq (Get-Process -Id $oldWorkerPid -ErrorAction SilentlyContinue)) 'T6-R4: old detached worker is really dead before recovery'
+
+    $resume = Start-Process -FilePath 'pwsh' -ArgumentList @(
+        '-NoProfile', '-File', $cli, '-Resume', '-Confirm', '-QueueRoot', $autoRoot, '-TxnId', $txn
+    ) -PassThru -WindowStyle Hidden
+    $resumeDeadline = (Get-Date).AddSeconds(10)
+    while ((Get-Date) -lt $resumeDeadline -and -not $resume.HasExited) {
+        Start-Sleep -Milliseconds 100
+        $resume.Refresh()
+    }
+    Assert-True $resume.HasExited 'T6-R4: Resume detaches and returns promptly with only QueueRoot/TxnId/Confirm'
+    if ($resume.HasExited) { Assert-Equal 0 $resume.ExitCode 'T6-R4: detached Resume launcher succeeds' }
+
+    $recoveryDeadline = (Get-Date).AddSeconds(15)
+    $resumedJob = $null
+    while ((Get-Date) -lt $recoveryDeadline) {
+        try {
+            $candidateJob = Get-Content -Raw $jobPath | ConvertFrom-Json
+            if ([int]$candidateJob.workerPid -gt 0 -and [int]$candidateJob.workerPid -ne $oldWorkerPid) {
+                $resumedJob = $candidateJob
+                break
+            }
+        } catch { }
+        Start-Sleep -Milliseconds 200
+    }
+    Assert-True ($null -ne $resumedJob) 'T6-R4: recovery records a replacement worker PID'
+    if ($null -ne $resumedJob) {
+        $resumeWorkerPid = [int]$resumedJob.workerPid
+        Assert-True ($resumeWorkerPid -ne $resume.Id) 'T6-R4: replacement worker is detached from the Resume launcher'
+        Assert-Equal 'webaccept' ([string]$resumedJob.profile) 'T6-R4: Resume restores persisted Profile'
+        Assert-Equal 'noop' ([string]$resumedJob.kind) 'T6-R4: Resume restores persisted Kind'
+        Assert-Equal 'heartbeat' ([string]$resumedJob.payload.fixtureMode) 'T6-R4: Resume restores persisted FixtureMode payload'
+        $resumeOwned = Get-CimInstance Win32_Process -Filter "ProcessId=$resumeWorkerPid" -ErrorAction SilentlyContinue
+        Assert-True ($null -ne $resumeOwned) 'T6-R4: replacement worker process is alive'
+        if ($resumeOwned) {
+            Assert-Match $resumeOwned.CommandLine 'Invoke-AutoUpgradeSupervisor|AutoUpgrade.Supervisor' 'T6-R4: replacement PID is a supervisor'
+            Assert-Match $resumeOwned.CommandLine $txn 'T6-R4: replacement worker command line is bound to this transaction'
+        }
+        $resumeHeartbeat = [datetime]$resumedJob.heartbeat
+        $resumeRevision = [int]$resumedJob.revision
+        $resumeAdvanced = $false
+        $heartbeatDeadline = (Get-Date).AddSeconds(15)
+        while ((Get-Date) -lt $heartbeatDeadline) {
+            Start-Sleep -Milliseconds 250
+            try {
+                $afterResume = Get-Content -Raw $jobPath | ConvertFrom-Json
+                if ([datetime]$afterResume.heartbeat -gt $resumeHeartbeat -and [int]$afterResume.revision -ge $resumeRevision) {
+                    $resumeAdvanced = $true
+                    break
+                }
+            } catch { }
+        }
+        Assert-True $resumeAdvanced 'T6-R4: heartbeat continues after real worker kill and Resume'
+    }
 } finally {
-    if ($workerPid -gt 0) {
-        $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$workerPid" -ErrorAction SilentlyContinue
-        if ($owned -and $owned.CommandLine -match [regex]::Escape($txn)) {
-            Stop-Process -Id $workerPid -Force -ErrorAction SilentlyContinue
+    foreach ($ownedPid in @($resumeWorkerPid, $workerPid) | Where-Object { $_ -gt 0 } | Sort-Object -Unique) {
+        $owned = Get-CimInstance Win32_Process -Filter "ProcessId=$ownedPid" -ErrorAction SilentlyContinue
+        if ($owned -and $owned.CommandLine -match 'Invoke-AutoUpgradeSupervisor|AutoUpgrade.Supervisor' -and
+            $owned.CommandLine -match [regex]::Escape($txn)) {
+            Stop-Process -Id $ownedPid -Force -ErrorAction SilentlyContinue
         }
     }
     Remove-Item -LiteralPath $tmp -Recurse -Force -ErrorAction SilentlyContinue

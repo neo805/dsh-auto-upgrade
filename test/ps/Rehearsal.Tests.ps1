@@ -3,8 +3,10 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
+Import-Module (Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1') -Force
 $verifyScript = Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1'
 $switchScript = Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1'
 $restoreScript = Join-Path $root 'scripts\Restore-AutoUpgrade.ps1'
@@ -24,9 +26,10 @@ try {
     $env:FAKE_PNPM_LOG = $pnpmLog
     $v = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-PnpmCommand', $fakePnpm, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
     $vj = $v.json | ConvertFrom-Json
+    $dbgCand = Join-Path $fixtureHome "auto-upgrade\shadow\$($vj.txnId)\home\profiles\demo"
     Assert-Equal 0 $v.code 'verify: exit 0'
     Assert-True $vj.ok 'verify: ok'
-    Assert-Equal 'verified' $vj.phase 'verify: phase verified'
+    Assert-Equal 'rehearsed' $vj.phase 'verify: fresh install stays rehearsed until staged tool A/B evidence is attached'
     Assert-True ($null -ne $vj.txnId) 'verify: txn id returned'
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'verify: production untouched'
     Assert-True (Test-Path (Join-Path $fixtureHome "auto-upgrade\reports")) 'verify: report dir created'
@@ -45,7 +48,8 @@ try {
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.0.0"}}' 'switch: refused leaves live intact'
 
     # ------------------------------------------------------------ switch
-    $s = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId, '-Confirm', '-DshCommand', $stub)
+    $evidence = New-TestToolAbEvidence -DshHome $fixtureHome -LivePath $profileDir -CandidatePath $candidateProfile -Name 'rehearsal-promote'
+    $s = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj.txnId, '-Confirm', '-DshCommand', $stub, '-ToolProbePath', $evidence.Path)
     $sj = $s.json | ConvertFrom-Json
     Assert-Equal 0 $s.code 'switch: exit 0'
     Assert-Equal 'promoted' $sj.phase 'switch: phase promoted'

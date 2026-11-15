@@ -26,14 +26,16 @@ Assert-Equal 'plugin-one,plugin-two' (@($interaction.failedBundles) -join ',') '
 Assert-True (-not [bool]$interaction.rollbackCore) 'T6-R3: interaction failure preserves core'
 
 $final = Resolve-AutoUpgradeActivationFailure -Phase final -ProbeResult @{ ok = $false; error = 'combined set failed' } -KnownGoodBundles @('plugin-one','plugin-three') -FailedBundles @('plugin-two')
-Assert-Equal 'committed-degraded' $final.terminal 'T6-R3: final failure preserves the verified subset'
-Assert-Equal 'plugin-one,plugin-three' (@($final.committedEnabledBundles) -join ',') 'T6-R3: final fallback uses known-good bundles'
-Assert-Equal 'plugin-two' (@($final.failedBundles) -join ',') 'T6-R3: final fallback retains earlier isolated failures'
-Assert-True (-not [bool]$final.rollbackCore) 'T6-R3: final interaction failure does not roll back a healthy core'
+Assert-Equal 'running' $final.terminal 'NEXT-STAGE: a failed final set is not itself a terminal verified subset'
+Assert-Equal 'retry-final' $final.action 'NEXT-STAGE: final failure first requests a retry/retract cycle'
+Assert-True (@($final.committedEnabledBundles).Count -eq 0) 'NEXT-STAGE: failed final bundles cannot be committed without a later successful probe'
+Assert-Equal 'plugin-two' (@($final.failedBundles) -join ',') 'NEXT-STAGE: earlier isolated failures remain attributed'
+Assert-True (-not [bool]$final.rollbackCore) 'NEXT-STAGE: final interaction failure alone does not prove the core unhealthy'
 
 $noSubset = Resolve-AutoUpgradeActivationFailure -Phase final -ProbeResult @{ ok = $false; error = 'combined set failed' } -KnownGoodBundles @() -FailedBundles @()
-Assert-Equal 'attention' $noSubset.terminal 'T6-R3: no verified subset requires ATTENTION'
-Assert-True (-not [bool]$noSubset.rollbackCore) 'T6-R3: no subset is not proof that core itself failed'
+Assert-Equal 'running' $noSubset.terminal 'NEXT-STAGE: empty known-good also enters retry/retract instead of skipping recovery'
+Assert-Equal 'retry-final' $noSubset.action 'NEXT-STAGE: only exhausted retry/retract may become ATTENTION or rollback'
+Assert-True (-not [bool]$noSubset.rollbackCore) 'NEXT-STAGE: no subset is not proof that core itself failed'
 
 $foreign = Get-AutoUpgradeConcurrentHostDecision -Observation @{ detected = $true; foreign = $true; pid = 9001; startTime = 'external'; commandLine = 'dsh web --profile web' }
 Assert-Equal 'CONCURRENT_HOST_DETECTED' $foreign.reasonCode 'T6-R3: foreign host reason code'

@@ -42,6 +42,51 @@ function ConvertTo-ProcessArgument {
     return $Value
 }
 
+function New-TestToolProbeMatrix {
+    # Minimal, internally consistent pre-change tool A/B matrix for a staged transaction.
+    # Callers embed it in the verification report so Promote/Commit can bind the candidate.
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$LivePath,
+        [string]$HostIdentity = 'fixture-host'
+    )
+    $hashA = 'fixture-live-content'
+    if (Get-Command Get-ProfileContentFingerprint -ErrorAction SilentlyContinue) {
+        $hashA = [string](Get-ProfileContentFingerprint -ProfilePath $LivePath).hash
+    }
+    $sceneA = [ordered]@{ hostIdentity = "$HostIdentity-a"; candidateHash = $hashA }
+    $sceneB = [ordered]@{ hostIdentity = "$HostIdentity-b"; candidateHash = [string]$Record.candidateContentFingerprint }
+    $probe = [ordered]@{
+        id = 'fixture-smoke'; tool = 'markitdown'; classification = 'pass'; veto = $false
+        warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
+        sceneA = $sceneA; sceneB = $sceneB; arguments = [ordered]@{ fixture = 'safe.txt' }
+    }
+    return [ordered]@{
+        schemaVersion = 1; kind = 'tool-ab-v1'; sceneA = $sceneA; sceneB = $sceneB
+        summary = [ordered]@{
+            total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
+            preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
+        }
+        probes = @($probe)
+    }
+}
+
+function Get-TestReportToolProbe {
+    param([Parameter(Mandatory = $true)]$Record)
+    $path = [string]$Record.reportPath
+    if ([string]::IsNullOrWhiteSpace($path) -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        throw "verification report '$path' is missing"
+    }
+    $report = Get-JsonFile -Path $path
+    $value = if ($report -is [System.Collections.IDictionary]) {
+        if ($report.Contains('toolProbe')) { $report['toolProbe'] } else { $null }
+    } else {
+        $report.PSObject.Properties['toolProbe'].Value
+    }
+    if ($null -eq $value -or $value -is [string]) { throw 'verification report has no tool matrix' }
+    return $value
+}
+
 function Invoke-Script {
     param([string[]]$Arguments)
     # Do not capture the child through a pipeline: a detached fake host can inherit

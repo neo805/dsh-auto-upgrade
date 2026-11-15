@@ -4,6 +4,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
 $coreModule = Join-Path $root 'scripts\lib\AutoUpgrade.Core.psm1'
@@ -97,7 +98,8 @@ try {
 
     # ------------------------------------------------------------ Postcheck interruption leaves no valid health evidence
     $post = New-KillScenario -Name 'postcheck'
-    $v = Invoke-Script @($verifyScript, '-DshHome', $post.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $post.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $postEvidence = New-TestToolAbEvidence -DshHome $post.home -LivePath $post.live -CandidatePath $post.candidate -Name 'kill-postcheck'
+    $v = Invoke-ToolEvidenceScript -Arguments @($verifyScript, '-DshHome', $post.home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $post.candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000') -ToolEvidence $postEvidence -Name 'kill-postcheck-verify'
     $vj = $v.json | ConvertFrom-Json
     Assert-Equal 0 $v.code 'kill/postcheck: verification succeeds'
     $confirm = Invoke-Script @($switchScript, '-DshHome', $post.home, '-TxnId', $vj.txnId, '-Confirm', '-DshCommand', $stub)

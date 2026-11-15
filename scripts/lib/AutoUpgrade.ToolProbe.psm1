@@ -2,8 +2,15 @@
 #
 # The matrix never executes a model. It compares the same plan on the old and new
 # hosts through an injected runner, and emits only reviewable evidence: tool names,
-# classifications, hashes, durations, and a non-sensitive fixture label.
+# classifications, a non-sensitive argument digest, durations, and a fixture label.
+#
+# Fail-closed rules:
+#   * The plan is validated before any probe runs (ids, tools, argument objects).
+#   * A runner outcome must carry a strict boolean `ok` and an `error` member.
+#   * Any unknown combination is invalid evidence, never an implicit pass.
 Set-StrictMode -Version Latest
+
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 
 function Get-ToolOptional {
     param([object]$Object, [string]$Name)
@@ -15,6 +22,13 @@ function Get-ToolOptional {
     $property = $Object.PSObject.Properties[$Name]
     if ($null -ne $property) { return $property.Value }
     return $null
+}
+
+function Test-ToolMember {
+    param([object]$Object, [string]$Name)
+    if ($null -eq $Object) { return $false }
+    if ($Object -is [System.Collections.IDictionary]) { return $Object.Contains($Name) }
+    return ($null -ne $Object.PSObject.Properties[$Name])
 }
 
 function Get-ToolNameList {
@@ -51,6 +65,53 @@ function Test-ToolParseFailure {
     return ($error -match '(?i)tools/list.*parse|parse.*tools/list')
 }
 
+function Get-ToolOutcomeProblem {
+    <#
+    .SYNOPSIS  Returns a machine-readable reason when the runner outcome is unusable.
+    #>
+    param([object]$Outcome)
+    if ($null -eq $Outcome) { return 'missing-outcome' }
+    if ($Outcome -isnot [System.Collections.IDictionary] -and $Outcome -isnot [System.Management.Automation.PSCustomObject]) {
+        return 'malformed-outcome'
+    }
+    if (-not (Test-ToolMember -Object $Outcome -Name 'ok')) { return 'missing-ok' }
+    if ((Get-ToolOptional -Object $Outcome -Name 'ok') -isnot [bool]) { return 'non-boolean-ok' }
+    if (-not (Test-ToolMember -Object $Outcome -Name 'error')) { return 'missing-error' }
+    $error = Get-ToolOptional -Object $Outcome -Name 'error'
+    if ($null -ne $error -and $error -isnot [string]) { return 'non-string-error' }
+    return $null
+}
+
+function Get-ToolArgumentsHash {
+    param([object]$Probe)
+    $arguments = Get-ToolOptional -Object $Probe -Name 'request'
+    if ($null -eq $arguments) { $arguments = Get-ToolOptional -Object $Probe -Name 'arguments' }
+    return (Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $arguments) -Length 64)
+}
+
+function Test-ToolProbePlan {
+    <#
+    .SYNOPSIS  Validates the immutable probe plan before any host is contacted.
+    #>
+    param([object[]]$Probes)
+    if ($Probes.Count -eq 0) { throw 'tool A/B matrix requires at least one probe' }
+    $seen = @{}
+    foreach ($probe in $Probes) {
+        $id = [string](Get-ToolOptional -Object $probe -Name 'id')
+        if ([string]::IsNullOrWhiteSpace($id)) { throw 'tool A/B matrix requires a non-empty probe id' }
+        if ($seen.ContainsKey($id)) { throw "tool A/B matrix rejects duplicate probe id '$id'" }
+        $seen[$id] = $true
+        $tool = [string](Get-ToolOptional -Object $probe -Name 'tool')
+        if ([string]::IsNullOrWhiteSpace($tool)) { throw "tool A/B matrix probe '$id' requires a non-empty tool name" }
+        $arguments = Get-ToolOptional -Object $probe -Name 'request'
+        if ($null -eq $arguments) { $arguments = Get-ToolOptional -Object $probe -Name 'arguments' }
+        if ($null -eq $arguments -or $arguments -is [string] -or
+            ($arguments -isnot [System.Collections.IDictionary] -and $arguments -isnot [System.Management.Automation.PSCustomObject])) {
+            throw "tool A/B matrix probe '$id' requires an object argument payload"
+        }
+    }
+}
+
 function Invoke-AutoUpgradeToolAbMatrix {
     [CmdletBinding()]
     param(
@@ -73,6 +134,7 @@ function Invoke-AutoUpgradeToolAbMatrix {
         [string]::IsNullOrWhiteSpace([string](Get-ToolOptional -Object $sceneB -Name 'candidateHash'))) {
         throw 'tool A/B matrix requires sceneA/sceneB hostIdentity and candidateHash'
     }
+    Test-ToolProbePlan -Probes $probes
 
     $results = @()
     $outcomesA = @{}
@@ -92,6 +154,8 @@ function Invoke-AutoUpgradeToolAbMatrix {
         $tool = [string](Get-ToolOptional -Object $probe -Name 'tool')
         $a = $outcomesA[$id]
         $b = $outcomesB[$id]
+        $aProblem = Get-ToolOutcomeProblem -Outcome $a
+        $bProblem = Get-ToolOutcomeProblem -Outcome $b
         $aTools = @(Get-ToolNameList -Value (Get-ToolOptional -Object $a -Name 'tools'))
         $bTools = @(Get-ToolNameList -Value (Get-ToolOptional -Object $b -Name 'tools'))
         $aError = [string](Get-ToolOptional -Object $a -Name 'error')
@@ -102,7 +166,11 @@ function Invoke-AutoUpgradeToolAbMatrix {
         $veto = $false
         $reasons = [System.Collections.Generic.List[string]]::new()
 
-        if ((Test-ToolParseFailure -Outcome $a) -or (Test-ToolParseFailure -Outcome $b) -or $aTools.Count -eq 0 -or $bTools.Count -eq 0) {
+        if (-not [string]::IsNullOrWhiteSpace($aProblem) -or -not [string]::IsNullOrWhiteSpace($bProblem)) {
+            $classification = 'invalid-evidence'
+            $veto = $true
+            $reasons.Add('malformed-outcome')
+        } elseif ((Test-ToolParseFailure -Outcome $a) -or (Test-ToolParseFailure -Outcome $b) -or $aTools.Count -eq 0 -or $bTools.Count -eq 0) {
             $classification = 'invalid-evidence'
             $veto = $true
             $reasons.Add($(if ($aTools.Count -eq 0 -or $bTools.Count -eq 0) { 'empty-tools' } else { 'parse-failure' }))
@@ -116,14 +184,24 @@ function Invoke-AutoUpgradeToolAbMatrix {
                 $veto = $true
                 $reasons.Add('tool-disappeared')
             }
-        } elseif (-not $aOk -and -not $bOk -and $aError -eq $bError -and -not [string]::IsNullOrWhiteSpace($aError)) {
-            $classification = 'pre-existing'
-            $reasons.Add('pre-existing-failure')
+        } elseif (-not $aOk -and -not $bOk) {
+            if (-not [string]::IsNullOrWhiteSpace($aError) -and $aError -eq $bError) {
+                $classification = 'pre-existing'
+                $reasons.Add('pre-existing-failure')
+            } else {
+                $classification = 'invalid-evidence'
+                $veto = $true
+                $reasons.Add('failure-signature')
+            }
         } elseif ($aOk -and -not $bOk) {
             $classification = 'regression'
             $veto = $true
             $reasons.Add($(if ($bError -match '(?i)timeout') { 'timeout' } else { 'new-error' }))
-        } elseif ($aOk -and $bOk) {
+        } elseif (-not $aOk -and $bOk) {
+            $classification = 'invalid-evidence'
+            $veto = $true
+            $reasons.Add('baseline-failure')
+        } else {
             $shapeA = Get-ToolResultShape -Value (Get-ToolOptional -Object $a -Name 'result')
             $shapeB = Get-ToolResultShape -Value (Get-ToolOptional -Object $b -Name 'result')
             $durationA = [double](Get-ToolOptional -Object $a -Name 'durationMs')
@@ -140,6 +218,7 @@ function Invoke-AutoUpgradeToolAbMatrix {
             veto           = $veto
             warningReasons = @($reasons.ToArray())
             fixture        = [string](Get-ToolOptional -Object (Get-ToolOptional -Object $probe -Name 'request') -Name 'fixture')
+            argumentsHash  = (Get-ToolArgumentsHash -Probe $probe)
             sceneA         = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneA -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneA -Name 'candidateHash') }
             sceneB         = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneB -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneB -Name 'candidateHash') }
             durationMsA    = [double](Get-ToolOptional -Object $a -Name 'durationMs')

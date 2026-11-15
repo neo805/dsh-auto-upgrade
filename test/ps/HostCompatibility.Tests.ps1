@@ -4,6 +4,7 @@
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'TestHarness.ps1')
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
 
 $root = Join-Path $PSScriptRoot '..\..'
 $stub = Join-Path $PSScriptRoot '..\fixtures\fake-host\bin\dsh.cmd'
@@ -100,7 +101,11 @@ function New-VerifyFixture {
 
 function Invoke-VerifyFixture {
     param($Fixture)
-    return Invoke-Script @($verifyScript, '-DshHome', $Fixture.Home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Fixture.Candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $live = Join-Path $Fixture.Home 'profiles\demo'
+    $evidence = New-TestToolAbEvidence -DshHome $Fixture.Home -LivePath $live -CandidatePath $Fixture.Candidate `
+        -Name ('compat-' + (Split-Path -Leaf $Fixture.Home))
+    $arguments = @($verifyScript, '-DshHome', $Fixture.Home, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $Fixture.Candidate, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    return Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $evidence -Name ('compat-' + (Split-Path -Leaf $Fixture.Home) + '-verify')
 }
 
 function Assert-EvidenceDoesNotContain {

@@ -68,6 +68,7 @@ try {
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
         hostIdentity = $safeBaseHost; hostIdentityDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $safeBaseHost
+        toolProbe = New-TestToolProbeMatrix -Record $txn -LivePath $live
     }
     Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidence) + "`n")
     $txn = Complete-AutoUpgradeVerification -Record $txn -JournalPath $journal -ReadyToPromote $true `

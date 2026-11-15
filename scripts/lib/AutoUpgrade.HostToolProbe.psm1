@@ -93,10 +93,32 @@ function ConvertFrom-AutoUpgradeHostProbeReport {
     $scene = [string](Get-HostProbeOptional -Object $Report -Name 'scene')
     $hostIdentity = [string](Get-HostProbeOptional -Object $Report -Name 'hostIdentity')
     $candidateHash = [string](Get-HostProbeOptional -Object $Report -Name 'candidateHash')
+    $schemaVersion = Get-HostProbeOptional -Object $Report -Name 'schemaVersion'
     $tools = @(Get-HostProbeOptional -Object $Report -Name 'tools')
     $probes = @(Get-HostProbeOptional -Object $Report -Name 'probes')
+    if ($null -ne $schemaVersion -and [string]$schemaVersion -ne '1') {
+        throw "host probe report schemaVersion '$schemaVersion' is not supported"
+    }
     if ($scene -notin @('A', 'B') -or [string]::IsNullOrWhiteSpace($hostIdentity) -or [string]::IsNullOrWhiteSpace($candidateHash)) {
         throw 'host probe report lacks scene identity'
+    }
+    $seen = @{}
+    foreach ($probe in $probes) {
+        $id = [string](Get-HostProbeOptional -Object $probe -Name 'id')
+        $tool = [string](Get-HostProbeOptional -Object $probe -Name 'tool')
+        if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($tool)) {
+            throw 'host probe report requires id and tool on every probe'
+        }
+        if ($seen.ContainsKey($id)) { throw "host probe report repeats probe id '$id'" }
+        $seen[$id] = $true
+        $hasOk = ($probe -is [System.Collections.IDictionary] -and $probe.Contains('ok')) -or
+            ($probe -isnot [System.Collections.IDictionary] -and $null -ne $probe.PSObject.Properties['ok'])
+        $hasError = ($probe -is [System.Collections.IDictionary] -and $probe.Contains('error')) -or
+            ($probe -isnot [System.Collections.IDictionary] -and $null -ne $probe.PSObject.Properties['error'])
+        if (-not $hasOk -or (Get-HostProbeOptional -Object $probe -Name 'ok') -isnot [bool]) {
+            throw "host probe report probe '$id' requires a boolean ok field"
+        }
+        if (-not $hasError) { throw "host probe report probe '$id' requires an error field" }
     }
     return [pscustomobject]@{
         scene         = $scene
@@ -104,6 +126,58 @@ function ConvertFrom-AutoUpgradeHostProbeReport {
         candidateHash = $candidateHash
         tools         = @($tools | ForEach-Object { [string]$_ } | Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object)
         probes        = @($probes)
+    }
+}
+
+function Get-HostProbeArguments {
+    param([object]$Value)
+    $arguments = Get-HostProbeOptional -Object $Value -Name 'arguments'
+    if ($null -eq $arguments) { $arguments = Get-HostProbeOptional -Object $Value -Name 'request' }
+    return $arguments
+}
+
+function Assert-HostProbeReportBinding {
+    <#
+    .SYNOPSIS  Rejects a scene report that was not produced for the immutable plan.
+    #>
+    param([object]$Report, [string]$Scene, [object]$SceneSpec, [object[]]$PlanProbes)
+    if ([string]$Report.scene -ne $Scene) {
+        throw "host probe scene $Scene returned a report for scene '$($Report.scene)'"
+    }
+    if ([string]$Report.hostIdentity -ne [string](Get-HostProbeOptional -Object $SceneSpec -Name 'hostIdentity')) {
+        throw "host probe scene $Scene returned hostIdentity '$($Report.hostIdentity)'; the plan requires '$([string](Get-HostProbeOptional -Object $SceneSpec -Name 'hostIdentity'))'"
+    }
+    if ([string]$Report.candidateHash -ne [string](Get-HostProbeOptional -Object $SceneSpec -Name 'candidateHash')) {
+        throw "host probe scene $Scene returned candidateHash '$($Report.candidateHash)'; the plan requires '$([string](Get-HostProbeOptional -Object $SceneSpec -Name 'candidateHash'))'"
+    }
+    $planIds = @{}
+    foreach ($probe in $PlanProbes) {
+        $planIds[[string](Get-HostProbeOptional -Object $probe -Name 'id')] = $probe
+    }
+    $reportIds = @{}
+    foreach ($probe in @($Report.probes)) {
+        $id = [string](Get-HostProbeOptional -Object $probe -Name 'id')
+        if (-not $planIds.ContainsKey($id)) { throw "host probe scene $Scene returned an unplanned probe id '$id'" }
+        if ($reportIds.ContainsKey($id)) { throw "host probe scene $Scene returned duplicate probe id '$id'" }
+        $reportIds[$id] = $probe
+        $planProbe = $planIds[$id]
+        $planTool = [string](Get-HostProbeOptional -Object $planProbe -Name 'tool')
+        $reportTool = [string](Get-HostProbeOptional -Object $probe -Name 'tool')
+        if ($reportTool -cne $planTool) {
+            throw "host probe scene $Scene probe '$id' ran tool '$reportTool' instead of '$planTool'"
+        }
+        $reportArguments = Get-HostProbeArguments -Value $probe
+        if ($null -ne $reportArguments) {
+            $planArguments = Get-HostProbeArguments -Value $planProbe
+            $planText = ConvertTo-CanonicalJson -Value $planArguments
+            $reportText = ConvertTo-CanonicalJson -Value $reportArguments
+            if ($planText -cne $reportText) {
+                throw "host probe scene $Scene probe '$id' used arguments that do not match the plan"
+            }
+        }
+    }
+    foreach ($id in $planIds.Keys) {
+        if (-not $reportIds.ContainsKey($id)) { throw "host probe scene $Scene omitted planned probe id '$id'" }
     }
 }
 
@@ -123,6 +197,9 @@ function Invoke-AutoUpgradeHostProbeScene {
     $resolvedProfile = [System.IO.Path]::GetFullPath($ProfilePath)
     $profileName = Split-Path -Leaf $resolvedProfile
     if ([string]::IsNullOrWhiteSpace($profileName)) { throw 'host probe profile path is invalid' }
+    if (Test-Path -LiteralPath $OutPath) {
+        throw "host probe scene $Scene refuses a pre-existing report path: a stale report is not evidence"
+    }
     $work = Join-Path (Split-Path -Parent $OutPath) ("$Scene-work")
     New-Item -ItemType Directory -Force -Path $work | Out-Null
     $requestPath = Join-Path $work 'request.json'
@@ -180,6 +257,24 @@ function Invoke-AutoUpgradeHostToolAb {
     $sceneB = Get-HostProbeOptional -Object $Plan -Name 'sceneB'
     $probes = @(Get-HostProbeOptional -Object $Plan -Name 'probes')
     if ($null -eq $sceneA -or $null -eq $sceneB -or $probes.Count -eq 0) { throw 'host A/B plan requires sceneA, sceneB and probes' }
+
+    # Validate the immutable plan before any host is contacted, so a malformed plan can
+    # neither start a host nor be "repaired" from whatever the host happens to return.
+    $probeArgsById = @{}
+    foreach ($probe in $probes) {
+        $id = [string](Get-HostProbeOptional -Object $probe -Name 'id')
+        $tool = [string](Get-HostProbeOptional -Object $probe -Name 'tool')
+        if ([string]::IsNullOrWhiteSpace($id)) { throw 'host A/B plan requires a non-empty probe id' }
+        if ($probeArgsById.ContainsKey($id)) { throw "host A/B plan rejects duplicate probe id '$id'" }
+        if ([string]::IsNullOrWhiteSpace($tool)) { throw "host A/B plan probe '$id' requires a non-empty tool name" }
+        $probeArgs = Get-HostProbeArguments -Value $probe
+        if ($null -eq $probeArgs -or $probeArgs -is [string] -or
+            ($probeArgs -isnot [System.Collections.IDictionary] -and $probeArgs -isnot [System.Management.Automation.PSCustomObject])) {
+            throw "host A/B plan probe '$id' requires an object argument payload"
+        }
+        $probeArgsById[$id] = $probeArgs
+    }
+
     $temp = Join-Path ([System.IO.Path]::GetTempPath()) ("au-host-ab-" + [guid]::NewGuid().ToString('N'))
     New-Item -ItemType Directory -Force -Path $temp | Out-Null
     try {
@@ -190,23 +285,23 @@ function Invoke-AutoUpgradeHostToolAb {
             $reportPath = Join-Path $temp "report-$scene.json"
             $report = & $SceneRunner $scene $spec $reportPath
             if ($null -eq $report) { throw "host probe scene $scene returned no report" }
-            $reports[$scene] = ConvertFrom-AutoUpgradeHostProbeReport -Report $report
+            $converted = ConvertFrom-AutoUpgradeHostProbeReport -Report $report
+            Assert-HostProbeReportBinding -Report $converted -Scene $scene -SceneSpec $spec -PlanProbes $probes
+            $reports[$scene] = $converted
         }
-        $matrixProbes = @($probes | ForEach-Object {
-            $probeArgs = Get-HostProbeOptional -Object $_ -Name 'arguments'
-            if ($null -eq $probeArgs) { $probeArgs = Get-HostProbeOptional -Object $_ -Name 'request' }
-            [pscustomobject]@{
-                id      = [string](Get-HostProbeOptional -Object $_ -Name 'id')
-                tool    = [string](Get-HostProbeOptional -Object $_ -Name 'tool')
-                request = $probeArgs
-            }
-        })
         if ($reports['A'].hostIdentity -eq $reports['B'].hostIdentity) {
             throw 'host A/B scenes must have distinct hostIdentity values'
         }
+        $matrixProbes = @($probes | ForEach-Object {
+            [pscustomobject]@{
+                id      = [string](Get-HostProbeOptional -Object $_ -Name 'id')
+                tool    = [string](Get-HostProbeOptional -Object $_ -Name 'tool')
+                request = $probeArgsById[[string](Get-HostProbeOptional -Object $_ -Name 'id')]
+            }
+        })
         $matrixPlan = [pscustomobject]@{
-            sceneA               = [pscustomobject]@{ hostIdentity = $reports['A'].hostIdentity; candidateHash = $reports['A'].candidateHash }
-            sceneB               = [pscustomobject]@{ hostIdentity = $reports['B'].hostIdentity; candidateHash = $reports['B'].candidateHash }
+            sceneA               = [pscustomobject]@{ hostIdentity = [string](Get-HostProbeOptional -Object $sceneA -Name 'hostIdentity'); candidateHash = [string](Get-HostProbeOptional -Object $sceneA -Name 'candidateHash') }
+            sceneB               = [pscustomobject]@{ hostIdentity = [string](Get-HostProbeOptional -Object $sceneB -Name 'hostIdentity'); candidateHash = [string](Get-HostProbeOptional -Object $sceneB -Name 'candidateHash') }
             probes               = $matrixProbes
             durationWarningMs    = Get-HostProbeOptional -Object $Plan -Name 'durationWarningMs'
             officialAbsorptionMap = Get-HostProbeOptional -Object $Plan -Name 'officialAbsorptionMap'

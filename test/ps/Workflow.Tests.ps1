@@ -23,6 +23,28 @@ $hangPnpm = Join-Path $PSScriptRoot '..\fixtures\fake-pnpm-hang.cmd'
 Import-Module $coreModule -Force
 Import-Module $artifactModule -Force
 Import-Module $transactionModule -Force
+. (Join-Path $PSScriptRoot 'ToolEvidenceFixture.ps1')
+
+$workflowToolEvidence = @{}
+function New-WorkflowToolEvidence {
+    param([string]$Name, [string]$CandidatePath)
+    if (-not $workflowToolEvidence.ContainsKey($Name)) {
+        $workflowToolEvidence[$Name] = New-TestToolAbEvidence -DshHome $fixtureHome `
+            -LivePath $profileDir -CandidatePath $CandidatePath -Name "workflow-$Name"
+    }
+    return $workflowToolEvidence[$Name]
+}
+function Invoke-WorkflowVerify {
+    param([string]$Name, [string]$CandidatePath, [string]$Spec, [string[]]$Extra = @())
+    $toolEvidence = New-WorkflowToolEvidence -Name $Name -CandidatePath $CandidatePath
+    $arguments = @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', $Spec, '-SkipInstall', '-CandidatePath', $CandidatePath, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000') + @($Extra)
+    return Invoke-ToolEvidenceScript -ToolEvidence $toolEvidence -Name "workflow-$Name-verify" -Arguments $arguments
+}
+function Invoke-WorkflowSwitch {
+    param([string]$Name, [string]$TxnId, [string[]]$Action)
+    $arguments = @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $TxnId) + @($Action) + @('-DshCommand', $stub)
+    return Invoke-ToolEvidenceScript -Arguments $arguments -ToolEvidence $workflowToolEvidence[$Name] -Name "workflow-$Name-$($Action -join '-')"
+}
 
 $tmp = Join-Path ([System.IO.Path]::GetTempPath()) ('au-workflow-' + [guid]::NewGuid().ToString('n'))
 $fixtureHome = Join-Path $tmp 'home'
@@ -56,7 +78,7 @@ foreach ($candidateDir in @($candidate1, $candidate2, $candidate3, $candidate4))
 $lock = $null
 try {
     # ------------------------------------------------------------ verify -> entry
-    $v1 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.1.0', '-SkipInstall', '-CandidatePath', $candidate1, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v1 = Invoke-WorkflowVerify -Name 'one' -CandidatePath $candidate1 -Spec '1.1.0'
     $vj1 = $v1.json | ConvertFrom-Json
     Assert-Equal 0 $v1.code 'workflow: verify exit 0'
     Assert-Equal 'verified' $vj1.phase 'workflow: verify phase'
@@ -125,7 +147,7 @@ try {
     $lock = $null
 
     # ------------------------------------------------------------ confirm -> commit -> entry
-    $s1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Confirm', '-DshCommand', $stub)
+    $s1 = Invoke-WorkflowSwitch -Name 'one' -TxnId $vj1.txnId -Action @('-Confirm')
     Assert-Equal 0 $s1.code 'workflow: switch exit 0'
     $s1j = $s1.json | ConvertFrom-Json
     Assert-Match $s1j.next 'Invoke-AutoUpgradeSwitch\.ps1.*-Postcheck' 'switch-next: promoted candidate points to standalone Postcheck'
@@ -137,7 +159,7 @@ try {
     $entryAfterSwitchScan = Get-Content $entryPath -Raw
     Assert-Match $entryAfterSwitchScan ([regex]::Escape($vj1.txnId)) 'scan-active: promoted txn id survives scan'
     Assert-Match $entryAfterSwitchScan '已切换' 'scan-active: promoted production state survives scan'
-    $postcheck1 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Postcheck', '-DshCommand', $stub)
+    $postcheck1 = Invoke-WorkflowSwitch -Name 'one' -TxnId $vj1.txnId -Action @('-Postcheck')
     Assert-Equal 0 $postcheck1.code 'workflow: standalone Postcheck succeeds before Commit'
     $blockedCommit2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit', '-DshCommand', $stub)
     Assert-Equal 0 $blockedCommit2.code 'workflow: commit exit 0'
@@ -174,10 +196,10 @@ try {
     Assert-True (-not (Test-Path -LiteralPath (Join-Path $foreignHome 'auto-upgrade\state.json'))) 'dry-run-contract: failed Restore DryRun writes no state'
 
     # ------------------------------------------------------------ second transaction -> rollback command
-    $v2 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.2.0', '-SkipInstall', '-CandidatePath', $candidate2, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v2 = Invoke-WorkflowVerify -Name 'two' -CandidatePath $candidate2 -Spec '1.2.0'
     $vj2 = $v2.json | ConvertFrom-Json
     Assert-Equal 0 $v2.code 'workflow: second verify exit 0'
-    $s2 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj2.txnId, '-Confirm', '-DshCommand', $stub)
+    $s2 = Invoke-WorkflowSwitch -Name 'two' -TxnId $vj2.txnId -Action @('-Confirm')
     Assert-Equal 0 $s2.code 'workflow: second switch exit 0'
     $oldCommitRetry = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj1.txnId, '-Commit')
     Assert-Equal 0 $oldCommitRetry.code 'old-commit: committed retry remains idempotent beside newer txn'
@@ -207,7 +229,7 @@ try {
     $savedDumpExit = $env:FAKE_DUMP_EXIT
     try {
         $env:FAKE_DUMP_EXIT = '3'
-        $v3 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.3.0', '-SkipInstall', '-CandidatePath', $candidate3, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v3 = Invoke-WorkflowVerify -Name 'failed-gate' -CandidatePath $candidate3 -Spec '1.3.0'
     } finally {
         $env:FAKE_DUMP_EXIT = $savedDumpExit
     }
@@ -228,7 +250,7 @@ try {
     Assert-File (Join-Path $profileDir 'package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.1.0"}}' 'workflow: failed candidate leaves live untouched'
 
     # ------------------------------------------------------------ terminal no-op must not hide a newer active transaction
-    $v4 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.4.0', '-SkipInstall', '-CandidatePath', $candidate4, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v4 = Invoke-WorkflowVerify -Name 'rehearsal-source' -CandidatePath $candidate4 -Spec '1.4.0'
     $vj4 = $v4.json | ConvertFrom-Json
     Assert-Equal 0 $v4.code 'entry-current: fourth verify succeeds'
     $s4 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj4.txnId, '-Confirm', '-DshCommand', $stub)
@@ -243,7 +265,7 @@ try {
     Assert-Equal 0 $cleanup4.code 'entry-current: fourth transaction rolled back for cleanup'
 
     # ------------------------------------------------------------ rehearsal is never promotable
-    $vRehearsal = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.4.0', '-SkipInstall', '-CandidatePath', $candidate4, '-NoBoot', '-DshCommand', $stub)
+    $vRehearsal = Invoke-WorkflowVerify -Name 'rehearsal-source' -CandidatePath $candidate4 -Spec '1.4.0' -Extra @('-NoBoot')
     $vRehearsalj = $vRehearsal.json | ConvertFrom-Json
     Assert-Equal 0 $vRehearsal.code 'rehearsal: dump-only verification completes'
     Assert-Equal 'rehearsed' $vRehearsalj.phase 'rehearsal: phase is distinct from verified'
@@ -262,7 +284,7 @@ try {
     $candidateBad = Join-Path $tmp 'candidate-bad'
     New-Item -ItemType Directory -Force -Path $candidateBad | Out-Null
     Set-Content -Path (Join-Path $candidateBad 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"9.9.9"}}' -Encoding utf8
-    $badShape = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '9.9.9', '-SkipInstall', '-CandidatePath', $candidateBad, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $badShape = Invoke-WorkflowVerify -Name 'bad-shape' -CandidatePath $candidateBad -Spec '9.9.9'
     Assert-Equal 2 $badShape.code 'candidate-shape: missing dependency fails verification'
     $badShapej = $badShape.json | ConvertFrom-Json
     Assert-Equal 'failed' $badShapej.phase 'candidate-shape: transaction is failed'
@@ -274,7 +296,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $candidateMismatch 'node_modules\demo-plugin') | Out-Null
     Set-Content -Path (Join-Path $candidateMismatch 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.2.0"}}' -Encoding utf8
     Set-Content -Path (Join-Path $candidateMismatch 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.4.0"}' -Encoding utf8
-    $mismatch = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.2.0', '-SkipInstall', '-CandidatePath', $candidateMismatch, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $mismatch = Invoke-WorkflowVerify -Name 'mismatch' -CandidatePath $candidateMismatch -Spec '1.2.0'
     $mismatchj = $mismatch.json | ConvertFrom-Json
     Assert-Equal 2 $mismatch.code 'candidate-version: mismatched installed version fails'
     Assert-Equal 'failed' $mismatchj.phase 'candidate-version: transaction is failed'
@@ -286,7 +308,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $candidateTag 'node_modules\demo-plugin') | Out-Null
     Set-Content -Path (Join-Path $candidateTag 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"latest"}}' -Encoding utf8
     Set-Content -Path (Join-Path $candidateTag 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.4.0"}' -Encoding utf8
-    $tagRun = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', 'latest', '-SkipInstall', '-CandidatePath', $candidateTag, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $tagRun = Invoke-WorkflowVerify -Name 'tag' -CandidatePath $candidateTag -Spec 'latest'
     $tagj = $tagRun.json | ConvertFrom-Json
     Assert-Equal 2 $tagRun.code 'candidate-version: moving dist-tag fails'
     Assert-Match $tagj.error 'moving dist-tag' 'candidate-version: dist-tag reason is explicit'
@@ -313,10 +335,10 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $candidate5 'node_modules\demo-plugin') | Out-Null
     Set-Content -Path (Join-Path $candidate5 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.5.0"}}' -Encoding utf8
     Set-Content -Path (Join-Path $candidate5 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.5.0"}' -Encoding utf8
-    $v5 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.5.0', '-SkipInstall', '-CandidatePath', $candidate5, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+    $v5 = Invoke-WorkflowVerify -Name 'five' -CandidatePath $candidate5 -Spec '1.5.0'
     $vj5 = $v5.json | ConvertFrom-Json
     Assert-Equal 0 $v5.code 'restore-truth: fifth verify succeeds'
-    $s5 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj5.txnId, '-Confirm', '-DshCommand', $stub)
+    $s5 = Invoke-WorkflowSwitch -Name 'five' -TxnId $vj5.txnId -Action @('-Confirm')
     Assert-Equal 0 $s5.code 'restore-truth: fifth transaction promoted'
     $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
     try {
@@ -342,7 +364,7 @@ try {
     New-Item -ItemType Directory -Force -Path (Join-Path $candidate6 'node_modules\demo-plugin') | Out-Null
     Set-Content -Path (Join-Path $candidate6 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"file:C:\\Users\\Sample\\private.tgz"}}' -Encoding utf8
     Set-Content -Path (Join-Path $candidate6 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.6.0"}' -Encoding utf8
-    $v6 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', 'file:C:\Users\Sample\private.tgz', '-SkipInstall', '-CandidatePath', $candidate6, '-NoBoot', '-DshCommand', $stub)
+    $v6 = Invoke-WorkflowVerify -Name 'private-spec' -CandidatePath $candidate6 -Spec 'file:C:\Users\Sample\private.tgz' -Extra @('-NoBoot')
     $vj6 = $v6.json | ConvertFrom-Json
     Assert-Equal 0 $v6.code 'verify-redaction: file-spec candidate succeeds'
     $v6ReportPath = Resolve-WorkflowReportPath -Summary $vj6 -HomeDir $fixtureHome
@@ -361,7 +383,7 @@ try {
     $savedBootWrite = $env:FAKE_BOOT_WRITE_SETTINGS
     try {
         $env:FAKE_BOOT_WRITE_SETTINGS = 'during-boot'
-        $v7 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.7.0', '-SkipInstall', '-CandidatePath', $candidate7, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v7 = Invoke-WorkflowVerify -Name 'seven' -CandidatePath $candidate7 -Spec '1.7.0'
     } finally {
         $env:FAKE_BOOT_WRITE_SETTINGS = $savedBootWrite
     }
@@ -383,7 +405,7 @@ try {
     $savedRewriteTarget = $env:FAKE_BOOT_REWRITE_TARGET
     try {
         $env:FAKE_BOOT_REWRITE_TARGET = '9.9.9'
-        $v13 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.13.0', '-SkipInstall', '-CandidatePath', $candidate13, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v13 = Invoke-WorkflowVerify -Name 'v13' -CandidatePath $candidate13 -Spec '1.13.0'
     } finally {
         $env:FAKE_BOOT_REWRITE_TARGET = $savedRewriteTarget
     }
@@ -404,13 +426,13 @@ try {
         New-Item -ItemType Directory -Force -Path (Join-Path $candidate8 'node_modules\demo-plugin') | Out-Null
         Set-Content -Path (Join-Path $candidate8 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.8.0"}}' -Encoding utf8
         Set-Content -Path (Join-Path $candidate8 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.8.0"}' -Encoding utf8
-        $v8 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.8.0', '-SkipInstall', '-CandidatePath', $candidate8, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v8 = Invoke-WorkflowVerify -Name 'eight' -CandidatePath $candidate8 -Spec '1.8.0'
         $vj8 = $v8.json | ConvertFrom-Json
         Assert-Equal 0 $v8.code 'postcheck: verification succeeds'
 
         $env:FAKE_BOOT_WRITE_SETTINGS = 'postcheck-success'
         Remove-Item Env:FAKE_BOOT_NO_MARKER -ErrorAction SilentlyContinue
-        $s8 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj8.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+        $s8 = Invoke-WorkflowSwitch -Name 'eight' -TxnId $vj8.txnId -Action @('-Confirm', '-Postcheck')
         $sj8 = $s8.json | ConvertFrom-Json
         Assert-Equal 0 $s8.code ('postcheck: successful switch exits 0 :: ' + $s8.text)
         Assert-True ($null -ne $sj8.postcheck) 'postcheck: result is present instead of null'
@@ -426,13 +448,13 @@ try {
         New-Item -ItemType Directory -Force -Path (Join-Path $candidate9 'node_modules\demo-plugin') | Out-Null
         Set-Content -Path (Join-Path $candidate9 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.9.0"}}' -Encoding utf8
         Set-Content -Path (Join-Path $candidate9 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.9.0"}' -Encoding utf8
-        $v9 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.9.0', '-SkipInstall', '-CandidatePath', $candidate9, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v9 = Invoke-WorkflowVerify -Name 'nine' -CandidatePath $candidate9 -Spec '1.9.0'
         $vj9 = $v9.json | ConvertFrom-Json
         Assert-Equal 0 $v9.code 'postcheck-fail: verification succeeds'
 
         $env:FAKE_BOOT_WRITE_SETTINGS = 'postcheck-failure'
         $env:FAKE_BOOT_NO_MARKER = '1'
-        $s9 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj9.txnId, '-Confirm', '-Postcheck', '-DshCommand', $stub)
+        $s9 = Invoke-WorkflowSwitch -Name 'nine' -TxnId $vj9.txnId -Action @('-Confirm', '-Postcheck')
         $sj9 = $s9.json | ConvertFrom-Json
         Assert-Equal 2 $s9.code 'postcheck-fail: failed postcheck exits 2'
         Assert-Equal 'rolled-back' $sj9.phase 'postcheck-fail: automatic rollback converges'
@@ -446,12 +468,12 @@ try {
         New-Item -ItemType Directory -Force -Path (Join-Path $candidate10 'node_modules\demo-plugin') | Out-Null
         Set-Content -Path (Join-Path $candidate10 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' -Encoding utf8
         Set-Content -Path (Join-Path $candidate10 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.10.0"}' -Encoding utf8
-        $v10 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.10.0', '-SkipInstall', '-CandidatePath', $candidate10, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v10 = Invoke-WorkflowVerify -Name 'ten' -CandidatePath $candidate10 -Spec '1.10.0'
         $vj10 = $v10.json | ConvertFrom-Json
         Assert-Equal 0 $v10.code 'commit-repair: verification succeeds'
-        $s10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Confirm', '-DshCommand', $stub)
+        $s10 = Invoke-WorkflowSwitch -Name 'ten' -TxnId $vj10.txnId -Action @('-Confirm')
         Assert-Equal 0 $s10.code 'commit-repair: promotion succeeds'
-        $p10 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj10.txnId, '-Postcheck', '-DshCommand', $stub)
+        $p10 = Invoke-WorkflowSwitch -Name 'ten' -TxnId $vj10.txnId -Action @('-Postcheck')
         Assert-Equal 0 $p10.code 'commit-repair: health evidence is recorded before entry failure'
 
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
@@ -482,7 +504,8 @@ try {
         Set-Content -Path $lockedOutput -Value '{}' -Encoding utf8
         $outputLock = [System.IO.File]::Open($lockedOutput, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
-            $v11 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.11.0', '-SkipInstall', '-CandidatePath', $candidate11, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000', '-OutputPath', $lockedOutput)
+            $v11 = Invoke-WorkflowVerify -Name 'eleven' -CandidatePath $candidate11 -Spec '1.11.0' `
+                -Extra @('-OutputPath', $lockedOutput)
         } finally {
             $outputLock.Dispose()
         }
@@ -500,7 +523,7 @@ try {
         Assert-Match $copiedRestore.text 'another home' 'context: copied home refusal names the foreign path'
         Assert-File (Join-Path $copiedHome 'profiles\demo\package.json') '{"name":"demo","dependencies":{"demo-plugin":"1.10.0"}}' 'context: copied live is untouched'
 
-        $s11 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj11.txnId, '-Confirm', '-DshCommand', $stub)
+        $s11 = Invoke-WorkflowSwitch -Name 'eleven' -TxnId $vj11.txnId -Action @('-Confirm')
         Assert-Equal 0 $s11.code 'rollback-repair: switch succeeds'
         $entryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
@@ -522,14 +545,14 @@ try {
         New-Item -ItemType Directory -Force -Path (Join-Path $candidate12 'node_modules\demo-plugin') | Out-Null
         Set-Content -Path (Join-Path $candidate12 'package.json') -Value '{"name":"demo","dependencies":{"demo-plugin":"1.12.0"}}' -Encoding utf8
         Set-Content -Path (Join-Path $candidate12 'node_modules\demo-plugin\package.json') -Value '{"name":"demo-plugin","version":"1.12.0"}' -Encoding utf8
-        $v12 = Invoke-Script @($verifyScript, '-DshHome', $fixtureHome, '-Profile', 'demo', '-Plugin', 'demo-plugin', '-Spec', '1.12.0', '-SkipInstall', '-CandidatePath', $candidate12, '-DshCommand', $stub, '-BootSettleSeconds', '0', '-BootTimeoutMs', '20000')
+        $v12 = Invoke-WorkflowVerify -Name 'twelve' -CandidatePath $candidate12 -Spec '1.12.0'
         $vj12 = $v12.json | ConvertFrom-Json
         Assert-Equal 0 $v12.code 'postcheck-entry: verify succeeds'
-        $s12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Confirm', '-DshCommand', $stub)
+        $s12 = Invoke-WorkflowSwitch -Name 'twelve' -TxnId $vj12.txnId -Action @('-Confirm')
         Assert-Equal 0 $s12.code 'postcheck-entry: promotion succeeds'
         $postcheckEntryLock = [System.IO.File]::Open($entryPath, [System.IO.FileMode]::Open, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
         try {
-            $p12 = Invoke-Script @($switchScript, '-DshHome', $fixtureHome, '-TxnId', $vj12.txnId, '-Postcheck', '-DshCommand', $stub)
+            $p12 = Invoke-WorkflowSwitch -Name 'twelve' -TxnId $vj12.txnId -Action @('-Postcheck')
         } finally {
             $postcheckEntryLock.Dispose()
         }
@@ -537,6 +560,9 @@ try {
         Assert-Equal 1 $p12.code 'postcheck-entry: entry failure is reported after health evidence'
         Assert-Equal 'promoted' $pj12.phase 'postcheck-entry: phase remains promoted'
         Assert-True ([bool]$pj12.changed) 'postcheck-entry: persisted attestation is reported as changed'
+        $record12 = Read-TransactionRecord -Path (Join-Path $fixtureHome "auto-upgrade\tx\$($vj12.txnId).json")
+        $reference12 = @($record12.attestations | Where-Object { [string]$_.scene -eq 'live-candidate' })[-1]
+        Assert-Equal 'tool-ab-v1' ([string]$reference12.suiteId) 'NEXT-STAGE: postcheck-entry persists tool-ab-v1 before reporting the entry error'
         Assert-Match $pj12.next 'Restore-AutoUpgrade\.ps1' 'postcheck-entry: recovery guidance is preserved'
 
         $closeHome = Join-Path $tmp 'close-failed-home'

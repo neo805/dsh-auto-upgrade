@@ -54,6 +54,7 @@ param(
     [switch]$IsolateBundles,
     [string]$DshCommand,
     [string]$PnpmCommand,
+    [string]$ToolProbePath,
     [ValidateRange(100, 1800000)][int]$InstallTimeoutMs = 900000,
     [ValidateRange(100, 600000)][int]$BootTimeoutMs = 120000,
     [ValidateRange(1, 120)][int]$BootProbeTimeoutSeconds = 10,
@@ -67,6 +68,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Isolation.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 
 $started = Get-Date
 $now = $started.ToString('o')
@@ -431,6 +433,18 @@ if ($isCore) {
                 error = "core verification cannot parse the resolved node version '$nodeVersion'"
             }) 2
     }
+    # A staged candidate already declares its own engines.node. Fail on an incompatible
+    # node before the tool-evidence precondition so the operator sees the real blocker.
+    if (-not [string]::IsNullOrWhiteSpace($CandidatePath)) {
+        $candidateManifestPath = Join-Path $CandidatePath 'package.json'
+        if (Test-Path -LiteralPath $candidateManifestPath -PathType Leaf) {
+            try {
+                Assert-CoreNodeRequirement -Manifest (Get-JsonFile -Path $candidateManifestPath) -NodeVersion $nodeVersion
+            } catch {
+                Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'core-prerequisite'; error = $_.Exception.Message }) 2
+            }
+        }
+    }
 }
 
 try {
@@ -449,6 +463,34 @@ try {
                 activeTransactions = @($lifecycle.activeTxnIds)
                 error = ($lifecycle.problems -join '; ')
             }) 3
+    }
+    # Pre-change tool A/B evidence is a hard precondition for a *staged* candidate: the live
+    # and candidate profile bytes are both known here, so the matrix must name them exactly.
+    # A fresh install cannot know the candidate bytes before the install runs, so that path
+    # accepts the matrix (when supplied) but defers content binding to Promote/Commit, where
+    # the finished candidate fingerprint is recorded.
+    $requiresToolProbe = $SkipInstall -and -not [string]::IsNullOrWhiteSpace($CandidatePath)
+    # The staged candidate's own bytes are the pre-change artifact the A/B matrix names.
+    # Capture them before any gate boots the candidate (boots may write runtime files such
+    # as settings.yaml into the profile); the frozen record fingerprint is taken after the
+    # gates, so the two identities are recorded separately and Commit binds the staged one.
+    $stagedCandidateContentHash = $null
+    if ($requiresToolProbe -and (Test-Path -LiteralPath $CandidatePath -PathType Container)) {
+        $stagedCandidateContentHash = [string](Get-ProfileContentFingerprint -ProfilePath $CandidatePath).hash
+    }
+    if ($requiresToolProbe -and [string]::IsNullOrWhiteSpace($ToolProbePath)) {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'VERIFY'; status = 'tool-probe-required'
+                reasonCode = 'TOOL_PROBE_REQUIRED'
+                error = 'pre-change tool A/B evidence is required (Invoke-AutoUpgradeVerify.ps1 -ToolProbePath)'
+            }) 2
+    }
+    if (-not [string]::IsNullOrWhiteSpace($ToolProbePath) -and -not (Test-Path -LiteralPath $ToolProbePath -PathType Leaf)) {
+        Write-Result ([ordered]@{
+                ok = $false; phase = 'VERIFY'; status = 'tool-probe-required'
+                reasonCode = 'TOOL_PROBE_REQUIRED'
+                error = "pre-change tool A/B evidence '$ToolProbePath' was not found"
+            }) 2
     }
     Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target $Profile -Op 'verify.start' -Ok $true
 
@@ -788,6 +830,34 @@ try {
     # Freeze identity only after every gate has settled, then finalize against this value.
     $txn = Set-AutoUpgradeCandidateFingerprint -Record $txn
 
+    # Bind the pre-change tool A/B matrix to this transaction before the report is frozen:
+    # scene A must describe the live profile as it is now. scene B can only be compared when
+    # the caller staged the candidate bytes (-SkipInstall); a fresh install's bytes did not
+    # exist when the matrix was produced, and Promote/Commit compare scene B against the
+    # candidateContentFingerprint recorded below.
+    $toolProbeEvidence = $null
+    $toolProbeHash = $null
+    if ($gatePassed -and -not [string]::IsNullOrWhiteSpace($ToolProbePath)) {
+        $expectedFailureCode = 2
+        $toolProbeHash = Get-FileHashHex -Path $ToolProbePath
+        $toolProbeReport = Get-JsonFile -Path $ToolProbePath
+        if ($null -eq $toolProbeReport) { throw "pre-change tool A/B evidence '$ToolProbePath' is empty" }
+        $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $toolProbeReport
+        $liveContent = Get-ProfileContentFingerprint -ProfilePath $liveProfile
+        if ([string]$toolProbeEvidence.sceneA.candidateHash -cne [string]$liveContent.hash) {
+            throw 'pre-change tool A/B scene A candidateHash does not match the live profile'
+        }
+        if ($requiresToolProbe) {
+            if ([string]::IsNullOrWhiteSpace($stagedCandidateContentHash) -or
+                [string]$toolProbeEvidence.sceneB.candidateHash -cne $stagedCandidateContentHash) {
+                throw "pre-change tool A/B scene B candidateHash does not match the staged candidate (sceneB=$($toolProbeEvidence.sceneB.candidateHash) staged=$stagedCandidateContentHash)"
+            }
+        } elseif ([string]$toolProbeEvidence.sceneB.candidateHash -cne [string]$txn.candidateContentFingerprint) {
+            throw 'pre-change tool A/B scene B candidateHash does not match the staged candidate'
+        }
+        $expectedFailureCode = 1
+    }
+
     if (-not $gatePassed) {
         $txn.phase = 'failed'
         $failedImpact = @($impactGates | Where-Object {
@@ -811,6 +881,11 @@ try {
         $txn.verificationLevel = 'failed'
         Save-RecordObject -Record $txn
         Add-JournalEntry -Path $journalPath -Phase 'failed' -Target $txnId -Op 'verify.failed' -Ok $false -Detail @{ error = $txn.error }
+    } elseif ($null -eq $toolProbeEvidence) {
+        # Fresh-install path without a frozen pre-change matrix: gates passed, but a candidate
+        # whose host tool surface was never compared must not claim promoted readiness.
+        $achievedLevel = 'rehearsed'
+        $readyToPromote = $false
     }
 
     if ($isCore) {
@@ -886,6 +961,9 @@ try {
                 gates     = @($impactGates)
             }
         } else { $null }
+        toolProbe         = $toolProbeEvidence
+        toolProbeHash     = $toolProbeHash
+        candidateSourceContentHash = $stagedCandidateContentHash
         evidence          = '$DSH_HOME/auto-upgrade'
     }
     if (-not $gatePassed) { $report['error'] = $txn.error }

@@ -36,6 +36,7 @@ function Complete-TestVerification {
         schemaVersion = 3; txnId = $Record.txnId; profile = $Record.profile
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
+        toolProbe = New-TestToolProbeMatrix -Record $Record -LivePath ([string]$Record.livePath)
     }
     $dataRoot = Split-Path -Parent (Split-Path -Parent $Record.recordPath)
     $path = Join-Path $dataRoot "reports\$($Record.txnId)-evidence.json"
