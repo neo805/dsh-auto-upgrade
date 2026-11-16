@@ -4,6 +4,43 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
 
+## [0.1.5-rc.3] - 2026-11-16
+
+Daemon-isolation and readiness fix after the second real acceptance. Upgrading
+`billion-context` 0.1.214 → 0.1.215 was rehearsed on the Desktop shadow profile and on Web;
+both candidates installed and booted, but the candidate host shared the production daemon state:
+the 0.1.215 instance registered itself next to 0.1.214, the production proxy received
+`rotation-requested` and shut down, and for ~36 s two versions wrote the same session index.
+No upgrade was committed; the production files were never swapped. This pack makes every
+pre-commit candidate host write to a private state root and proves it stayed there.
+Supersedes the non-reusable `0.1.5-rc.2`; rc.2 is not reused.
+
+### Added
+
+- `scripts/lib/AutoUpgrade.Sandbox.psm1` - per-boot private `XDG_STATE_HOME`/`XDG_DATA_HOME`/
+  `XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`TEMP`/`TMP` under the transaction's `sandbox/` directory,
+  plus a fingerprint of the production daemon state (`instances/`, `port-zone.json`,
+  `proxy-origin`; log and session files are excluded because production itself changes them).
+- Boot gate and rehearsal refuse to start a known daemon bundle without a sandbox
+  (`DAEMON_ISOLATION_UNPROVEN`) and fail the gate when production daemon state changed during
+  the candidate boot (`EXTERNAL_STATE_TOUCHED`), or when the sandboxed daemon never came up
+  (`DAEMON_NOT_HEALTHY`).
+- `scripts/lib/AutoUpgrade.DependencyDrift.psm1` - compares the candidate's root `node_modules`
+  against the live profile and blocks a major-version downgrade caused by hoisting
+  (`dependencyDrift` in the report; `-AllowDependencyDrift` is an explicit override).
+- Newly installed plugins are added to the candidate `dsh.profile.bundles` (or verification
+  refuses with a clear message); `bundleActivation` records what was added, so a boot gate can
+  no longer pass without ever running the plugin under test.
+- `test/ps/BootIsolation.Tests.ps1` and `test/ps/VerifyReadiness.Tests.ps1` cover the sandbox
+  containment, the external-state tripwire, the daemon-health path, bundle activation, drift
+  blocking and the cause-specific next-step text.
+
+### Changed
+
+- Verify's `nextLine` now distinguishes `-NoBoot` rehearsal, missing tool A/B evidence (pointing
+  at `Invoke-AutoUpgradeHostToolProbe.ps1`), degraded gates and drift; the ToolProbe header no
+  longer claims the real transport is unimplemented.
+- Switch's postcheck boot gate and the rehearsal host use the same sandbox and tripwire as Verify.
 ## [0.1.5-rc.2] - 2026-11-16
 
 Readiness-coverage fix after the real Desktop acceptance. The Desktop core upgrade itself
@@ -1675,3 +1712,4 @@ First milestone (M0): **read-only scan**. Nothing is installed, switched or edit
 - Apply, promote, rollback and candidate verification are not implemented yet (M1).
 - `-Online` lookups are opt-in and only cover npm dist-tags.
 - Skill visibility requires one host restart after install.
+

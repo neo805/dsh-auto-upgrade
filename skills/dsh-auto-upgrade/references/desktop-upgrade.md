@@ -79,3 +79,22 @@ profile 里手抄一份 `preset-*`（例如 `preset-cordis`）意味着它不会
 active，但每个新会话都因 `agent-preset/invalid` 起不来，只能切 Web 兜底。预演现在
 能静态拦住这种引用（`LOADER_ENTRY_UNRESOLVED`），但仍建议直接删掉冻结覆盖层、改用
 核心内置 preset，而不是逐行修补。
+
+## 6. 守护进程插件的隔离（0.1.5-rc.3 起）
+
+真实事故：`billion-context` 0.1.215 候选宿主与生产 0.1.214 共享
+`~/.local/state/billion-context`，候选注册实例后，生产实例收到 `rotation-requested` 并
+`POST /__bili/shutdown`，约 36 秒生产代理中断，两端同时写同一 session 索引（split-brain）。
+现在每个提交前候选宿主都在
+`$DSH_HOME/auto-upgrade/sandbox/<txnId>/…` 下的私有 `XDG_STATE_HOME`/`XDG_DATA_HOME`/
+`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`TEMP`/`TMP` 中启动；闸门在启动前后对生产
+`instances/`、`port-zone.json`、`proxy-origin` 做指纹：
+
+- 识别到已知守护插件（`billion-context`、`billion-context-dsh`）却没有沙箱 → 直接拒绝，
+  `reasonCode=DAEMON_ISOLATION_UNPROVEN`；
+- 候选启动期间生产守护状态变化 → 闸门失败，`reasonCode=EXTERNAL_STATE_TOUCHED`；
+- 沙箱内守护没有起来（实例表无存活 PID）→ 闸门失败，`reasonCode=DAEMON_NOT_HEALTHY`。
+
+`bili.log`、sessions 等正常生产也会变的文件**不**参与指纹，否则每次闸门都会误报。
+提交后的正常宿主切换仍使用生产环境——那是交接，不是验证。
+`billion-context` 的 413 是厂商出口计量问题，修复前不要升级它。

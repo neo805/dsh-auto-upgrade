@@ -1,9 +1,9 @@
-# M1 deterministic tool-A/B CLI.
+# Deterministic tool-A/B CLI for fixture rehearsals.
 #
-# This entry point deliberately uses a local fixture transport, not a model:
-# fixtures describe tools/list and per-tool tools/call results for scenes A/B.
-# A real DSH tool transport can implement the same ProbeRunner contract later;
-# the report and evidence shape do not change.
+# Fixtures describe tools/list and per-tool tools/call results for scenes A/B and share the
+# report/evidence shape with the real transport. For an actual host pair use
+# scripts/Invoke-AutoUpgradeHostToolProbe.ps1 -PlanPath -OutPath -TimeoutSeconds, which boots
+# both scenes and executes the matrix against the live tools service.
 [CmdletBinding()]
 param(
     [Parameter(Mandatory = $true)][string]$PlanPath,

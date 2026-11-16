@@ -66,6 +66,7 @@ Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.HostProbe.psm1') -Force
 # exported helpers addressable in this session state.
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Isolation.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.LoaderResolution.psm1') -Force
+Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Sandbox.psm1') -Force
 
 function Resolve-RehearseHome {
     param([string]$Requested)
@@ -160,7 +161,7 @@ function Get-RehearseSkippedBundles {
 }
 
 function Start-RehearseHost {
-    param([string]$Node, [string]$CoreRoot, [string]$ProfileName, [string]$rehearsalHome, [int]$TimeoutMs, [string]$LogDirectory)
+    param([string]$Node, [string]$CoreRoot, [string]$ProfileName, [string]$rehearsalHome, [int]$TimeoutMs, [string]$LogDirectory, [object]$Sandbox)
     $bin = Join-Path $CoreRoot 'lib\bin.js'
     if (-not (Test-Path -LiteralPath $bin -PathType Leaf)) { throw "rehearsal: target core has no lib\bin.js at $bin" }
     $stdoutPath = Join-Path $LogDirectory 'host.stdout.log'
@@ -170,6 +171,9 @@ function Start-RehearseHost {
         DSH_HOME              = $rehearsalHome
         DSH_PROFILE           = $ProfileName
         DSH_TELEMETRY_DISABLED = '1'
+    }
+    if ($null -ne $Sandbox) {
+        foreach ($key in @($Sandbox.environment.Keys)) { $environment[[string]$key] = [string]$Sandbox.environment[$key] }
     }
     $process = Start-Process -FilePath $Node -ArgumentList $arguments -RedirectStandardOutput $stdoutPath -RedirectStandardError $stderrPath -PassThru -NoNewWindow -Environment $environment
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
@@ -249,6 +253,14 @@ if ($rehearsable.Count -eq 0) { throw 'rehearsal: no requested bundle is present
 
 $hostState = $null
 $hostLog = Join-Path $work 'host.log'
+# The rehearsal boots the target core with private XDG/TEMP roots. A daemon plugin that reads
+# only HOME would otherwise attach to the production instance, exactly the failure that let a
+# candidate rotate the live billion-context proxy. The production state roots are snapshotted so
+# a stray writer is caught even when its plugin is not on the known-daemon list.
+$sandbox = New-AutoUpgradeHostSandbox -Root (Join-Path $work 'sandbox') -Name 'rehearsal-host'
+$script:rehearsalSandbox = $sandbox
+$externalBefore = Get-AutoUpgradeExternalStateSnapshot
+Add-Content -LiteralPath $hostLog -Value ("sandbox {0}" -f $sandbox.paths.state)
 # A profile patch or agent preset that names a module subpath the target core no longer
 # exports composes no session at all while every fiber still looks active. Resolve those
 # references statically before spending minutes on staged activation.
@@ -257,7 +269,7 @@ $blockingLoader = @($loader.references | Where-Object { -not $_.ok -and [bool]$_
 Add-Content -LiteralPath $hostLog -Value ("loader references={0} blockingFailures={1}" -f $loader.referenceCount, $blockingLoader.Count)
 $startHost = {
     param([hashtable]$State)
-    $script:hostState = Start-RehearseHost -Node $node -CoreRoot $core.path -ProfileName $Profile -RehearsalHome $rehearsalHome -TimeoutMs $BootTimeoutMs -LogDirectory $work
+    $script:hostState = Start-RehearseHost -Node $node -CoreRoot $core.path -ProfileName $Profile -RehearsalHome $rehearsalHome -TimeoutMs $BootTimeoutMs -LogDirectory $work -Sandbox $script:rehearsalSandbox
     Add-Content -LiteralPath $hostLog -Value ("start phase={0} pid={1} port={2}" -f $State.phase, $script:hostState.nodePid, $script:hostState.port)
     # A host crash must surface as a lifecycle failure in the activation engine, which is
     # the same contract the live adapter follows.
@@ -340,6 +352,21 @@ if ($null -ne $sessionSmoke -and -not [bool]$sessionSmoke.ok) {
     $errorText = "session smoke failed: $($sessionSmoke.error)"
 }
 
+$externalState = $null
+try {
+    $externalState = Compare-AutoUpgradeExternalState -Before $externalBefore -After (Get-AutoUpgradeExternalStateSnapshot)
+    if ([bool]$externalState.changed) {
+        $terminal = 'attention'
+        $reason = 'EXTERNAL_STATE_TOUCHED'
+        $errorText = 'rehearsal host changed production daemon state: ' + (@($externalState.changes | ForEach-Object { [string]$_.path }) -join ', ')
+        Add-Content -LiteralPath $hostLog -Value ("external state touched: {0}" -f (@($externalState.changes | ForEach-Object { [string]$_.path }) -join ','))
+    }
+} catch {
+    $terminal = 'attention'
+    $reason = 'EXTERNAL_STATE_UNVERIFIED'
+    $errorText = "production daemon state could not be compared: $($_.Exception.Message)"
+}
+
 $planBundles = [System.Collections.Generic.List[object]]::new()
 foreach ($name in @($testBundles)) {
     $version = $null
@@ -410,6 +437,18 @@ $plan = [pscustomobject][ordered]@{
             }
         })
     sessionSmoke         = $sessionSmoke
+    sandbox              = [ordered]@{
+        root = $sandbox.root
+        environment = [ordered]@{
+            XDG_STATE_HOME  = [string]$sandbox.environment['XDG_STATE_HOME']
+            XDG_DATA_HOME   = [string]$sandbox.environment['XDG_DATA_HOME']
+            XDG_CACHE_HOME  = [string]$sandbox.environment['XDG_CACHE_HOME']
+            XDG_CONFIG_HOME = [string]$sandbox.environment['XDG_CONFIG_HOME']
+            TEMP            = [string]$sandbox.environment['TEMP']
+            TMP             = [string]$sandbox.environment['TMP']
+        }
+    }
+    externalState        = $externalState
     terminal             = $terminal
     reasonCode           = $reason
     error                = $errorText

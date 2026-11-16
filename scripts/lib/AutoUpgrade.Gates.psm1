@@ -20,6 +20,7 @@ Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.HostProbe.psm1')
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Sandbox.psm1')
 
 $script:DefaultTimeoutMs = 30000
 $script:MaxCaptureLineChars = 1048576
@@ -48,6 +49,9 @@ function New-GateReport {
         skippedBundles = @()
         startupLogs = @()
         hostProbe  = $null
+        sandbox    = $null
+        daemonHealth = $null
+        externalState = $null
     }
 }
 
@@ -149,6 +153,39 @@ function ConvertTo-GateEvidence {
                     failureCount = [int]$_.failureCount
                 }
             })
+        sandbox = if ($null -ne $Gate.sandbox) {
+            [ordered]@{
+                name          = [string]$Gate.sandbox.name
+                root          = ConvertTo-AutoUpgradeSafeText -Text ([string]$Gate.sandbox.root) -DshHome $env:DSH_HOME
+                daemonBundles = @($Gate.sandbox.daemonBundles | ForEach-Object { [string]$_ })
+            }
+        } else { $null }
+        daemonHealth = if ($null -ne $Gate.daemonHealth) {
+            [ordered]@{
+                ok        = [bool]$Gate.daemonHealth.ok
+                reason    = if ($Gate.daemonHealth.reason) { ConvertTo-AutoUpgradeSafeText -Text ([string]$Gate.daemonHealth.reason) -DshHome $env:DSH_HOME } else { $null }
+                instances = @($Gate.daemonHealth.instances | ForEach-Object {
+                        [ordered]@{
+                            bundle   = [string]$_.bundle
+                            instance = [string]$_.instance
+                            pid      = [int]$_.pid
+                            port     = $_.port
+                            alive    = [bool]$_.alive
+                        }
+                    })
+            }
+        } else { $null }
+        externalState = if ($null -ne $Gate.externalState) {
+            [ordered]@{
+                changed = [bool]$Gate.externalState.changed
+                changes = @($Gate.externalState.changes | ForEach-Object {
+                        [ordered]@{
+                            path   = ConvertTo-AutoUpgradeSafeText -Text ([string]$_.path) -DshHome $env:DSH_HOME
+                            reason = [string]$_.reason
+                        }
+                    })
+            }
+        } else { $null }
     }
 }
 
@@ -930,12 +967,16 @@ function Invoke-BootGate {
         [ValidateRange(0, 120)][int]$SettleSeconds = 15,
         [int]$CleanupBudgetMs = 2000,
         [AllowEmptyCollection()][string[]]$PatchPaths = @(),
-        [switch]$HostProbe
+        [switch]$HostProbe,
+        [string]$SandboxRoot,
+        [switch]$RequireDaemonIsolation
     )
     $report = New-GateReport -Gate 'start'
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $managed = $null
     $stoppedAndDrained = $false
+    $sandbox = $null
+    $externalBefore = $null
     try {
         try {
             $resolvedPatches = @(Resolve-GatePatchPaths -PatchPaths $PatchPaths)
@@ -950,14 +991,44 @@ function Invoke-BootGate {
             $report.error = $_.Exception.Message
             return $report
         }
+
+        # Daemon plugins keep their instance registry outside the profile. A candidate boot
+        # that can reach it may rotate the production instance (the billion-context incident:
+        # the candidate's native attach shut the running proxy down). Verification hosts are
+        # therefore sandboxed; the production handover is the commit-time restart, not a gate.
+        $profilePath = Join-Path (Join-Path $DshHome 'profiles') $Profile
+        $daemonBundles = @(Test-AutoUpgradeProfileDaemonBundles -ProfilePath $profilePath)
+        if ($daemonBundles.Count -gt 0 -and [string]::IsNullOrWhiteSpace($SandboxRoot) -and $RequireDaemonIsolation) {
+            $report.reasonCode = 'DAEMON_ISOLATION_UNPROVEN'
+            $report.error = "DAEMON_ISOLATION_UNPROVEN: profile '$Profile' declares daemon bundle(s) $($daemonBundles -join ', ') but the gate was not given a sandbox"
+            return $report
+        }
+        if (-not [string]::IsNullOrWhiteSpace($SandboxRoot)) {
+            $sandbox = New-AutoUpgradeHostSandbox -Root $SandboxRoot -Name ('boot-' + (Get-Date).ToString('HHmmssfff') + '-' + [guid]::NewGuid().ToString('N').Substring(0, 6))
+            $report.sandbox = [ordered]@{
+                name          = [string]$sandbox.name
+                root          = [string]$sandbox.root
+                daemonBundles = @($daemonBundles)
+            }
+        }
+        if ($null -ne $sandbox -or $daemonBundles.Count -gt 0) {
+            $externalBefore = Get-AutoUpgradeExternalStateSnapshot
+        }
+
         $arguments = @('--profile', $Profile)
         foreach ($patchPath in $resolvedPatches) { $arguments += @('--patch', $patchPath) }
         $arguments += @('--port', '0', '--no-open')
         # Snapshot before the side effect. Historical log lines must never decide this boot.
         $logCursor = @(Get-AutoUpgradeStartupLogCursor -DshHome $DshHome)
+        $environment = @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' }
+        if ($null -ne $sandbox) {
+            foreach ($key in @($sandbox.environment.Keys)) {
+                $environment[[string]$key] = [string]$sandbox.environment[$key]
+            }
+        }
         try {
             $managed = Start-ManagedProcess -FilePath $exe -Arguments $arguments `
-                -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' } -CaptureMode 'boot'
+                -Environment $environment -CaptureMode 'boot'
         } catch {
             $report.error = "boot process could not start: $($_.Exception.Message)"
             return $report
@@ -1046,6 +1117,20 @@ function Invoke-BootGate {
             return $report
         }
 
+        if ($null -ne $sandbox -and $daemonBundles.Count -gt 0) {
+            # A sandboxed daemon that fails fast leaves a healthy web host behind. Requiring a
+            # live instance inside the sandbox proves the candidate daemon actually runs there.
+            $healthBudget = [int][Math]::Max(1000, [Math]::Min(5000, ($TimeoutMs - $watch.ElapsedMilliseconds)))
+            $daemonHealth = Wait-AutoUpgradeSandboxDaemonHealth -StateRoot ([string]$sandbox.paths.state) `
+                -BundleNames @($daemonBundles) -TimeoutMs $healthBudget
+            $report.daemonHealth = $daemonHealth
+            if (-not $daemonHealth.ok) {
+                $report.reasonCode = 'DAEMON_NOT_HEALTHY'
+                $report.error = "sandboxed daemon did not become healthy: $($daemonHealth.reason)"
+                return $report
+            }
+        }
+
         if ($HostProbe) {
             # The token URL is the only handle to the live peer. Attach to the same process
             # before cleanup so inventory describes the candidate that actually booted.
@@ -1109,6 +1194,24 @@ function Invoke-BootGate {
             $state = $managed.State
             if ([string]::IsNullOrEmpty($report.stdoutTail)) { $report.stdoutTail = Get-TailLines -Text ([string]$state.StdoutTail) -Count 5 }
             if ([string]::IsNullOrEmpty($report.stderrTail)) { $report.stderrTail = Get-TailLines -Text ([string]$state.StderrTail) -Count 5 }
+        }
+        if ($null -ne $externalBefore) {
+            # The candidate is stopped at this point; any rotation artifact that moved while it
+            # ran belongs to the candidate, because the verification environment was sandboxed.
+            try {
+                $externalAfter = Get-AutoUpgradeExternalStateSnapshot
+                $comparison = Compare-AutoUpgradeExternalState -Before $externalBefore -After $externalAfter
+                $report.externalState = $comparison
+                if ([bool]$comparison.changed) {
+                    $report.ok = $false
+                    $report.reasonCode = 'EXTERNAL_STATE_TOUCHED'
+                    $report.error = 'verification host changed production daemon state: ' + (@($comparison.changes | ForEach-Object { [string]$_.path }) -join ', ')
+                }
+            } catch {
+                $report.ok = $false
+                $report.reasonCode = 'EXTERNAL_STATE_UNVERIFIED'
+                $report.error = "production daemon state could not be compared: $($_.Exception.Message)"
+            }
         }
         $report.durationMs = [int]$watch.ElapsedMilliseconds
     }

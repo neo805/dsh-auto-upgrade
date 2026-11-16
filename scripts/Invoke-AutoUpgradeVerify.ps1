@@ -52,6 +52,8 @@ param(
     [string]$CandidatePath,
     [switch]$NoBoot,
     [switch]$IsolateBundles,
+    [switch]$AddBundle,
+    [switch]$AllowDependencyDrift,
     [string]$DshCommand,
     [string]$PnpmCommand,
     [string]$ToolProbePath,
@@ -69,6 +71,7 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Isolation.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.DependencyDrift.psm1')
 
 $started = Get-Date
 $now = $started.ToString('o')
@@ -308,6 +311,65 @@ function New-CoreCandidateShim {
     return $shim
 }
 
+function Set-AutoUpgradeCandidateBundleActivation {
+    param(
+        [Parameter(Mandatory = $true)][string]$CandidateProfile,
+        [Parameter(Mandatory = $true)][string]$Plugin,
+        [Parameter(Mandatory = $true)][string]$ProfileName,
+        [switch]$AddBundle
+    )
+
+    $manifestPath = Join-Path $CandidateProfile 'package.json'
+    $manifest = Get-JsonFile -Path $manifestPath
+    $bundles = @()
+    if ($manifest.Contains('dsh')) {
+        $dsh = $manifest['dsh']
+        if ($null -ne $dsh -and $dsh -is [System.Collections.IDictionary] -and $dsh.Contains('profile')) {
+            $profileSection = $dsh['profile']
+            if ($null -ne $profileSection -and $profileSection -is [System.Collections.IDictionary] -and $profileSection.Contains('bundles')) {
+                $bundles = @(@($profileSection['bundles']) |
+                        Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } |
+                        ForEach-Object { [string]$_ })
+            }
+        }
+    }
+
+    if ($bundles.Count -eq 0) {
+        # Fixture profiles and config-only profiles legitimately declare no bundle list; the
+        # boot gate still proves they start, so this is a no-op rather than a failure.
+        return [ordered]@{
+            targetPresent   = $false
+            bundlesDeclared = 0
+            added           = @()
+            note            = "profile '$ProfileName' declares no dsh.profile.bundles; activation is decided by the profile itself"
+        }
+    }
+
+    if (@($bundles | Where-Object { $_ -ieq $Plugin }).Count -gt 0) {
+        return [ordered]@{ targetPresent = $true; bundlesDeclared = $bundles.Count; added = @(); note = $null }
+    }
+
+    if (-not $AddBundle) {
+        throw "plugin '$Plugin' is not listed in profile '$ProfileName' dsh.profile.bundles; installing it would never activate it (re-run with -AddBundle to add it)"
+    }
+
+    if (-not ($manifest['dsh'] -is [System.Collections.IDictionary])) {
+        throw "candidate manifest has no dsh section; cannot add '$Plugin' to dsh.profile.bundles"
+    }
+    $profileSection = $manifest['dsh']['profile']
+    if (-not ($profileSection -is [System.Collections.IDictionary])) {
+        throw "candidate manifest has no dsh.profile section; cannot add '$Plugin' to dsh.profile.bundles"
+    }
+    $profileSection['bundles'] = @($bundles + $Plugin)
+    Write-TextAtomic -Path $manifestPath -Text ((ConvertTo-Json -InputObject $manifest -Depth 20) + "`n")
+    return [ordered]@{
+        targetPresent   = $false
+        bundlesDeclared = $bundles.Count
+        added           = @($Plugin)
+        note            = 'added to dsh.profile.bundles by -AddBundle'
+    }
+}
+
 function Assert-CandidateShape {
     param(
         [Parameter(Mandatory = $true)][string]$CandidateHome,
@@ -526,6 +588,11 @@ try {
 
     $null = Set-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId $txnId
 
+    # Every pre-commit host boots with private XDG/TEMP roots. A daemon plugin (billion-context)
+    # otherwise attaches to the production instance and can rotate it, because DSH_HOME is the
+    # only variable that was isolated before 0.1.5-rc.3.
+    $sandboxRoot = Join-Path $dataDir (Join-Path 'sandbox' $txnId)
+
     $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "CANDIDATE（$txnId）" `
         -Summary '正在隔离区域中构建并验证候选；生产未改动。' `
         -ProductionState '未动。候选安装只发生在 shadow/ 下。' `
@@ -625,7 +692,8 @@ try {
                         # profile, and a missing patch id would degrade a valid boot. These
                         # impact copies are short-lived and are not the user-facing profile.
                         $impactBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $impact.name -DshHome $candidateHome `
-                            -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                            -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
+                        -SandboxRoot $sandboxRoot -RequireDaemonIsolation
                     } else {
                         # Headless profiles have no HTTP server. The merged config gate is
                         # the strongest evidence available without inventing a web URL.
@@ -686,7 +754,8 @@ try {
                     }
                     $probeBoot = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
                         -PatchPaths $probePatchArgs `
-                        -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                        -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
+                        -SandboxRoot $sandboxRoot -RequireDaemonIsolation
                     return [bool]$probeBoot.ok
                 }
                 $isolation = Invoke-AutoUpgradeBundleIsolation -Bundles $isolationBundles -Groups $groups -BatchSize 5 -Probe $probe
@@ -713,7 +782,8 @@ try {
             if (-not $NoBoot -and $dumpGate.ok) {
                 $bootGate = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
                     -PatchPaths @($silentOverlay) `
-                    -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                    -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
+                        -SandboxRoot $sandboxRoot -RequireDaemonIsolation
             }
         } catch {
             $expectedFailureCode = 2
@@ -777,6 +847,18 @@ try {
         $null = Set-AutoUpgradePnpmVirtualStore -ProfilePath $candidateProfile `
             -VirtualStoreDir (Join-Path $liveProfile 'node_modules\.pnpm')
 
+        # A plugin that is not in dsh.profile.bundles boots nothing: the install is real but the
+        # candidate never runs it. Fail closed unless the caller explicitly asks for activation.
+        $bundleActivation = $null
+        $dependencyDrift = $null
+        if (-not $isCore) {
+            $bundleActivation = Set-AutoUpgradeCandidateBundleActivation -CandidateProfile $candidateProfile -Plugin $Plugin `
+                -ProfileName $Profile -AddBundle:([bool]$AddBundle)
+            $baseVersions = Get-AutoUpgradeRootPackageVersions -ProfilePath $liveProfile
+            $candidateVersions = Get-AutoUpgradeRootPackageVersions -ProfilePath $candidateProfile
+            $dependencyDrift = Compare-AutoUpgradeRootDependencies -Base $baseVersions -Candidate $candidateVersions
+        }
+
         $expectedFailureCode = 2
         $shape = Assert-CandidateShape -CandidateHome $candidateHome -ProfileName $Profile `
             -ExpectedPlugin $Plugin -ExpectedSpec $Spec
@@ -789,7 +871,8 @@ try {
         if (-not $NoBoot -and $dumpGate.ok) {
             $bootGate = Invoke-BootGate -DshCommand $DshCommand -Profile $Profile -DshHome $candidateHome `
                 -PatchPaths @($silentOverlay) `
-                -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds
+                -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
+                        -SandboxRoot $sandboxRoot -RequireDaemonIsolation
         }
     }
 
@@ -806,6 +889,19 @@ try {
     }
     $gatePassed = $dumpGate.ok -and ($NoBoot -or ($null -ne $bootGate -and $bootGate.ok)) -and $impactPassed
     $gateDegraded = [bool]$dumpGate.degraded -or ($null -ne $bootGate -and [bool]$bootGate.degraded) -or $impactDegraded
+
+    # pnpm hoisting can silently move a profile root dependency to an older major while every
+    # other plugin keeps a nested copy. Boot still succeeds, so this must block before promote.
+    $driftBlocked = $false
+    $driftError = $null
+    if ($null -ne $dependencyDrift -and [bool]$dependencyDrift.blocking -and -not $AllowDependencyDrift) {
+        $driftBlocked = $true
+        $gatePassed = $false
+        $driftNames = @($dependencyDrift.blockingChanges | Select-Object -First 5 | ForEach-Object { "$($_.name) $($_.from) -> $($_.to)" })
+        $driftError = 'root dependency drift: ' + ($driftNames -join '; ')
+        $txn.error = $driftError
+    }
+
     $achievedLevel = if (-not $gatePassed) { 'failed' } elseif ($NoBoot) { 'rehearsed' } elseif ($gateDegraded) { 'degraded' } else { 'verified' }
     $readyToPromote = $achievedLevel -eq 'verified'
 
@@ -863,7 +959,9 @@ try {
         $failedImpact = @($impactGates | Where-Object {
                 -not [bool]$_['dump']['ok'] -or -not [bool]$_['config']['ok'] -or (-not $NoBoot -and -not [bool]$_['boot']['ok'])
             }) | Select-Object -First 1
-        $txn.error = if ($failedImpact) {
+        $txn.error = if ($driftBlocked) {
+            $driftError
+        } elseif ($failedImpact) {
             if (-not [bool]$failedImpact['dump']['ok']) {
                 "impact profile '$($failedImpact['profile'])' dump gate: $($failedImpact['dump']['error'])"
             } elseif (-not [bool]$failedImpact['config']['ok']) {
@@ -964,6 +1062,9 @@ try {
         toolProbe         = $toolProbeEvidence
         toolProbeHash     = $toolProbeHash
         candidateSourceContentHash = $stagedCandidateContentHash
+        sandboxRoot       = $sandboxRoot
+        bundleActivation  = $bundleActivation
+        dependencyDrift   = $dependencyDrift
         evidence          = '$DSH_HOME/auto-upgrade'
     }
     if (-not $gatePassed) { $report['error'] = $txn.error }
@@ -975,6 +1076,8 @@ try {
     $bootLine = if ($NoBoot) { '- boot：skipped（rehearsal，不产生可提升候选）' } elseif ($bootGate) { "- boot：$(if ($bootGate.ok) { 'ok' } else { 'failed' })，HTTP $($bootGate.status)，marker=$($bootGate.marker)，$($bootGate.durationMs) ms" } else { '- boot：not run（dump gate failed）' }
     $nextLine = if ($gatePassed) {
         '- 证据最终化中；完成后本文件会被更新。'
+    } elseif ($driftBlocked) {
+        "根依赖出现主版本回退，阻止提升；确认后再用 -AllowDependencyDrift 放行：$driftError"
     } else {
         '修复后重跑 verify；生产面未改动。'
     }
@@ -1010,8 +1113,14 @@ try {
 
         $nextLine = if ($readyToPromote) {
             Format-AutoUpgradeCommand -Script 'Invoke-AutoUpgradeSwitch.ps1' -Arguments @('-TxnId', $txnId, '-DryRun')
+        } elseif ($NoBoot) {
+            '本次是 rehearsal（-NoBoot），候选只完成了依赖安装，没有启动宿主；去掉 -NoBoot 重新 verify。随后运行 scripts/Invoke-AutoUpgradeHostToolProbe.ps1 -PlanPath <plan> -OutPath <report> -TimeoutSeconds 240，再用 -ToolProbePath <report> 重新 verify。'
+        } elseif ($null -eq $toolProbeEvidence) {
+            '缺少变更前工具 A/B 证据，无法进入可提升状态；先运行 scripts/Invoke-AutoUpgradeHostToolProbe.ps1 -PlanPath <plan> -OutPath <report> -TimeoutSeconds 240，再用 -ToolProbePath <report> 重新 verify。'
+        } elseif ($achievedLevel -eq 'degraded') {
+            '闸门以 degraded 通过；检查报告里的 skippedBundles / startupLogs 后重新 verify。'
         } else {
-            '本次是 rehearsal；去掉 -NoBoot 重新 verify 后才能进入可提升状态。'
+            '检查报告里的闸门错误后重新 verify；生产面未改动。'
         }
         $conclusion = if ($readyToPromote) { '通过，可预演切换' } else { '仅排练，不可提升' }
         Write-VerifyMarkdown -Path $mdPath -Snapshot $snapshot -DumpGate $dumpGate -BootLine $bootLine `
@@ -1046,6 +1155,7 @@ try {
         readyToPromote    = [bool]$txn.readyToPromote
         gate              = [ordered]@{ dump = $dumpGate.ok; boot = if ($bootGate) { $bootGate.ok } else { $null } }
     }
+    if (-not $gatePassed) { $summary['error'] = [string]$txn.error }
     Write-Result $summary $(if ($gatePassed) { 0 } else { 2 })
 } catch {
     $message = $_.Exception.Message
@@ -1141,3 +1251,4 @@ try {
 } finally {
     Exit-AutoUpgradeLock -Lock $lock
 }
+

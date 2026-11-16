@@ -39,4 +39,14 @@ Set-Content -LiteralPath (Join-Path $packageDir 'package.json') -Value (@{
         name = 'demo-plugin'; version = $version
     } | ConvertTo-Json -Compress) -Encoding utf8
 Set-Content -LiteralPath (Join-Path $packageDir 'index.js') -Value "module.exports = '$version'" -Encoding utf8
+# Optional extra root packages: lets a test simulate pnpm hoisting an older major.
+if ($env:FAKE_PNPM_ROOT_PACKAGES) {
+    $extra = $env:FAKE_PNPM_ROOT_PACKAGES | ConvertFrom-Json -AsHashtable
+    foreach ($name in @($extra.Keys)) {
+        $dir = Join-Path $nodeModules ([string]$name)
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Set-Content -LiteralPath (Join-Path $dir 'package.json') -Encoding utf8 `
+            -Value ([ordered]@{ name = [string]$name; version = [string]$extra[$name] } | ConvertTo-Json -Compress)
+    }
+}
 exit 0

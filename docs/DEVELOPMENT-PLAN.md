@@ -235,3 +235,18 @@ N7 收口（2026-11-15）：`0.1.4-rc.1` 是模型投递 Web 会话的验收构�
 `Invoke-AutoUpgradeHostSessionProbe`（预演激活后真的创建一次 `session/create`，失败即
 `PRESET_SESSION_FAILED`），以及 pending 清单的 `pluginVersions` 版本锁定与续测协议里的
 “不得现场换版本”。**只使用 DSH Web 测试，不改动 DSH Desktop profile。**
+## N7 后续：守护进程隔离（0.1.5-rc.3）
+
+第二次真实验收（`billion-context` 0.1.214 → 0.1.215）证明“只隔离 `DSH_HOME`”不够：候选宿主
+与生产守护进程共享 `~/.local/state/billion-context`，0.1.215 注册到同一实例表后触发生产
+0.1.214 的 `rotation-requested` 与 `POST /__bili/shutdown`，约 36 秒内两端同时写同一 session
+索引（split-brain）；事务本身没有提交，生产文件未被替换。`0.1.5-rc.3` 增加：
+`AutoUpgrade.Sandbox.psm1`（每次候选启动分配私有 `XDG_STATE_HOME`/`XDG_DATA_HOME`/
+`XDG_CACHE_HOME`/`XDG_CONFIG_HOME`/`TEMP`/`TMP`，并对 `instances/`、`port-zone.json`、
+`proxy-origin` 做启动前后指纹）、`DAEMON_ISOLATION_UNPROVEN`（识别到已知守护插件却没有沙箱）、
+`EXTERNAL_STATE_TOUCHED`（候选启动期间生产守护状态变化）、`DAEMON_NOT_HEALTHY`（沙箱内守护
+未起来）、`AutoUpgrade.DependencyDrift.psm1`（根依赖主版本回退阻断，`-AllowDependencyDrift`
+显式放行）、以及新装插件必须进入候选 `dsh.profile.bundles` 才会启动（`-AddBundle`）。
+沙箱只覆盖提交前验证宿主；提交后的正常宿主切换仍使用生产环境，因为那一次重启就是交接。
+`billion-context` 自身的 413 是厂商计量问题（`estimateRawBodyBreakdown()` 在 0.1.214/0.1.215
+逐字节相同），在厂商修复前不升级它。**只使用 DSH Web 测试，不改动 DSH Desktop profile。**

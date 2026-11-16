@@ -157,7 +157,8 @@ function Invoke-SwitchStagedActivation {
     $boot = {
         param([string[]]$patchPaths)
         $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome `
-            -TimeoutMs 60000 -SettleSeconds 5 -PatchPaths @($patchPaths)
+            -TimeoutMs 60000 -SettleSeconds 5 -PatchPaths @($patchPaths) `
+            -SandboxRoot (Join-Path $resolvedHome (Join-Path 'auto-upgrade' (Join-Path 'sandbox' "$TxnId-gate"))) -RequireDaemonIsolation
         $state.lastGate = $gate
         return [bool]$gate.ok
     }
@@ -284,7 +285,8 @@ function Invoke-PostcheckEvidence {
             }
         }
     }
-    $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs 120000 -SettleSeconds 20 -HostProbe
+    $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs 120000 -SettleSeconds 20 -HostProbe `
+        -SandboxRoot (Join-Path $resolvedHome (Join-Path 'auto-upgrade' (Join-Path 'sandbox' "$TxnId-postcheck"))) -RequireDaemonIsolation
     if ($stagedError) {
         $gate.ok = $false
         $gate.error = "staged activation failed: $stagedError"

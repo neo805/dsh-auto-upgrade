@@ -168,6 +168,21 @@ if ($Rest -contains '--dump-default-config') {
 
 if ($Rest -contains '--port') {
     Record-FakePatches -Path $env:FAKE_BOOT_RECORD_PATCHES
+    # Daemon stand-in: the instance file proves XDG_STATE_HOME reached this host, and the touch
+    # file simulates a rogue writer that bypassed the sandbox.
+    if ($env:FAKE_DAEMON_BUNDLE) {
+        $stateHome = [Environment]::GetEnvironmentVariable('XDG_STATE_HOME')
+        if (-not [string]::IsNullOrWhiteSpace($stateHome) -and -not $env:FAKE_DAEMON_NO_INSTANCE) {
+            $instances = Join-Path $stateHome (Join-Path $env:FAKE_DAEMON_BUNDLE 'instances')
+            New-Item -ItemType Directory -Force -Path $instances | Out-Null
+            Set-Content -LiteralPath (Join-Path $instances ("$PID.json")) -Encoding utf8 `
+                -Value ([ordered]@{ instanceId = "$PID"; pid = $PID; port = 0; lane = 'dsh' } | ConvertTo-Json -Compress)
+        }
+    }
+    if ($env:FAKE_DAEMON_TOUCH) {
+        New-Item -ItemType Directory -Force -Path (Split-Path -Parent $env:FAKE_DAEMON_TOUCH) | Out-Null
+        Set-Content -LiteralPath $env:FAKE_DAEMON_TOUCH -Value 'touched' -Encoding utf8
+    }
     if ($env:FAKE_BOOT_DRIFT_LIVE) {
         $driftManifest = Join-Path $env:DSH_HOME 'profiles\demo\package.json'
         if (Test-Path -LiteralPath $driftManifest) {
