@@ -1,9 +1,10 @@
 # ROADMAP / 当前路线与已知残留
 
-> 当前路线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」。需求以
-> `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
-> 版本与发布纪律见 `COLLABORATION.md`。当前代码为 `0.1.5-agent.4`，采用
-> `X.X.X-agent.X`。N1–N7 是已交付历史，不再作为当前未完成事项重复排期。
+> 当前路线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」已全部交付
+> （`0.1.5-agent.4`，N8.0–N8.8 已提交）；下一阶段候选见下方 N9。
+> 需求以 `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
+> 版本与发布纪律见 `COLLABORATION.md`。采用 `X.X.X-agent.X`。
+> N1–N7 是已交付历史，不再作为当前未完成事项重复排期。
 > 已知残留只有在修复或明确退役后才能移除，不得从发布报告中静默消失。
 
 ## 当前里程碑状态
@@ -11,13 +12,13 @@
 | 里程碑 | 当前状态 | 下一缺口 |
 |---|---|---|
 | **M0** | **已完成**：需求、冻结单、架构边界、测试脚手架 | 仅维护现行文档，不回写历史验收 |
-| **M1** | **主链已交付**：扫描、候选冻结、Review、原子 rename、受控执行与三段报告 | N8 补证据耐久性、原始 Tool outcome 与局部效率 |
-| **M2** | **Web 主链与真实验收已交付，完成定义仍需校正** | N8.1 统一 live activation 与 Transaction/job 终态 |
-| **M3** | **Web 已验收；Desktop rehearsal/prepare 已交付** | N8.3/N8.4 完成源隔离与 durable resume；双端同 profile 仍保守串行 |
-| **M4** | **未开始** | N8 闭环后再做自更新 handshake、scheduled session、automation bootstrap |
-| **M5** | **未开始** | install-new、自然语言 policy 草案与人工确认 |
+| **M1** | **主链已交付**：扫描、候选冻结、Review、原子 rename、受控执行与三段报告 | N9 安全正确性与局部优化 |
+| **M2** | **Web 主链与真实验收已交付；默认完成链进行中，仍未默认 staged** | AC-6 的全禁用基线/≤5 分批需显式 `-StagedActivation`；默认路径不得冒充闭环 |
+| **M3** | **Web 已验证；Desktop rehearsal/prepare/durable resume 已交付，双端实机仍进行中** | 双端真实完整事务尚未在 Desktop 执行；跨端结论仍保守串行 |
+| **M4** | **未开始** | N9-B 自更新 handshake、scheduled session、automation bootstrap |
+| **M5** | **未开始** | N9-C install-new、自然语言 policy 草案与人工确认 |
 
-## 下一阶段 N8
+## N8 已交付
 
 | Todo | 交付目标 | 先行测试 |
 |---|---|---|

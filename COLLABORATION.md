@@ -105,6 +105,8 @@ committed documents.
 
 ## 4. 验证阶梯（顺序固定，不可跳级）
 
+项目默认生产开发环境为 DSH Desktop，下述验证阶梯以此为前提将 DSH Web 作为影子检测 profile；如果发现生产开发环境异常（例如特殊情况下运行在 DSH Web 下的会话），应当向出品人核实，确认测试验证环境。
+
 每次交付按以下四级推进，**上一级未通过不得进入下一级**：
 
 1. **标准化测试**：单元/集成测试全绿；构建通过；打包通过；`plugin_check`
@@ -145,11 +147,10 @@ committed documents.
      `dsh web`，Desktop 用 `plugin_manager` disable→enable 重挂载。
    - **通道确实不通时**：如实报告阻塞（原始错误 + 已试路径），把可复制的验收步骤交回
      出品人；不把"没测"说成"测过"。
-4. **安装到 Desktop + 置于 disable 状态 + 出品人验收**：AI 负责安装与自查，随后在当前
-   Desktop profile 把本插件/技能行置为 `disabled`，避免带病插件拖垮宿主；出品人重启并完成
-   产品出口验收后再决定是否启用。启用动作同样受人工闸门约束。
-    **真实 Electron 验收必须显式 opt-in**；默认自动化测试只能使用临时目录与 fake adapter，
-    不得以运行测试为名连接、停用或重启生产 Desktop。
+4. **安装到 DSH Desktop（仅限出品人批准）**：未经出品人批准，禁止更新安装到 DSH Desktop；
+   如果出品人明确指示更新安装到 DSH Desktop，则应经由 plugin-manager 安装启用。
+   **真实 Electron 验收必须显式 opt-in**；默认自动化测试只能使用临时目录与 fake adapter，
+   不得以运行测试为名连接、停用或重启生产 Desktop。
 
 **Web 实机测试闸门（防止测试成本爆炸）**：
 
@@ -215,13 +216,14 @@ committed documents.
 4. 按 §2 调整版本号；同步 `CHANGELOG.md` 与 README 首屏版本。
 5. `plugin_check` 自查打包元数据（§4 第 1 级）。
 6. `pnpm pack` 出 tarball。
-7. 安装到 **Web profile**：备份 → 安装 → 哈希比对。
+7. 安装到 **DSH Web 影子 profile**：备份 → 安装 → 哈希比对。
 8. **Web 实机验证**（§4 第 3 级，受 30 分钟闸门约束）。
-9. 安装到 **Desktop profile**：备份 → 安装 → 将该 bundle 的技能行置为 `disabled` → 哈希比对。
+9. **DSH Desktop 安装（仅限出品人明确批准）**：未获批准时跳过本步，不得直接改写
+   Desktop profile；获批准时由 `plugin_manager` 安装启用，并逐文件哈希比对。
 10. `git add -A && git commit`（提交信息说明改了什么、为什么）。**提交不以出品人验收
-    为前提**：此时文件已装到 Desktop、证据已在报告里，先落本地历史，报告里才能带上
-    commit 号，也避免本地变更积压。
-11. 向出品人报告：结论、证据（数值/哈希/会话 id/**commit 号**）、Desktop 验收步骤、
+    为前提**：此时文件已装到 Web 影子 profile（如获批准还包括 Desktop）、证据已在报告里，
+    先落本地历史，报告里才能带上 commit 号，也避免本地变更积压。
+11. 向出品人报告：结论、证据（数值/哈希/会话 id/**commit 号**）、Desktop 验收状态、
     已知残留、下一版本候选内容。
 12. **验收与 push / 打 tag**：出品人验收通过并明确批准后，才推送（§10）。验收不通过
     时，改动继续留在本地，按反馈修完再来一遍。

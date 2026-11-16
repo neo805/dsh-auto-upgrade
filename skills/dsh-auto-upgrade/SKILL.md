@@ -67,9 +67,10 @@ core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖
 `$DSH_HOME/auto-upgrade/policy.yml` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile（v0.3 起为唯一用户配置源；旧 `config.json` 必须迁移，不能双读），
 跳过项会进入报告。需要定位“哪个插件会带崩新 core”时加 `-IsolateBundles`：它保留
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
-写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务目前可用 opt-in
-`-StagedActivation`，N8.1 将默认完成链与真实 `live-activation-v1` 证据、Transaction/job
-统一终态绑定。候选隔离、单次 BootGate 或 opt-in 记录都不能单独冒充 AC-6/M2 闭环证据。
+写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务的
+supervisor/live 路径要求绑定事务、promotion 宿主与最终 live 宿主的
+`live-activation-v1` 证据，只有 Transaction 提交后才可报告 committed。`-StagedActivation`
+仍是显式选项；默认 Switch 走单次 BootGate，不能单独冒充 AC-6/M2 的全禁用基线与分批启用闭环。
 
 ## 3. 逐目标过六道门
 
@@ -116,7 +117,7 @@ Desktop 的 profile 被 Electron 独占（外部 `--profile desktop` 会被拒�
 `app.asar` 内，因此不能走 Verify/Promote 那套目录替换。做法是：
 
 1. `scripts/Invoke-AutoUpgradeDesktopRehearse.ps1`：把源 profile 复制成隔离的 `deskprep`
-   （`node_modules` 用目录联接指回），用目标核心跑 dump 门与真实宿主探针，输出
+   （`node_modules` 真实复制，不再用目录联接写回源），用目标核心跑 dump 门与真实宿主探针，输出
    `desktop-roster-plan.latest.json`（哪些插件可启用、哪些不兼容、每阶段探针证据）。
    预演还会做两件静态/动态检查：把 profile patch、`preset-*` 覆盖层与各 bundle 的
    agent preset 里的 loader `name:` 逐个按目标核心 `exports` 解析（preset 级引用失败即
