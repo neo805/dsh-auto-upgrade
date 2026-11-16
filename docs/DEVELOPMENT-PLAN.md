@@ -5,6 +5,10 @@
 >
 > 当前施工版本为 `0.1.5-agent.4`，后续可由 agent
 > 按协作规范自由递增 agent 序号。出品人明确指示 push 时，第 3 位 +1、agent 重置为 0。
+>
+> 施工进展：N8.0、N8.1 已实现并通过各自测试（core 激活 89/89；既有 Transaction、
+> WebHostAdapter、Core、Supervisor recovery/live/process 回归全绿）。N8.1 仍需在最终 Web
+> 实机验收中证明 Supervisor 与 Transaction 的端到端终态一致。
 
 ## 1. 本轮审查结论
 

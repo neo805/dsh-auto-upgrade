@@ -329,7 +329,11 @@ function New-AutoUpgradeWebHostAdapter {
             $probeEntries = $entries
             $active = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
             foreach ($entry in $entries) {
-                if ([bool]$entry.enabled -or [string]$entry.fiberPhase -eq 'active') {
+                # enabled is a JSON boolean, not a truthy string. An enabled-but-failed entry
+                # was loaded but is not serving, and a disabled-but-active leftover is not part
+                # of the committed set; neither satisfies activation.
+                $isEnabled = $entry.enabled -is [bool] -and [bool]$entry.enabled
+                if ($isEnabled -and [string]$entry.fiberPhase -ceq 'active') {
                     $null = $active.Add([string]$entry.moduleName)
                 }
             }

@@ -36,6 +36,7 @@ $liveModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.LiveActivation.psm1'
 $webAdapterModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.WebHostAdapter.psm1'
 $gatesModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1'
 $coreModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1'
+$evidenceModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1'
 
 function Get-SupervisorJobRecord {
     $path = Join-Path (Join-Path (Join-Path ([System.IO.Path]::GetFullPath($QueueRoot)) 'queue') $TxnId) 'job.json'
@@ -132,6 +133,7 @@ function Invoke-SupervisorWorker {
             Import-Module $gatesModule -Force -Global
             Import-Module $coreModule -Force -Global
             Import-Module $transactionModule -Force -Global
+            Import-Module $evidenceModule -Force -Global
             # Production entry (for example the real-Web acceptance launcher) names only
             # the durable queue and transaction id; the journal record is resolved from
             # that queue. Explicit paths remain supported for controlled harnesses.
@@ -154,6 +156,12 @@ function Invoke-SupervisorWorker {
                         error = "live supervisor requires a promoted core transaction; got '$($record.targetKind)'/'$($record.phase)'"
                         lastStep = 'live-validation'; failedBundles = @()
                     }
+                }
+                if ([string]$record.txnId -cne [string]$workerTxnId) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor job txn does not match the transaction record'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                if ([string]$record.profile -cne [string]$workerProfile) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor job profile does not match the transaction record'; lastStep = 'live-validation'; failedBundles = @() }
                 }
                 $profilePath = [string]$workerProfilePath
                 if ([string]::IsNullOrWhiteSpace($profilePath)) {
@@ -178,8 +186,19 @@ function Invoke-SupervisorWorker {
                 if (-not (Test-Path -LiteralPath $livePath -PathType Container)) {
                     return @{ outcome = 'permanent'; error = 'live supervisor transaction live core is missing'; lastStep = 'live-validation'; failedBundles = @() }
                 }
-                $dsh = if (-not [string]::IsNullOrWhiteSpace($workerDshCommand)) { $workerDshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
                 $home = Split-Path -Parent (Split-Path -Parent $profilePath)
+                $resolvedHost = Resolve-AutoUpgradeHostDescriptor -DshHome $home -DshCommand $workerDshCommand
+                if ($null -eq $resolvedHost -or [string]::IsNullOrWhiteSpace([string]$resolvedHost.executable)) {
+                    return @{ outcome = 'permanent'; error = 'live supervisor cannot resolve the promotion host'; lastStep = 'live-validation'; failedBundles = @() }
+                }
+                $hostProblems = @(Get-AutoUpgradeVerificationHostProblems -Record $record -HostDescriptor $resolvedHost -UsePromotionIdentity)
+                if ($hostProblems.Count -gt 0) {
+                    return @{
+                        outcome = 'permanent'; lastStep = 'live-validation'; failedBundles = @()
+                        error = "live supervisor host does not match the promotion identity: $($hostProblems -join '; ')"
+                    }
+                }
+                $dsh = [string]$resolvedHost.executable
                 $manifest = Get-Content -LiteralPath (Join-Path $profilePath 'package.json') -Raw | ConvertFrom-Json
                 $bundles = @($manifest.dsh.profile.bundles)
                 if ($bundles.Count -eq 0) {
@@ -207,19 +226,57 @@ function Invoke-SupervisorWorker {
                         }
                     } catch { }
                     $finalHost = $null
+                    $finalEvidence = $null
+                    try { $finalEvidence = & $adapter.FinalHostEvidence @{ phase = $state } } catch { }
+                    if ($null -eq $finalEvidence -or [int]$finalEvidence.processId -le 0 -or $null -eq $finalEvidence.rpc) {
+                        return @{
+                            outcome = 'attention'; lastStep = 'live-activation'; nextAction = 'INTERVENTION'
+                            error = 'live activation succeeded but the final host evidence is unavailable'
+                            committedEnabledBundles = @($result.committedEnabledBundles); failedBundles = @($result.failedBundles)
+                            checkpoint = @{ phase = $state; reasonCode = 'FINAL_HOST_EVIDENCE_MISSING' }
+                        }
+                    }
                     try {
-                        $evidence = & $adapter.FinalHostEvidence @{ phase = $state }
-                        if ($null -ne $evidence) {
-                            $finalHost = [pscustomobject]@{
-                                version   = $candidateVersion
-                                processId = [int]$evidence.processId
-                                port      = [int]$evidence.port
-                                rpc       = $evidence.rpc
+                        $finalHost = [pscustomobject]@{
+                            version   = $candidateVersion
+                            processId = [int]$finalEvidence.processId
+                            port      = [int]$finalEvidence.port
+                            rpc       = $finalEvidence.rpc
+                        }
+                        $now = (Get-Date).ToString('o')
+                        $activation = [pscustomobject]@{
+                            enabledBundles = @($result.committedEnabledBundles)
+                            failedBundles  = @($result.failedBundles)
+                            finalHost      = [pscustomobject]@{
+                                pid                = [int]$finalEvidence.processId
+                                startedAt          = $now
+                                executable         = [string]$resolvedHost.executable
+                                hostIdentityDigest = [string]$record.promotionHostIdentityDigest
+                            }
+                            liveRpc        = [pscustomobject]@{
+                                ok      = [bool]$finalEvidence.rpc.ok
+                                status  = if ([bool]$finalEvidence.rpc.ok) { 'passed' } else { 'failed' }
+                                entries = @($finalEvidence.rpc.entries)
                             }
                         }
-                    } catch { }
+                        if (-not [bool]$activation.liveRpc.ok) { throw 'final live RPC probe did not pass' }
+                        $reference = Write-AutoUpgradeLiveActivationAttestation -Record $record -DshHome $home `
+                            -HostDescriptor $resolvedHost -Activation $activation -Now $now
+                        $recordWithEvidence = Add-AutoUpgradeAttestationReference -Record $record -Reference $reference -JournalPath $journalPath
+                        $committed = Complete-Transaction -Record $recordWithEvidence -JournalPath $journalPath -HostDescriptor $resolvedHost
+                        if ([string]$committed.phase -ne 'committed') {
+                            throw "transaction did not commit after live activation: $($committed.phase)"
+                        }
+                    } catch {
+                        return @{
+                            outcome = 'attention'; lastStep = 'live-commit'; nextAction = 'INTERVENTION'
+                            error = "live activation evidence or Commit failed: $($_.Exception.Message)"
+                            committedEnabledBundles = @($result.committedEnabledBundles); failedBundles = @($result.failedBundles)
+                            checkpoint = @{ phase = $state; reasonCode = 'LIVE_COMMIT_FAILED' }
+                        }
+                    }
                     return @{
-                        outcome = 'success'; terminalState = $state; lastStep = 'live-activation'; nextAction = 'NONE'
+                        outcome = 'success'; terminalState = $state; lastStep = 'live-commit'; nextAction = 'NONE'
                         committedEnabledBundles = @($result.committedEnabledBundles); failedBundles = @($result.failedBundles)
                         candidateVersion = $candidateVersion; finalHost = $finalHost
                         checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode; probes = @($result.probes).Count }
@@ -239,72 +296,11 @@ function Invoke-SupervisorWorker {
                     checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
                 }
             }
-            if ([string]::IsNullOrWhiteSpace($workerDshHome) -or [string]::IsNullOrWhiteSpace($workerFixtureProfile) -or [string]::IsNullOrWhiteSpace($workerCandidateRoot)) {
-                return @{
-                    outcome = 'permanent'
-                    error = 'live supervisor requires DshHome, FixtureProfile and CandidatePackageRoot'
-                    lastStep = 'live-validation'
-                    failedBundles = @()
-                }
-            }
-            $candidate = [System.IO.Path]::GetFullPath($workerCandidateRoot)
-            $fixture = [System.IO.Path]::GetFullPath($workerFixtureProfile)
-            if (-not (Test-Path -LiteralPath (Join-Path $candidate 'package.json') -PathType Leaf) -or
-                -not (Test-Path -LiteralPath $fixture -PathType Container)) {
-                return @{
-                    outcome = 'permanent'
-                    error = 'live supervisor candidate or fixture path is invalid'
-                    lastStep = 'live-validation'
-                    failedBundles = @()
-                }
-            }
-            $dsh = if (-not [string]::IsNullOrWhiteSpace($workerDshCommand)) { $workerDshCommand } else { (Get-Command 'dsh.cmd' -CommandType Application -ErrorAction Stop | Select-Object -First 1).Source }
-            $home = [System.IO.Path]::GetFullPath($workerDshHome)
-            $targetProfile = Join-Path (Join-Path $home 'profiles') $workerProfile
-            New-Item -ItemType Directory -Force -Path $targetProfile | Out-Null
-            Copy-Item -Path (Join-Path $fixture '*') -Destination $targetProfile -Recurse -Force
-            $manifest = Get-Content -LiteralPath (Join-Path $targetProfile 'package.json') -Raw | ConvertFrom-Json
-            $bundles = @($manifest.dsh.profile.bundles)
-            if ($bundles.Count -eq 0) {
-                return @{ outcome = 'permanent'; error = 'live supervisor fixture has no dsh.profile.bundles'; lastStep = 'live-validation'; failedBundles = @() }
-            }
-            $configText = Get-AutoUpgradeConfigText -DshCommand $dsh -Profile $workerProfile -DshHome $home -TimeoutMs 120000
-            $policy = Get-AutoUpgradeConfig -DshHome $home
-            $adapter = New-AutoUpgradeWebHostAdapter -DshCommand $dsh -DshHome $home -Profile $script:Profile -ProfilePath $targetProfile -ConfigText $configText -Bundles $bundles -TimeoutSeconds ([Math]::Min($workerTimeoutSeconds, 120))
-            $result = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $configText -Bundles $bundles -BatchSize ([int]$policy.rollout.batchSize) `
-                -CommitEnabledSet $adapter.CommitEnabledSet -StopHost $adapter.StopHost -StartHost $adapter.StartHost `
-                -ProbeHost $adapter.ProbeHost -RollbackCore $adapter.RollbackCore -DetectConcurrentHost $adapter.DetectConcurrentHost
-            $state = [string]$result.terminal
-            if ($state -in @('committed', 'committed-degraded')) {
-                return @{
-                    outcome = 'success'
-                    terminalState = $state
-                    lastStep = 'live-activation'
-                    nextAction = 'NONE'
-                    committedEnabledBundles = @($result.committedEnabledBundles)
-                    failedBundles = @($result.failedBundles)
-                    checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode; probes = @($result.probes).Count }
-                }
-            }
-            if ($state -eq 'rolled-back') {
-                return @{
-                    outcome = 'success'
-                    terminalState = 'rolled-back'
-                    lastStep = 'live-activation'
-                    nextAction = 'NONE'
-                    committedEnabledBundles = @()
-                    failedBundles = @($result.failedBundles)
-                    checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
-                }
-            }
             return @{
-                outcome = 'attention'
-                lastStep = 'live-activation'
-                nextAction = 'INTERVENTION'
-                error = "live activation ended in $state ($($result.reasonCode))"
-                committedEnabledBundles = @($result.committedEnabledBundles)
-                failedBundles = @($result.failedBundles)
-                checkpoint = @{ phase = $state; reasonCode = [string]$result.reasonCode }
+                outcome = 'permanent'
+                error = 'live supervisor requires a durable promoted core transaction; fixture profiles are not a production path'
+                lastStep = 'live-validation'
+                failedBundles = @()
             }
         }
         if ($workerKind -eq 'noop' -and $workerFixtureMode -eq 'heartbeat') {

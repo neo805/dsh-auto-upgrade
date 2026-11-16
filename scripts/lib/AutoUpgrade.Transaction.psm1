@@ -2122,6 +2122,13 @@ function Get-AutoUpgradeCommitPreflight {
                     $evidenceProblems.Add([string]$toolProblem); $problems.Add([string]$toolProblem)
                 }
             }
+            $liveActivation = Test-AutoUpgradeLiveActivationEvidence -Record $Record -HostDescriptor $HostDescriptor
+            if (-not $liveActivation.ok) {
+                $evidenceOk = $false
+                foreach ($liveProblem in @($liveActivation.problems)) {
+                    $evidenceProblems.Add([string]$liveProblem); $problems.Add([string]$liveProblem)
+                }
+            }
         } catch {
             $evidenceOk = $false
             $evaluationOk = $false
@@ -2222,6 +2229,7 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeLifecycleProblems'
     'Get-AutoUpgradeFingerprintOwnership'
     'Get-AutoUpgradeVerificationEvidenceProblems'
+    'Get-AutoUpgradeVerificationHostProblems'
     'Get-AutoUpgradeTransactionContextProblems'
     'Get-AutoUpgradePromotePlan'
     'Get-AutoUpgradeProfileNamesFromCommandLine'

@@ -931,11 +931,343 @@ function Test-AutoUpgradePostcheckEvidence {
     }
 }
 
+function Write-AutoUpgradeLiveActivationAttestation {
+    <#
+    .SYNOPSIS  Persist the final live-activation receipt after a core rollout.
+    .DESCRIPTION  The caller must have already observed the promoted host. This writer only
+                  freezes that observation: it does not probe, activate or mutate the profile.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)]$HostDescriptor,
+        [Parameter(Mandatory = $true)]$Activation,
+        [string]$AttemptId,
+        [string]$Now
+    )
+    if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
+    if ([string]::IsNullOrWhiteSpace($AttemptId)) { $AttemptId = "$($Record.txnId)-live-final" }
+    $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+    if ($targetKind -ne 'core') { throw 'live activation evidence is only defined for a core transaction' }
+    $identity = Get-AutoUpgradeArtifactIdentitySnapshot -Path ([string]$Record.livePath) -TargetKind 'core'
+    $artifactIdentity = [ordered]@{
+        liveManifest  = $identity.manifest
+        liveOwnership = $identity.ownership
+        livePath      = [string]$Record.livePath
+    }
+    $hostDocument = [ordered]@{
+        executable      = [string]$HostDescriptor.executable
+        version         = [string]$HostDescriptor.version
+        source          = [string]$HostDescriptor.source
+        packageJson     = [string]$HostDescriptor.packageJson
+        packageRoot     = [string]$HostDescriptor.packageRoot
+        nodeModulesRoot = [string]$HostDescriptor.nodeModulesRoot
+        node            = [string]$HostDescriptor.node
+        pnpm            = [string]$HostDescriptor.pnpm
+    }
+    $finalHost = Get-EvidenceField -Value $Activation -Name 'finalHost'
+    $liveRpc = Get-EvidenceField -Value $Activation -Name 'liveRpc'
+    $pidValue = Get-EvidenceField -Value $finalHost -Name 'pid'
+    if ($null -eq $pidValue -or [int64]$pidValue -le 0) { throw 'live activation requires a positive final host pid' }
+    $rpcOk = Get-EvidenceField -Value $liveRpc -Name 'ok'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $rpcOk)) { throw 'live activation liveRpc.ok must be a JSON boolean' }
+    $activationDocument = [ordered]@{
+        enabledBundles = @(Get-EvidenceField -Value $Activation -Name 'enabledBundles' | ForEach-Object { [string]$_ })
+        failedBundles  = @(Get-EvidenceField -Value $Activation -Name 'failedBundles' | ForEach-Object { [string]$_ })
+        finalHost      = [ordered]@{
+            pid                  = [int]$pidValue
+            startedAt            = [string](Get-EvidenceField -Value $finalHost -Name 'startedAt')
+            executable           = [string](Get-EvidenceField -Value $finalHost -Name 'executable')
+            hostIdentityDigest   = [string](Get-EvidenceField -Value $finalHost -Name 'hostIdentityDigest')
+        }
+        liveRpc        = [ordered]@{
+            ok      = [bool]$rpcOk
+            status  = [string](Get-EvidenceField -Value $liveRpc -Name 'status')
+            entries = @(Get-EvidenceField -Value $liveRpc -Name 'entries' | ForEach-Object {
+                    [ordered]@{
+                        entryId    = [string](Get-EvidenceField -Value $_ -Name 'entryId')
+                        moduleName = [string](Get-EvidenceField -Value $_ -Name 'moduleName')
+                        enabled    = [bool](Get-EvidenceField -Value $_ -Name 'enabled')
+                        fiberPhase = [string](Get-EvidenceField -Value $_ -Name 'fiberPhase')
+                    }
+                })
+        }
+    }
+    $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
+    $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
+    New-Item -ItemType Directory -Force -Path $txDir | Out-Null
+    $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMdd-HHmmss-fff')
+    $baseName = "$($Record.txnId)-$stamp-live-activation-$([guid]::NewGuid().ToString('n').Substring(0, 8))"
+    $rawPath = Join-Path $txDir "$baseName-raw.json"
+    $raw = [ordered]@{
+        schemaVersion              = 1
+        kind                       = 'live-activation-v1'
+        txnId                      = [string]$Record.txnId
+        profile                    = [string]$Record.profile
+        capturedAt                 = $Now
+        candidateContentFingerprint = [string]$Record.candidateContentFingerprint
+        promotionHostIdentityDigest = [string]$Record.promotionHostIdentityDigest
+        hostDescriptor             = $hostDocument
+        artifactIdentity           = $artifactIdentity
+        activation                 = $activationDocument
+    }
+    Write-TextAtomic -Path $rawPath -Text ((ConvertTo-CanonicalJson -Value $raw) + "`n")
+    $rawHash = Get-FileHashHex -Path $rawPath
+    $parentReference = @($Record.attestations | Where-Object { [string]$_.type -eq 'postcheck' })
+    $parent = if ($parentReference.Count -gt 0) { $parentReference[-1] } else { $null }
+    if ($null -eq $parent) { throw 'live activation evidence requires a parent postcheck attestation' }
+    $attestationId = $baseName
+    $main = [ordered]@{
+        schemaVersion              = 1
+        type                       = 'live-activation'
+        kind                       = 'live-activation-v1'
+        attestationId              = $attestationId
+        txnId                      = [string]$Record.txnId
+        profile                    = [string]$Record.profile
+        createdAt                  = $Now
+        candidateContentFingerprint = [string]$Record.candidateContentFingerprint
+        promotionHostIdentityDigest = [string]$Record.promotionHostIdentityDigest
+        hostDescriptor             = $hostDocument
+        artifactIdentity           = $artifactIdentity
+        activation                 = $activationDocument
+        result                     = [ordered]@{ status = 'passed'; terminal = 'committed' }
+        rawEvidencePath            = $rawPath
+        rawEvidenceHash            = $rawHash
+        parentAttestations         = @([ordered]@{ path = [string]$parent.path; sha256 = [string]$parent.sha256 })
+    }
+    $mainPath = Join-Path $txDir "$baseName.json"
+    Write-TextAtomic -Path $mainPath -Text ((ConvertTo-CanonicalJson -Value $main) + "`n")
+    return [ordered]@{
+        type      = 'live-activation'
+        kind      = 'live-activation-v1'
+        path      = $mainPath
+        sha256    = Get-FileHashHex -Path $mainPath
+        status    = 'passed'
+        terminal  = 'committed'
+        attemptId = $AttemptId
+        createdAt = $Now
+    }
+}
+
+function Test-AutoUpgradeLiveActivationEvidence {
+    <#
+    .SYNOPSIS  Validate the final live-activation-v1 evidence for a core Commit.
+    .DESCRIPTION  Postcheck proves the candidate was observed before Commit. This final receipt
+                  proves what the promoted host actually loaded, under which host identity and
+                  enabled set. It is deliberately a separate suite: a tool/postcheck report can
+                  never be relabelled as final activation evidence.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [AllowNull()]$HostDescriptor
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ((Get-AutoUpgradeRecordTargetKind -Record $Record) -ne 'core') {
+        return [pscustomobject]@{ ok = $true; problems = @(); reference = $null; document = $null }
+    }
+    $refs = @($Record.attestations | Where-Object {
+            [string](Get-EvidenceField -Value $_ -Name 'type') -eq 'live-activation' -and
+            [string](Get-EvidenceField -Value $_ -Name 'kind') -eq 'live-activation-v1'
+        })
+    if ($refs.Count -eq 0) {
+        $problems.Add('core commit requires final live activation evidence (live-activation-v1)')
+        return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $null; document = $null }
+    }
+    $reference = $refs[$refs.Count - 1]
+    if ([string](Get-EvidenceField -Value $reference -Name 'status') -cne 'passed' -or
+        [string](Get-EvidenceField -Value $reference -Name 'terminal') -cne 'committed') {
+        $problems.Add('live activation reference is not a passed committed receipt')
+    }
+    $root = Get-AutoUpgradeAttestationRoot -DshHome (Split-Path -Parent (Get-AutoUpgradeRecordDataRoot -Record $Record))
+    $path = $null
+    try {
+        $path = Assert-AutoUpgradePathWithin -Path ([string]$reference.path) -Root $root
+    } catch {
+        $problems.Add("live activation attestation path is outside this home: $($_.Exception.Message)")
+    }
+    if ($null -eq $path -or -not (Test-Path -LiteralPath $path -PathType Leaf)) {
+        $problems.Add('live activation attestation file is missing')
+        return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
+    }
+    if ((Get-FileHashHex -Path $path) -cne [string]$reference.sha256) {
+        $problems.Add('live activation attestation hash does not match the transaction reference')
+        return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
+    }
+    $document = $null
+    try { $document = Get-JsonFile -Path $path } catch {
+        $problems.Add("live activation attestation is unreadable: $($_.Exception.Message)")
+        return [pscustomobject]@{ ok = $false; problems = $problems.ToArray(); reference = $reference; document = $null }
+    }
+    if ([int](Get-EvidenceField -Value $document -Name 'schemaVersion') -ne 1 -or
+        [string](Get-EvidenceField -Value $document -Name 'type') -cne 'live-activation' -or
+        [string](Get-EvidenceField -Value $document -Name 'kind') -cne 'live-activation-v1') {
+        $problems.Add('live activation attestation schema/type/kind is not live-activation-v1')
+    }
+    foreach ($field in @('txnId', 'profile', 'candidateContentFingerprint', 'promotionHostIdentityDigest')) {
+        $documentValue = [string](Get-EvidenceField -Value $document -Name $field)
+        $recordValue = [string](Get-EvidenceField -Value $Record -Name $field)
+        if ([string]::IsNullOrWhiteSpace($documentValue) -or $documentValue -cne $recordValue) {
+            $problems.Add("live activation $field does not match the transaction")
+        }
+    }
+    $evidenceHost = Get-EvidenceField -Value $document -Name 'hostDescriptor'
+    if ($null -eq $HostDescriptor) {
+        $problems.Add('live activation validation requires the current host descriptor')
+    } else {
+        foreach ($field in @('executable', 'version', 'source', 'packageJson', 'packageRoot', 'nodeModulesRoot')) {
+            $evidenceValue = [string](Get-EvidenceField -Value $evidenceHost -Name $field)
+            $currentValue = [string](Get-EvidenceField -Value $HostDescriptor -Name $field)
+            if ($evidenceValue -cne $currentValue) {
+                $problems.Add("live activation hostDescriptor.$field does not match the current host")
+            }
+        }
+        foreach ($field in @('node', 'pnpm')) {
+            $currentValue = [string](Get-EvidenceField -Value $HostDescriptor -Name $field)
+            if (-not [string]::IsNullOrWhiteSpace($currentValue) -and
+                [string](Get-EvidenceField -Value $evidenceHost -Name $field) -cne $currentValue) {
+                $problems.Add("live activation hostDescriptor.$field does not match the current host")
+            }
+        }
+    }
+    $evidenceDigest = $null
+    try {
+        if ($null -ne $HostDescriptor) {
+            $dataRoot = Get-AutoUpgradeRecordDataRoot -Record $Record
+            $safe = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $evidenceHost) -DshHome (Split-Path -Parent $dataRoot)
+            $evidenceDigest = Get-AutoUpgradeHostIdentityDigest -HostDescriptor $safe
+        }
+    } catch {
+        $problems.Add("live activation host identity could not be evaluated: $($_.Exception.Message)")
+    }
+    if ([string]::IsNullOrWhiteSpace($evidenceDigest) -or
+        $evidenceDigest -cne [string]$Record.promotionHostIdentityDigest) {
+        $problems.Add('live activation host identity digest does not match the promotion host')
+    }
+
+    $artifactIdentity = Get-EvidenceField -Value $document -Name 'artifactIdentity'
+    $artifactLivePath = [string](Get-EvidenceField -Value $artifactIdentity -Name 'livePath')
+    if (-not (Test-EvidencePathEquals -Left $artifactLivePath -Right ([string]$Record.livePath))) {
+        $problems.Add('live activation artifactIdentity.livePath does not match the promoted live path')
+    }
+    $attestedOwnership = [string](Get-EvidenceField -Value $artifactIdentity -Name 'liveOwnership')
+    if ([string]::IsNullOrWhiteSpace($attestedOwnership) -or
+        $attestedOwnership -cne [string]$Record.candidateOwnershipFingerprint) {
+        $problems.Add('live activation artifactIdentity.liveOwnership does not match the promoted candidate')
+    }
+
+    $activation = Get-EvidenceField -Value $document -Name 'activation'
+    $finalHost = Get-EvidenceField -Value $activation -Name 'finalHost'
+    $finalPid = Get-EvidenceField -Value $finalHost -Name 'pid'
+    if ($null -eq $finalPid -or [int64]$finalPid -le 0) {
+        $problems.Add('live activation finalHost.pid is missing or invalid')
+    }
+    if ([string](Get-EvidenceField -Value $finalHost -Name 'hostIdentityDigest') -cne [string]$Record.promotionHostIdentityDigest) {
+        $problems.Add('live activation finalHost identity does not match the promotion host')
+    }
+    if ([string](Get-EvidenceField -Value $finalHost -Name 'executable') -cne [string](Get-EvidenceField -Value $evidenceHost -Name 'executable')) {
+        $problems.Add('live activation finalHost executable does not match its host descriptor')
+    }
+    $liveRpc = Get-EvidenceField -Value $activation -Name 'liveRpc'
+    $rpcOk = Get-EvidenceField -Value $liveRpc -Name 'ok'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $rpcOk) -or -not [bool]$rpcOk -or
+        [string](Get-EvidenceField -Value $liveRpc -Name 'status') -cne 'passed') {
+        $problems.Add('live activation liveRpc did not pass')
+    }
+    $enabled = @(Get-EvidenceField -Value $activation -Name 'enabledBundles')
+    $failed = @(Get-EvidenceField -Value $activation -Name 'failedBundles')
+    if ($enabled.Count -eq 0) { $problems.Add('live activation enabledBundles is empty') }
+    $entries = @(Get-EvidenceField -Value $liveRpc -Name 'entries')
+    foreach ($name in $enabled) {
+        $matching = @($entries | Where-Object { [string](Get-EvidenceField -Value $_ -Name 'moduleName') -ceq [string]$name })
+        if ($matching.Count -eq 0) {
+            $problems.Add("live activation enabled bundle '$name' has no live RPC entry")
+            continue
+        }
+        foreach ($entry in $matching) {
+            $entryEnabled = Get-EvidenceField -Value $entry -Name 'enabled'
+            if (-not (Test-AutoUpgradeJsonBoolean -Value $entryEnabled) -or -not [bool]$entryEnabled -or
+                [string](Get-EvidenceField -Value $entry -Name 'fiberPhase') -cne 'active') {
+                $problems.Add("live activation enabled bundle '$name' is not enabled and active")
+            }
+        }
+    }
+    foreach ($name in $failed) {
+        $matching = @($entries | Where-Object {
+                [string](Get-EvidenceField -Value $_ -Name 'moduleName') -ceq [string]$name
+            })
+        if ($matching.Count -eq 0) {
+            $problems.Add("live activation failed bundle '$name' is not represented in live RPC")
+            continue
+        }
+        foreach ($entry in $matching) {
+            if ([string](Get-EvidenceField -Value $entry -Name 'fiberPhase') -ceq 'active') {
+                $problems.Add("live activation failed bundle '$name' is active in live RPC")
+            }
+        }
+    }
+
+    $rawPathValue = [string](Get-EvidenceField -Value $document -Name 'rawEvidencePath')
+    $rawPath = $null
+    try { $rawPath = Assert-AutoUpgradePathWithin -Path $rawPathValue -Root $root } catch {
+        $problems.Add("live activation raw evidence path is outside this home: $($_.Exception.Message)")
+    }
+    if ($null -ne $rawPath) {
+        if (-not (Test-Path -LiteralPath $rawPath -PathType Leaf)) {
+            $problems.Add('live activation raw evidence is missing')
+        } elseif ((Get-FileHashHex -Path $rawPath) -cne [string](Get-EvidenceField -Value $document -Name 'rawEvidenceHash')) {
+            $problems.Add('live activation raw evidence hash does not match')
+        } else {
+            try {
+                $raw = Get-JsonFile -Path $rawPath
+                if ([int](Get-EvidenceField -Value $raw -Name 'schemaVersion') -ne 1 -or
+                    [string](Get-EvidenceField -Value $raw -Name 'kind') -cne 'live-activation-v1') {
+                    $problems.Add('live activation raw evidence schema/kind is not live-activation-v1')
+                }
+                foreach ($field in @('txnId', 'profile', 'candidateContentFingerprint', 'promotionHostIdentityDigest')) {
+                    if ([string](Get-EvidenceField -Value $raw -Name $field) -cne [string](Get-EvidenceField -Value $document -Name $field)) {
+                        $problems.Add("live activation raw evidence $field does not match the attestation")
+                    }
+                }
+                foreach ($section in @('hostDescriptor', 'artifactIdentity', 'activation')) {
+                    $rawSection = Get-EvidenceField -Value $raw -Name $section
+                    $mainSection = Get-EvidenceField -Value $document -Name $section
+                    if ((ConvertTo-CanonicalJson -Value $rawSection) -cne (ConvertTo-CanonicalJson -Value $mainSection)) {
+                        $problems.Add("live activation raw evidence $section does not match the attestation")
+                    }
+                }
+            } catch {
+                $problems.Add("live activation raw evidence is unreadable: $($_.Exception.Message)")
+            }
+        }
+    }
+    $parents = @(Get-EvidenceField -Value $document -Name 'parentAttestations')
+    if ($parents.Count -eq 0) {
+        $problems.Add('live activation evidence has no parent postcheck attestation')
+    } else {
+        foreach ($parent in $parents) {
+            $parentPath = [string](Get-EvidenceField -Value $parent -Name 'path')
+            $parentHash = [string](Get-EvidenceField -Value $parent -Name 'sha256')
+            if ([string]::IsNullOrWhiteSpace($parentPath) -or -not (Test-Path -LiteralPath $parentPath -PathType Leaf) -or
+                (Get-FileHashHex -Path $parentPath) -cne $parentHash) {
+                $problems.Add('live activation parent postcheck attestation is missing or changed')
+            }
+        }
+    }
+    return [pscustomobject]@{
+        ok        = ($problems.Count -eq 0)
+        problems  = $problems.ToArray()
+        reference = $reference
+        document  = $document
+    }
+}
+
 Export-ModuleMember -Function @(
     'Get-AutoUpgradeAttestationRoot'
     'Get-AutoUpgradeRecordDataRoot'
     'Write-AutoUpgradePostcheckAttestation'
+    'Write-AutoUpgradeLiveActivationAttestation'
     'Test-AutoUpgradePostcheckEvidence'
+    'Test-AutoUpgradeLiveActivationEvidence'
     'ConvertTo-ToolProbeEvidence'
     'ConvertTo-ToolProbePlan'
 )

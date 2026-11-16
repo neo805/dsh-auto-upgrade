@@ -1970,6 +1970,11 @@ function Resolve-AutoUpgradeHostDescriptor {
             if (Test-Path -LiteralPath $candidate -PathType Leaf) { $executable = $candidate; break }
         }
         if ([string]::IsNullOrWhiteSpace($executable)) {
+            if ($source -eq 'portable-runtime') {
+                # A portable packageRoot without its own shim cannot be paired with an ambient
+                # executable: that descriptor would mix two installations in one identity.
+                throw "host descriptor: portable runtime '$packageRoot' has no .bin/dsh shim; refusing ambient fallback"
+            }
             $command = Get-Command dsh -ErrorAction SilentlyContinue
             if ($null -ne $command -and $command.Source) { $executable = [string]$command.Source }
         }
