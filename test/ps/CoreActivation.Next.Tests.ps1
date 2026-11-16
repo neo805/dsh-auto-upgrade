@@ -71,7 +71,7 @@ function New-NextToolReport {
     $sceneA = [ordered]@{ hostIdentity = $HostA; candidateHash = $HashA }
     $sceneB = [ordered]@{ hostIdentity = $HostB; candidateHash = $HashB }
     return [ordered]@{
-        schemaVersion = 1; kind = 'tool-ab-v1'; suiteVersion = 5; completed = $true
+        schemaVersion = 2; kind = 'tool-ab-v2'; suiteVersion = 6; completed = $true
         sceneA = $sceneA; sceneB = $sceneB
         summary = [ordered]@{
             total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
@@ -82,6 +82,10 @@ function New-NextToolReport {
             warningReasons = @(); fixture = 'safe.txt'; durationMs = 1; durationMsA = 1; durationMsB = 1
             sceneA = $sceneA; sceneB = $sceneB
             arguments = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
+            outcomes = [ordered]@{
+                A = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                B = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+            }
         })
     }
 }
@@ -284,7 +288,7 @@ try {
         $fixture = New-NextPromotedCore -Name 'N81-COMMIT-NO-LIVE-ACTIVATION'
         $record = $fixture.Record
         Assert-Equal 'promoted' ([string]$record.phase) 'fixture: core transaction is promoted'
-        Assert-Equal 'tool-ab-v1' ([string]$fixture.ToolReport.kind) 'fixture: valid pre-change tool A/B exists'
+        Assert-Equal 'tool-ab-v2' ([string]$fixture.ToolReport.kind) 'fixture: valid pre-change tool A/B exists'
         Assert-True (@($record.attestations).Count -gt 0) 'fixture: live-candidate Postcheck attestation exists'
         Assert-Equal 0 @($record.attestations | Where-Object { [string]$_.kind -eq 'live-activation-v1' }).Count `
             'fixture: final live-activation-v1 evidence is deliberately absent'

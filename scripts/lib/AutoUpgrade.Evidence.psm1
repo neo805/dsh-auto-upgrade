@@ -12,12 +12,13 @@
 Set-StrictMode -Version Latest
 
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.ToolProbe.psm1')
 
 $script:AttestationSchemaVersion = 1
 $script:PostcheckSuiteId = 'boot-web-v1'
 $script:PostcheckSuiteVersion = 4
-$script:ToolProbeSuiteId = 'tool-ab-v1'
-$script:ToolProbeSuiteVersion = 5
+$script:ToolProbeSuiteId = 'tool-ab-v2'
+$script:ToolProbeSuiteVersion = 6
 $script:PostcheckScene = 'live-candidate'
 
 function Get-EvidenceField {
@@ -151,6 +152,137 @@ function Get-EvidenceToolArgumentsHash {
     return Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $Value) -Length 64
 }
 
+function ConvertTo-ToolProbeV2Evidence {
+    param([Parameter(Mandatory = $true)][object]$Report)
+    $sceneA = Get-EvidenceField -Value $Report -Name 'sceneA'
+    $sceneB = Get-EvidenceField -Value $Report -Name 'sceneB'
+    foreach ($pair in @(@('A', $sceneA), @('B', $sceneB))) {
+        $label = $pair[0]
+        $scene = $pair[1]
+        if ($null -eq $scene) { throw "postcheck tool probe report is missing scene$label" }
+        if ((Get-EvidenceField -Value $scene -Name 'hostIdentity') -isnot [string] -or
+            (Get-EvidenceField -Value $scene -Name 'candidateHash') -isnot [string] -or
+            [string]::IsNullOrWhiteSpace([string](Get-EvidenceField -Value $scene -Name 'hostIdentity')) -or
+            [string]::IsNullOrWhiteSpace([string](Get-EvidenceField -Value $scene -Name 'candidateHash'))) {
+            throw "postcheck tool probe report scene$label requires string hostIdentity and candidateHash"
+        }
+    }
+    $summary = Get-EvidenceField -Value $Report -Name 'summary'
+    if ($null -eq $summary) { throw 'postcheck tool probe report is missing its summary' }
+    $rawProbes = @(Get-EvidenceField -Value $Report -Name 'probes')
+    if ($rawProbes.Count -lt 1) { throw 'postcheck tool probe report contains no probes' }
+    $counts = [ordered]@{ regressions = 0; warnings = 0; preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0 }
+    $safeProbes = @()
+    foreach ($probe in $rawProbes) {
+        $id = [string](Get-EvidenceField -Value $probe -Name 'id')
+        $tool = [string](Get-EvidenceField -Value $probe -Name 'tool')
+        if ([string]::IsNullOrWhiteSpace($id) -or [string]::IsNullOrWhiteSpace($tool)) {
+            throw 'postcheck tool probe probe requires id and tool'
+        }
+        $rawOutcomes = Get-EvidenceField -Value $probe -Name 'outcomes'
+        if ($null -eq $rawOutcomes) { throw "postcheck tool probe '$id' is missing its A/B outcomes" }
+        $outcomeA = Get-ToolOutcomeSnapshot -Outcome (Get-EvidenceField -Value $rawOutcomes -Name 'A')
+        $outcomeB = Get-ToolOutcomeSnapshot -Outcome (Get-EvidenceField -Value $rawOutcomes -Name 'B')
+        $decision = Get-ToolDecision -OutcomeA $outcomeA -OutcomeB $outcomeB -Tool $tool -WarningMs 1000
+        $classification = [string](Get-EvidenceField -Value $probe -Name 'classification')
+        if ($classification -cne [string]$decision.classification) {
+            throw "postcheck tool probe '$id' classification '$classification' is not derived from its A/B outcomes ('$($decision.classification)')"
+        }
+        if ([string]$decision.classification -in @('regression', 'invalid-evidence')) {
+            throw "postcheck tool probe '$id' classification '$classification' vetoes promotion"
+        }
+        $probeSceneA = Get-EvidenceField -Value $probe -Name 'sceneA'
+        $probeSceneB = Get-EvidenceField -Value $probe -Name 'sceneB'
+        foreach ($pair in @(@('A', $probeSceneA, $sceneA), @('B', $probeSceneB, $sceneB))) {
+            $label = $pair[0]
+            $probeScene = $pair[1]
+            $reportScene = $pair[2]
+            if ($null -eq $probeScene) { throw "postcheck tool probe '$id' is missing its scene$label identity" }
+            if ([string](Get-EvidenceField -Value $probeScene -Name 'hostIdentity') -cne [string](Get-EvidenceField -Value $reportScene -Name 'hostIdentity') -or
+                [string](Get-EvidenceField -Value $probeScene -Name 'candidateHash') -cne [string](Get-EvidenceField -Value $reportScene -Name 'candidateHash')) {
+                throw "postcheck tool probe '$id' scene$label identity does not match the report"
+            }
+        }
+        $argumentsHash = [string](Get-EvidenceField -Value $probe -Name 'argumentsHash')
+        $rawArguments = Get-EvidenceField -Value $probe -Name 'arguments'
+        if ($null -eq $rawArguments) { $rawArguments = Get-EvidenceField -Value $probe -Name 'request' }
+        if ($null -ne $rawArguments) {
+            $computedHash = Get-EvidenceToolArgumentsHash -Value $rawArguments
+            if (-not [string]::IsNullOrWhiteSpace($argumentsHash) -and $argumentsHash -cne $computedHash) {
+                throw "postcheck tool probe '$id' argumentsHash does not match its arguments"
+            }
+            $argumentsHash = $computedHash
+        }
+        if ([string]::IsNullOrWhiteSpace($argumentsHash)) {
+            $argumentsHash = Get-ShortHash -Text '' -Length 64
+        }
+        if ($argumentsHash -notmatch '^[0-9a-f]{64}$') {
+            throw "postcheck tool probe '$id' requires a 64-hex argumentsHash"
+        }
+        switch ([string]$decision.classification) {
+            'warning' { $counts.warnings++ }
+            'pre-existing' { $counts.preExisting++ }
+            'official-absorption' { $counts.officialAbsorptions++ }
+        }
+        $safeProbes += [ordered]@{
+            id             = $id
+            tool           = $tool
+            classification = [string]$decision.classification
+            veto           = $false
+            warningReasons = @(Get-EvidenceField -Value $probe -Name 'warningReasons' | ForEach-Object { [string]$_ })
+            fixture        = [string](Get-EvidenceField -Value $probe -Name 'fixture')
+            argumentsHash  = $argumentsHash
+            sceneA         = [ordered]@{
+                hostIdentity  = [string](Get-EvidenceField -Value $probeSceneA -Name 'hostIdentity')
+                candidateHash = [string](Get-EvidenceField -Value $probeSceneA -Name 'candidateHash')
+            }
+            sceneB         = [ordered]@{
+                hostIdentity  = [string](Get-EvidenceField -Value $probeSceneB -Name 'hostIdentity')
+                candidateHash = [string](Get-EvidenceField -Value $probeSceneB -Name 'candidateHash')
+            }
+            durations      = [ordered]@{ A = [double]$outcomeA.durationMs; B = [double]$outcomeB.durationMs }
+            outcomes       = [ordered]@{ A = $outcomeA; B = $outcomeB }
+        }
+    }
+    foreach ($field in @('total', 'regressions', 'warnings', 'preExisting', 'officialAbsorptions', 'invalidEvidence')) {
+        $expected = if ($field -eq 'total') { $rawProbes.Count } else { [int]$counts[$field] }
+        $rawValue = Get-EvidenceField -Value $summary -Name $field
+        $parsed = 0
+        if (-not [int]::TryParse([string]$rawValue, [ref]$parsed) -or $parsed -ne $expected) {
+            throw "postcheck tool probe summary.$field '$rawValue' does not match the probes ($expected)"
+        }
+    }
+    $veto = [bool]($counts.regressions -gt 0 -or $counts.invalidEvidence -gt 0)
+    $rawVeto = Get-EvidenceField -Value $summary -Name 'veto'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $rawVeto)) { throw 'postcheck tool probe summary.veto must be a JSON boolean' }
+    if ($veto -or [bool]$rawVeto) { throw 'postcheck tool probe report vetoes promotion' }
+    $passed = Get-EvidenceField -Value $summary -Name 'passed'
+    if (-not (Test-AutoUpgradeJsonBoolean -Value $passed) -or -not [bool]$passed) { throw 'postcheck tool probe report is not passed' }
+    return [ordered]@{
+        schemaVersion = 2
+        kind          = 'tool-ab-v2'
+        sceneA        = [ordered]@{
+            hostIdentity  = [string](Get-EvidenceField -Value $sceneA -Name 'hostIdentity')
+            candidateHash = [string](Get-EvidenceField -Value $sceneA -Name 'candidateHash')
+        }
+        sceneB        = [ordered]@{
+            hostIdentity  = [string](Get-EvidenceField -Value $sceneB -Name 'hostIdentity')
+            candidateHash = [string](Get-EvidenceField -Value $sceneB -Name 'candidateHash')
+        }
+        summary       = [ordered]@{
+            total               = $rawProbes.Count
+            passed              = $true
+            veto                = $false
+            regressions         = 0
+            warnings            = [int]$counts.warnings
+            preExisting         = [int]$counts.preExisting
+            officialAbsorptions = [int]$counts.officialAbsorptions
+            invalidEvidence     = 0
+        }
+        probes        = @($safeProbes)
+    }
+}
+
 function ConvertTo-ToolProbeEvidence {
     <#
     .SYNOPSIS  Recompute and validate a tool A/B report from its probes, never its claims.
@@ -160,9 +292,13 @@ function ConvertTo-ToolProbeEvidence {
     the veto are recomputed from the probes and must equal the raw summary, so neither a green
     summary over a red probe nor a red summary over green probes can be laundered into evidence.
     #>
-    param([Parameter(Mandatory = $true)][object]$Report)
+    param([Parameter(Mandatory = $true)][object]$Report, [switch]$RequireV2)
     $kind = [string](Get-EvidenceField -Value $Report -Name 'kind')
-    if ($kind -ne 'tool-ab-v1') { throw "postcheck tool probe kind '$kind' is not tool-ab-v1" }
+    if ($kind -eq 'tool-ab-v2') { return ConvertTo-ToolProbeV2Evidence -Report $Report }
+    if ($RequireV2) {
+        throw "postcheck core evidence requires tool-ab-v2; legacy kind '$kind' is read-only"
+    }
+    if ($kind -ne 'tool-ab-v1') { throw "postcheck tool probe kind '$kind' is not tool-ab-v1 or tool-ab-v2" }
     $schemaValue = Get-EvidenceField -Value $Report -Name 'schemaVersion'
     if ($null -ne $schemaValue -and [string]$schemaValue -ne '1') {
         throw "postcheck tool probe schemaVersion '$schemaValue' is not 1"
@@ -340,10 +476,19 @@ function Write-AutoUpgradePostcheckAttestation {
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
     if ($RequireToolProbe -and $null -eq $ToolProbe) { throw 'postcheck tool probe report is required' }
     $toolProbeEvidence = $null
-    if ($null -ne $ToolProbe) { $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe }
-    $suiteId = if ($null -ne $toolProbeEvidence) { $script:ToolProbeSuiteId } else { $script:PostcheckSuiteId }
+    $isCoreRecord = (Get-AutoUpgradeTargetKind -TargetKind ([string](Get-EvidenceField -Value $Record -Name 'targetKind'))) -ceq 'core'
+    if ($null -ne $ToolProbe) {
+        $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe -RequireV2:$isCoreRecord
+    }
+    $toolSuiteId = if ($null -ne $toolProbeEvidence -and [int]$toolProbeEvidence.schemaVersion -eq 2) {
+        $script:ToolProbeSuiteId
+    } else {
+        'tool-ab-v1'
+    }
+    $toolSuiteVersion = if ($toolSuiteId -ceq 'tool-ab-v2') { $script:ToolProbeSuiteVersion } else { 5 }
+    $suiteId = if ($null -ne $toolProbeEvidence) { $toolSuiteId } else { $script:PostcheckSuiteId }
     $suiteVersion = if ($null -ne $toolProbeEvidence) {
-        $script:ToolProbeSuiteVersion
+        $toolSuiteVersion
     } elseif ($RequireHostProbe) {
         $script:PostcheckSuiteVersion
     } else {
@@ -592,7 +737,7 @@ function Test-AutoUpgradePostcheckEvidence {
     }
     $referenceSuiteId = [string]$reference.suiteId
     if ([string]$reference.status -cne 'passed' -or [string]$reference.scene -cne $Scene -or
-        $referenceSuiteId -notin @($script:PostcheckSuiteId, $script:ToolProbeSuiteId)) {
+        $referenceSuiteId -notin @($script:PostcheckSuiteId, $script:ToolProbeSuiteId, 'tool-ab-v1')) {
         $problems.Add("postcheck reference does not describe a passed $Scene postcheck attestation")
     }
     $document = $null
@@ -677,13 +822,13 @@ function Test-AutoUpgradePostcheckEvidence {
 
     $probeSuite = Get-EvidenceField -Value $document -Name 'probeSuite'
     $suiteId = [string](Get-EvidenceField -Value $probeSuite -Name 'id')
-    $isToolSuite = $suiteId -ceq $script:ToolProbeSuiteId
+    $isToolSuite = $suiteId -in @($script:ToolProbeSuiteId, 'tool-ab-v1')
     if ($suiteId -cne $script:PostcheckSuiteId -and -not $isToolSuite) {
-        $problems.Add("postcheck suite '$suiteId' is not $($script:PostcheckSuiteId) or $($script:ToolProbeSuiteId)")
+        $problems.Add("postcheck suite '$suiteId' is not $($script:PostcheckSuiteId), $($script:ToolProbeSuiteId), or tool-ab-v1")
     }
     $suiteVersionValue = Get-EvidenceField -Value $probeSuite -Name 'version'
     $suiteVersion = 0
-    $allowedVersions = if ($isToolSuite) { @($script:ToolProbeSuiteVersion) } else { @(3, $script:PostcheckSuiteVersion) }
+    $allowedVersions = if ($suiteId -ceq 'tool-ab-v1') { @(5) } elseif ($isToolSuite) { @($script:ToolProbeSuiteVersion) } else { @(3, $script:PostcheckSuiteVersion) }
     if (-not ($suiteVersionValue -is [int] -or $suiteVersionValue -is [long]) -or
         -not [int]::TryParse([string]$suiteVersionValue, [ref]$suiteVersion) -or
         $suiteVersion -notin $allowedVersions) {

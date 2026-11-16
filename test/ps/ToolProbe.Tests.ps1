@@ -208,7 +208,7 @@ try {
             tools = @('alpha')
             result = $null
             durationMs = 100
-            error = 'the same fixture failure in both scenes'
+            error = [ordered]@{ kind = 'business'; signature = 'the same fixture failure in both scenes' }
         }
     }
     $existingReport = Invoke-AutoUpgradeToolAbMatrix -Plan $existingPlan -ProbeRunner $existingRunner

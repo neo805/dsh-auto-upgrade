@@ -58,9 +58,9 @@ function New-ToolReport {
     $sceneA = [ordered]@{ hostIdentity = $HostA; candidateHash = $HashA }
     $sceneB = [ordered]@{ hostIdentity = $HostB; candidateHash = $HashB }
     return [ordered]@{
-        schemaVersion = 1
-        kind = 'tool-ab-v1'
-        suiteVersion = 5
+        schemaVersion = 2
+        kind = 'tool-ab-v2'
+        suiteVersion = 6
         completed = $true
         sceneA = $sceneA
         sceneB = $sceneB
@@ -73,6 +73,10 @@ function New-ToolReport {
             warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
             sceneA = $sceneA; sceneB = $sceneB
             arguments = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
+            outcomes = [ordered]@{
+                A = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                B = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+            }
         })
     }
 }
@@ -154,6 +158,23 @@ function Write-CoreAttestation {
     }
     $reference = Write-AutoUpgradePostcheckAttestation @parameters
     $Fixture.Record = Add-AutoUpgradeAttestationReference -Record $Fixture.Record -Reference $reference -JournalPath $Fixture.Journal
+    if ($WithToolAB) {
+        $activation = [ordered]@{
+            enabledBundles = @('demo-plugin')
+            failedBundles  = @()
+            finalHost      = [ordered]@{
+                pid = 4242; startedAt = '2026-11-15T00:11:00Z'; executable = [string]$Descriptor.executable
+                hostIdentityDigest = [string]$Fixture.Record.promotionHostIdentityDigest
+            }
+            liveRpc        = [ordered]@{
+                ok = $true; status = 'passed'
+                entries = @([ordered]@{ entryId = 'include:demo'; moduleName = 'demo-plugin'; enabled = $true; fiberPhase = 'active' })
+            }
+        }
+        $liveReference = Write-AutoUpgradeLiveActivationAttestation -Record $Fixture.Record -DshHome $Fixture.Home `
+            -HostDescriptor $Descriptor -Activation $activation -AttemptId "$AttemptId-live" -Now '2026-11-15T00:12:00Z'
+        $Fixture.Record = Add-AutoUpgradeAttestationReference -Record $Fixture.Record -Reference $liveReference -JournalPath $Fixture.Journal
+    }
     return $reference
 }
 

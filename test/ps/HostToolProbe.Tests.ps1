@@ -49,7 +49,7 @@ try {
     }
     $out = Join-Path $temp 'ab.json'
     $result = Invoke-AutoUpgradeHostToolAb -Plan $plan -SceneRunner $runner -OutPath $out
-    Assert-Equal 'tool-ab-v1' $result.kind 'M1: host transport emits the matrix kind'
+    Assert-Equal 'tool-ab-v2' $result.kind 'M1: host transport emits the matrix kind'
     Assert-Equal 1 $result.summary.total 'M1: one probe is compared'
     Assert-Equal $true $result.summary.passed 'M1: identical host results pass'
     Assert-Equal 'fixture.txt' $result.probes[0].fixture 'M1: fixture label survives the join'

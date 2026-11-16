@@ -83,12 +83,12 @@ function New-WebHostDescriptor {
     return [ordered]@{
         executable = $Executable
         version = $Version
-        source = 'web-host-lifecycle-fixture'
+        source = 'explicit-command'
         packageJson = Join-Path $live 'package.json'
         packageRoot = $live
-        nodeModulesRoot = Split-Path -Parent $live
-        node = 'C:\fixture\node.exe'
-        pnpm = 'C:\fixture\pnpm.cjs'
+        nodeModulesRoot = Split-Path -Parent (Split-Path -Parent $live)
+        node = ''
+        pnpm = ''
     }
 }
 
@@ -130,7 +130,7 @@ function New-VerifiedWebTransaction {
         hostIdentity = $safeBase
         hostIdentityDigest = $baseIdentityDigest
         toolProbe = [ordered]@{
-            schemaVersion = 1; kind = 'tool-ab-v1'; suiteVersion = 5; completed = $true
+            schemaVersion = 2; kind = 'tool-ab-v2'; suiteVersion = 6; completed = $true
             sceneA = $sceneA; sceneB = $sceneB
             summary = [ordered]@{ total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0; preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0 }
             probes = @([ordered]@{
@@ -138,6 +138,10 @@ function New-VerifiedWebTransaction {
                 warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
                 sceneA = $sceneA; sceneB = $sceneB
                 arguments = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
+                outcomes = [ordered]@{
+                    A = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                    B = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                }
             })
         }
     }
@@ -151,6 +155,20 @@ function New-VerifiedWebTransaction {
     # candidatePath and quarantinePath; rollback never guesses a "previous" directory.
     Invoke-Promote -Record $record -JournalPath $journal -HostDescriptor $baseDescriptor
     $record = Read-TransactionRecord -Path ([string]$record.recordPath)
+    $gate = [ordered]@{
+        gate = 'start'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0; note = $null
+        url = 'http://127.0.0.1:1'; status = 200; marker = $true; durationMs = 1; error = $null
+        hostExecutable = $liveCommand
+        hostProbe = [ordered]@{
+            schemaVersion = 1; kind = 'host-rpc'; ok = $true; status = 'passed'; endpoint = 'http://127.0.0.1:1'
+            durationMs = 1; entryCount = 1; activeCount = 1; error = $null
+            entries = @([ordered]@{ entryId = 'alpha-entry'; moduleName = 'alpha-plugin'; enabled = $true; fiberPhase = 'active' })
+        }
+    }
+    $postcheck = Write-AutoUpgradePostcheckAttestation -Record $record -DshHome $fixtureHome -Gate $gate `
+        -HostDescriptor $promotionDescriptor -AttemptId "$Name-postcheck" -Now '2026-11-15T00:10:00Z' `
+        -RequireToolProbe -ToolProbe $report.toolProbe
+    $record = Add-AutoUpgradeAttestationReference -Record $record -Reference $postcheck -JournalPath $journal
     return [pscustomobject]@{
         Name = $Name; Home = $fixtureHome; DataDir = $dataDir; Journal = $journal
         Record = $record; RecordPath = [string]$record.recordPath
@@ -207,7 +225,7 @@ try {
         -ConfigPath $candidateFixture.configPath -BaseVersion '1.0.0-old' -CandidateVersion '2.0.0-candidate'
     $candidateJob = Invoke-ControlledCandidateJob -Name 'CANDIDATE' -Transaction $candidateTransaction -ProfilePath $candidateFixture.profilePath
     if ($null -ne $candidateJob) {
-        Assert-Equal 'committed' $candidateJob.state 'candidate: healthy controlled activation is committed'
+        Assert-Equal 'committed' $candidateJob.state "candidate: healthy controlled activation is committed: $($candidateJob | ConvertTo-Json -Compress -Depth 12)"
     }
     $candidateStarts = @(Read-FakeStarts -FixtureHome $candidateFixture.home)
     Assert-True ($candidateStarts.Count -gt 0) 'candidate: controlled host actually started'

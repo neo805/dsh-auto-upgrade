@@ -2025,7 +2025,8 @@ function Get-AutoUpgradeToolAbCommitProblems {
         return $problems.ToArray()
     }
     try {
-        $safe = ConvertTo-ToolProbeEvidence -Report $tool
+        $requireV2 = (Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core'
+        $safe = ConvertTo-ToolProbeEvidence -Report $tool -RequireV2:$requireV2
     } catch {
         $problems.Add("verification report tool A/B matrix is invalid: $($_.Exception.Message)")
         return $problems.ToArray()
@@ -2105,9 +2106,10 @@ function Get-AutoUpgradeCommitPreflight {
                 foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
             } else {
                 $latestSuite = [string](Get-RecordField -Record $health.reference -Name 'suiteId')
-                if ($latestSuite -cne 'tool-ab-v1') {
+                $requiredSuite = if ($targetKind -eq 'core') { 'tool-ab-v2' } else { 'tool-ab-v1' }
+                if ($latestSuite -cne $requiredSuite) {
                     $evidenceOk = $false
-                    $problem = "commit requires tool-ab-v1 pre-change A/B evidence; latest live-candidate attestation is '$latestSuite'"
+                    $problem = "commit requires $requiredSuite pre-change A/B evidence; latest live-candidate attestation is '$latestSuite'"
                     $evidenceProblems.Add($problem); $problems.Add($problem)
                 }
                 $reportPath = [string](Get-RecordField -Record $Record -Name 'reportPath')

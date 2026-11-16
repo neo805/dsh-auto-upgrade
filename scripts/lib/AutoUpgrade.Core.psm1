@@ -1929,6 +1929,16 @@ function Resolve-AutoUpgradeHostDescriptor {
         $executable = Resolve-AutoUpgradeExecutableShim -Path $DshCommand
         $cursor = Split-Path -Parent $executable
         for ($i = 0; $i -lt 8 -and -not [string]::IsNullOrWhiteSpace($cursor); $i++) {
+            # A DSH checkout/package root can itself be the owning package. Accept it only
+            # when its manifest really names @deepseek-ai/dsh; an arbitrary package beside
+            # a shim must not be mistaken for a host installation.
+            $self = Join-Path $cursor 'package.json'
+            if (Test-Path -LiteralPath $self -PathType Leaf) {
+                try {
+                    $selfPackage = Get-JsonFile -Path $self
+                    if ([string]$selfPackage.name -ceq '@deepseek-ai/dsh') { $packageJson = $self; break }
+                } catch { }
+            }
             $direct = Join-Path $cursor '@deepseek-ai\dsh\package.json'
             if (Test-Path -LiteralPath $direct -PathType Leaf) { $packageJson = $direct; break }
             $nested = Join-Path $cursor 'node_modules\@deepseek-ai\dsh\package.json'

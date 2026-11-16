@@ -82,6 +82,113 @@ function Get-ToolOutcomeProblem {
     return $null
 }
 
+function Get-ToolStructuredError {
+    param([object]$Outcome)
+    $error = Get-ToolOptional -Object $Outcome -Name 'error'
+    if ($null -eq $error) { return $null }
+    if ($error -is [string]) {
+        return [ordered]@{ kind = 'exception'; signature = $error }
+    }
+    $kind = [string](Get-ToolOptional -Object $error -Name 'kind')
+    $signature = [string](Get-ToolOptional -Object $error -Name 'signature')
+    if ([string]::IsNullOrWhiteSpace($kind)) { return $null }
+    return [ordered]@{ kind = $kind; signature = $signature }
+}
+
+function Get-ToolOutcomeSnapshot {
+    <#
+    .SYNOPSIS  Freeze the minimum recomputable A/B outcome and reject malformed measurements.
+    #>
+    param([object]$Outcome)
+    if ($null -eq $Outcome) { throw 'tool A/B outcome is missing' }
+    $okValue = Get-ToolOptional -Object $Outcome -Name 'ok'
+    if ($okValue -isnot [bool]) { throw 'tool A/B outcome ok is not a boolean' }
+    $ok = [bool]$okValue
+    $errorValue = Get-ToolStructuredError -Outcome $Outcome
+    if (-not $ok -and $null -eq $errorValue) { throw 'failed tool A/B outcome is missing a structured error' }
+    $duration = Get-ToolOptional -Object $Outcome -Name 'durationMs'
+    if ($null -eq $duration) { $duration = 0 }
+    $durationNumber = 0.0
+    if (-not [double]::TryParse([string]$duration, [System.Globalization.NumberStyles]::Float,
+            [System.Globalization.CultureInfo]::InvariantCulture, [ref]$durationNumber) -or
+        [double]::IsNaN($durationNumber) -or [double]::IsInfinity($durationNumber) -or $durationNumber -lt 0) {
+        throw 'tool A/B outcome durationMs is invalid'
+    }
+    $shape = [string](Get-ToolOptional -Object $Outcome -Name 'resultShape')
+    if ([string]::IsNullOrWhiteSpace($shape)) {
+        $shape = Get-ToolResultShape -Value (Get-ToolOptional -Object $Outcome -Name 'result')
+    }
+    return [ordered]@{
+        ok          = $ok
+        error       = $errorValue
+        resultShape = $shape
+        durationMs  = $durationNumber
+    }
+}
+
+function Get-ToolDecision {
+    <#
+    .SYNOPSIS  Derive the only classification supported by two frozen outcomes.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$OutcomeA,
+        [Parameter(Mandatory = $true)]$OutcomeB,
+        [string]$Tool,
+        [AllowNull()][object[]]$ToolsA,
+        [AllowNull()][object[]]$ToolsB,
+        [AllowNull()]$Absorption,
+        [double]$WarningMs = 1000
+    )
+    $classification = 'pass'
+    $veto = $false
+    $reasons = [System.Collections.Generic.List[string]]::new()
+    $aError = $OutcomeA.error
+    $bError = $OutcomeB.error
+
+    if ($null -ne $ToolsA -and $null -ne $ToolsB) {
+        if ($ToolsA.Count -eq 0 -or $ToolsB.Count -eq 0) {
+            return [ordered]@{ classification = 'invalid-evidence'; veto = $true; reasons = @('empty-tools') }
+        }
+        if ($ToolsA -contains $Tool -and $ToolsB -notcontains $Tool) {
+            $absorbed = if ($null -eq $Absorption) { $null } else { [string](Get-ToolOptional -Object $Absorption -Name $Tool) }
+            if (-not [string]::IsNullOrWhiteSpace($absorbed) -and $ToolsB -contains $absorbed) {
+                return [ordered]@{ classification = 'official-absorption'; veto = $false; reasons = @('official-absorption') }
+            }
+            return [ordered]@{ classification = 'regression'; veto = $true; reasons = @('tool-disappeared') }
+        }
+    }
+
+    if (-not $OutcomeA.ok -and -not $OutcomeB.ok) {
+        if ($null -ne $aError -and $null -ne $bError -and
+            [string]$aError.kind -ceq [string]$bError.kind -and
+            [string]$aError.signature -ceq [string]$bError.signature -and
+            [string]$aError.kind -ceq 'business') {
+            $classification = 'pre-existing'
+            $reasons.Add('pre-existing-failure')
+        } else {
+            $classification = 'invalid-evidence'
+            $veto = $true
+            $reasons.Add('failure-signature')
+        }
+    } elseif ($OutcomeA.ok -and -not $OutcomeB.ok) {
+        $classification = 'regression'
+        $veto = $true
+        $signature = if ($null -eq $bError) { '' } else { [string]$bError.signature }
+        $reasons.Add($(if ($signature -match '(?i)timeout') { 'timeout' } else { 'new-error' }))
+    } elseif (-not $OutcomeA.ok -and $OutcomeB.ok) {
+        $classification = 'invalid-evidence'
+        $veto = $true
+        $reasons.Add('baseline-failure')
+    } else {
+        if ([string]$OutcomeA.resultShape -cne [string]$OutcomeB.resultShape) { $reasons.Add('schema') }
+        if ([double]$OutcomeB.durationMs -gt $WarningMs -and [double]$OutcomeB.durationMs -gt ([double]$OutcomeA.durationMs * 2)) {
+            $reasons.Add('duration')
+        }
+        if ($reasons.Count -gt 0) { $classification = 'warning' }
+    }
+    return [ordered]@{ classification = $classification; veto = $veto; reasons = @($reasons.ToArray()) }
+}
+
 function Get-ToolArgumentsHash {
     param([object]$Probe)
     $arguments = Get-ToolOptional -Object $Probe -Name 'request'
@@ -154,78 +261,36 @@ function Invoke-AutoUpgradeToolAbMatrix {
         $tool = [string](Get-ToolOptional -Object $probe -Name 'tool')
         $a = $outcomesA[$id]
         $b = $outcomesB[$id]
-        $aProblem = Get-ToolOutcomeProblem -Outcome $a
-        $bProblem = Get-ToolOutcomeProblem -Outcome $b
         $aTools = @(Get-ToolNameList -Value (Get-ToolOptional -Object $a -Name 'tools'))
         $bTools = @(Get-ToolNameList -Value (Get-ToolOptional -Object $b -Name 'tools'))
-        $aError = [string](Get-ToolOptional -Object $a -Name 'error')
-        $bError = [string](Get-ToolOptional -Object $b -Name 'error')
-        $aOk = [bool](Get-ToolOptional -Object $a -Name 'ok')
-        $bOk = [bool](Get-ToolOptional -Object $b -Name 'ok')
-        $classification = 'pass'
-        $veto = $false
-        $reasons = [System.Collections.Generic.List[string]]::new()
-
-        if (-not [string]::IsNullOrWhiteSpace($aProblem) -or -not [string]::IsNullOrWhiteSpace($bProblem)) {
-            $classification = 'invalid-evidence'
-            $veto = $true
-            $reasons.Add('malformed-outcome')
-        } elseif ((Test-ToolParseFailure -Outcome $a) -or (Test-ToolParseFailure -Outcome $b) -or $aTools.Count -eq 0 -or $bTools.Count -eq 0) {
-            $classification = 'invalid-evidence'
-            $veto = $true
-            $reasons.Add($(if ($aTools.Count -eq 0 -or $bTools.Count -eq 0) { 'empty-tools' } else { 'parse-failure' }))
-        } elseif ($aTools -contains $tool -and $bTools -notcontains $tool) {
-            $absorbed = [string](Get-ToolOptional -Object $absorption -Name $tool)
-            if (-not [string]::IsNullOrWhiteSpace($absorbed) -and $bTools -contains $absorbed) {
-                $classification = 'official-absorption'
-                $reasons.Add('official-absorption')
-            } else {
-                $classification = 'regression'
-                $veto = $true
-                $reasons.Add('tool-disappeared')
-            }
-        } elseif (-not $aOk -and -not $bOk) {
-            if (-not [string]::IsNullOrWhiteSpace($aError) -and $aError -eq $bError) {
-                $classification = 'pre-existing'
-                $reasons.Add('pre-existing-failure')
-            } else {
-                $classification = 'invalid-evidence'
-                $veto = $true
-                $reasons.Add('failure-signature')
-            }
-        } elseif ($aOk -and -not $bOk) {
-            $classification = 'regression'
-            $veto = $true
-            $reasons.Add($(if ($bError -match '(?i)timeout') { 'timeout' } else { 'new-error' }))
-        } elseif (-not $aOk -and $bOk) {
-            $classification = 'invalid-evidence'
-            $veto = $true
-            $reasons.Add('baseline-failure')
-        } else {
-            $shapeA = Get-ToolResultShape -Value (Get-ToolOptional -Object $a -Name 'result')
-            $shapeB = Get-ToolResultShape -Value (Get-ToolOptional -Object $b -Name 'result')
-            $durationA = [double](Get-ToolOptional -Object $a -Name 'durationMs')
-            $durationB = [double](Get-ToolOptional -Object $b -Name 'durationMs')
-            if ($shapeA -ne $shapeB) { $reasons.Add('schema') }
-            if ($durationB -gt [double]$warningMs -and $durationB -gt ($durationA * 2)) { $reasons.Add('duration') }
-            if ($reasons.Count -gt 0) { $classification = 'warning' }
+        $snapshotA = $null
+        $snapshotB = $null
+        $decision = $null
+        try {
+            $snapshotA = Get-ToolOutcomeSnapshot -Outcome $a
+            $snapshotB = Get-ToolOutcomeSnapshot -Outcome $b
+            $decision = Get-ToolDecision -OutcomeA $snapshotA -OutcomeB $snapshotB -Tool $tool `
+                -ToolsA $aTools -ToolsB $bTools -Absorption $absorption -WarningMs ([double]$warningMs)
+        } catch {
+            $decision = [ordered]@{ classification = 'invalid-evidence'; veto = $true; reasons = @('malformed-outcome') }
         }
 
         $results += [pscustomobject]@{
             id             = $id
             tool           = $tool
-            classification = $classification
-            veto           = $veto
-            warningReasons = @($reasons.ToArray())
+            classification = [string]$decision.classification
+            veto           = [bool]$decision.veto
+            warningReasons = @($decision.reasons)
             fixture        = [string](Get-ToolOptional -Object (Get-ToolOptional -Object $probe -Name 'request') -Name 'fixture')
             argumentsHash  = (Get-ToolArgumentsHash -Probe $probe)
             sceneA         = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneA -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneA -Name 'candidateHash') }
             sceneB         = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneB -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneB -Name 'candidateHash') }
-            durationMsA    = [double](Get-ToolOptional -Object $a -Name 'durationMs')
-            durationMsB    = [double](Get-ToolOptional -Object $b -Name 'durationMs')
+            durationMsA    = if ($null -eq $snapshotA) { 0 } else { [double]$snapshotA.durationMs }
+            durationMsB    = if ($null -eq $snapshotB) { 0 } else { [double]$snapshotB.durationMs }
+            outcomes       = [ordered]@{ A = $snapshotA; B = $snapshotB }
         }
         $summary.total++
-        switch ($classification) {
+        switch ([string]$decision.classification) {
             'regression' { $summary.regressions++; $summary.veto = $true }
             'warning' { $summary.warnings++ }
             'pre-existing' { $summary.preExisting++ }
@@ -235,8 +300,8 @@ function Invoke-AutoUpgradeToolAbMatrix {
     }
     $summary.passed = -not $summary.veto
     return [pscustomobject]@{
-        schemaVersion = 1
-        kind          = 'tool-ab-v1'
+        schemaVersion = 2
+        kind          = 'tool-ab-v2'
         sceneA        = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneA -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneA -Name 'candidateHash') }
         sceneB        = [pscustomobject]@{ hostIdentity = [string](Get-ToolOptional -Object $sceneB -Name 'hostIdentity'); candidateHash = [string](Get-ToolOptional -Object $sceneB -Name 'candidateHash') }
         summary       = [pscustomobject]$summary
@@ -244,4 +309,4 @@ function Invoke-AutoUpgradeToolAbMatrix {
     }
 }
 
-Export-ModuleMember -Function 'Invoke-AutoUpgradeToolAbMatrix'
+Export-ModuleMember -Function @('Invoke-AutoUpgradeToolAbMatrix', 'Get-ToolOutcomeSnapshot', 'Get-ToolDecision')
