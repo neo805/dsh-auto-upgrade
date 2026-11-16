@@ -312,11 +312,12 @@ try {
         if ($null -ne $result) {
             Assert-Equal 'committed' ([string](Get-NextOptional -Object $result -Name 'terminal')) 'source isolation: valid fixture otherwise reaches committed'
             $work = [string](Get-NextOptional -Object $result -Name 'work')
-            $links = if (-not [string]::IsNullOrWhiteSpace($work)) {
+            $links = @()
+            if (-not [string]::IsNullOrWhiteSpace($work)) {
                 $rehearsalProfile = Join-Path $work 'home\profiles\deskprep'
-                @(Get-NextReparseLinks -Path $rehearsalProfile)
-            } else { $null }
-            Assert-True ($null -ne $links -and @($links).Count -eq 0) "source isolation: result work path exists and rehearsal contains no junction/symlink/reparse point (found: $($links | ConvertTo-Json -Compress))"
+                $links = @(Get-NextReparseLinks -Path $rehearsalProfile)
+            }
+            Assert-True (-not [string]::IsNullOrWhiteSpace($work) -and @($links).Count -eq 0) "source isolation: result work path exists and rehearsal contains no junction/symlink/reparse point (found: $($links | ConvertTo-Json -Compress))"
         }
         Assert-Equal $beforeManifest (Get-NextTreeIdentity -Path (Join-Path $fixture.source 'package.json')) 'source isolation: manifest identity/hash is byte-identical'
         Assert-Equal $beforePatch (Get-NextTreeIdentity -Path (Join-Path $fixture.source 'cordis.patch.yml')) 'source isolation: patch identity/hash is byte-identical'

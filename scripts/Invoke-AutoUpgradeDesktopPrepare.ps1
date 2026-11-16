@@ -32,7 +32,7 @@ param(
     [string]$DshHome,
     [string]$Profile = 'desktop',
     [string]$PlanPath,
-    [ValidateRange(1, 10)][int]$BatchSize = 4,
+    [ValidateRange(1, 5)][int]$BatchSize = 4,
     [string]$OutputRoot
 )
 
@@ -50,6 +50,46 @@ function Get-PrepareOptional {
     $property = $Object.PSObject.Properties[$Name]
     if ($null -eq $property) { return $null }
     return $property.Value
+}
+
+function Get-PrepareTextHash {
+    param([AllowEmptyString()][string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [System.Convert]::ToHexString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-PrepareTreeIdentity {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $base = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $records = [System.Collections.Generic.List[string]]::new()
+    $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Force -Recurse)
+    foreach ($item in @($items | Sort-Object { $_.FullName.ToLowerInvariant() })) {
+        $full = [System.IO.Path]::GetFullPath($item.FullName)
+        $relative = if ($full.Length -eq $base.Length) { '.' } else { $full.Substring($base.Length).TrimStart('\', '/') -replace '\\', '/' }
+        $kind = if ($item.PSIsContainer) { 'directory' } else { 'file' }
+        $isReparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+        $linkType = if ($isReparse) { [string]$item.LinkType } else { '' }
+        $target = if ($isReparse) { @($item.Target) -join ';' } else { '' }
+        $fileHash = if (-not $item.PSIsContainer -and -not $isReparse) { (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+        $records.Add(($kind, $relative, $linkType, $target, $fileHash) -join '|')
+    }
+    return ($records -join "`n")
+}
+function Get-PrepareSourceIdentity {
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    $manifestPath = Join-Path $ProfilePath 'package.json'
+    $patchPath = Join-Path $ProfilePath 'cordis.patch.yml'
+    $manifest = Get-JsonFile -Path $manifestPath
+    $names = @($manifest.dsh.profile.bundles | ForEach-Object {
+            if ($_ -is [string]) { [string]$_ } else { [string]$_.path }
+        } | Sort-Object -CaseSensitive)
+    return [ordered]@{
+        manifestSha256    = Get-FileHashHex -Path $manifestPath
+        patchSha256       = if (Test-Path -LiteralPath $patchPath -PathType Leaf) { Get-FileHashHex -Path $patchPath } else { '' }
+        nodeModulesSha256 = Get-PrepareTextHash -Text (Get-PrepareTreeIdentity -Path (Join-Path $ProfilePath 'node_modules'))
+        rosterSha256      = Get-PrepareTextHash -Text (ConvertTo-Json -InputObject ([string[]]$names) -Compress)
+    }
 }
 
 if ([string]::IsNullOrWhiteSpace($DshHome)) {
@@ -77,6 +117,19 @@ $plan = Get-JsonFile -Path $PlanPath
 $planTerminal = [string](Get-PrepareOptional -Object $plan -Name 'terminal')
 if ($planTerminal -notin @('committed', 'committed-degraded')) { throw "desktop-prepare: rehearsal plan terminal state '$planTerminal' is not a prepared roster" }
 $targetCore = [string](Get-PrepareOptional -Object $plan -Name 'targetCoreVersion')
+
+# The plan proves the exact bytes that were rehearsed. Any live change after the rehearsal
+# invalidates that proof, including a patch, roster or transitive node_modules drift.
+$planSourceIdentity = Get-PrepareOptional -Object $plan -Name 'sourceIdentity'
+if ($null -eq $planSourceIdentity) { throw 'desktop-prepare: rehearsal plan has no sourceIdentity; re-run the rehearsal' }
+$liveSourceIdentity = Get-PrepareSourceIdentity -ProfilePath $profilePath
+foreach ($name in @('manifestSha256', 'patchSha256', 'nodeModulesSha256', 'rosterSha256')) {
+    $planned = [string](Get-PrepareOptional -Object $planSourceIdentity -Name $name)
+    if ([string]::IsNullOrWhiteSpace($planned)) { throw "desktop-prepare: rehearsal plan sourceIdentity.$name is missing" }
+    if ($planned -cne [string]$liveSourceIdentity[$name]) {
+        throw "desktop-prepare: live Desktop profile changed after the rehearsal ($name); re-run the rehearsal before writing a pending manifest"
+    }
+}
 
 # Map bundle names to loader entry ids using the rehearsal's own composed dump. The plan's
 # work dir is the isolated copy, and its dump is the exact config the rehearsal proved.
@@ -153,14 +206,15 @@ $pending = [pscustomobject][ordered]@{
     targetCoreVersion  = $targetCore
     rehearsalPlan      = $PlanPath
     rehearsalPlanSha256 = Get-FileHashHex -Path $PlanPath
+    rehearsalSourceIdentity = $planSourceIdentity
     orchestrationBundle = 'dsh-auto-upgrade'
     orchestratorStaysEnabled = $true
     preparationApplied = $false
     pluginVersions     = $pluginVersions
-    resumeProtocolStep0 = '若 preparationApplied=false（用户选择不预先停用）：不要执行全量停用，只把 incompatible[] 停用，其余插件按批次验证已启用状态；若 preparationApplied=true，则按 disable[] 复核后再逐批启用。'
+    resumeProtocolStep0 = '若 preparationApplied=false（用户选择不预先停用）：不要执行无差别停用，只把 incompatible[] 停用，其余插件按批次验证已启用状态；若 preparationApplied=true，则执行下一步的预停用清单后再逐批启用。'
     resumeProtocol     = @(
         '0. 版本锁定：只启用/保留 pluginVersions 记录的版本；发现已装版本与之不一致时，不要现场 install_bundle 升级，停下并报告 ATTENTION（现场换版本等于跳过预演，clearai 0.5.5→0.6.0 的 zod 冲突就是这样发生的）。',
-        '1. 读取本清单；先按 disable 列表把 entryId 停用（plugin_manager set_plugin enabled=false），这是新核心下的已知不兼容项。',
+        '1. 仅当 preparationApplied=true：按 disable 列表把 entryId 停用（plugin_manager set_plugin enabled=false）；preparationApplied=false 时不得执行这条无差别停用。',
         '2. 逐批启用：每批用 plugin_manager set_plugin enabled=true；随后 list_plugins，确认该批 entry 的 fiberPhase=active 且 enabled=true。',
         '3. 任一批失败：记录失败插件，停止后续批次，把已启用集合回退为上一批成功集合，报告 ATTENTION。',
         '4. 全部成功：写完成报告，列出启用集合、停用集合与不兼容原因。'

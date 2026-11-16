@@ -33,10 +33,11 @@ function ConvertTo-AutoUpgradeHostProbeEntry {
     $entryId = [string]$Entry.entryId
     if ([string]::IsNullOrWhiteSpace($entryId)) { return $null }
     return [ordered]@{
-        entryId    = $entryId
-        moduleName = [string]$Entry.moduleName
-        enabled    = [bool]$Entry.enabled
-        fiberPhase = [string]$Entry.fiberPhase
+        entryId          = $entryId
+        moduleName       = [string]$Entry.moduleName
+        enabled          = [bool]$Entry.enabled
+        enabledIsBoolean = $Entry.enabled -is [bool]
+        fiberPhase       = [string]$Entry.fiberPhase
     }
 }
 

@@ -68,6 +68,46 @@ Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Isolation.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.LoaderResolution.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Sandbox.psm1') -Force
 
+function Get-RehearseTextHash {
+    param([AllowEmptyString()][string]$Text)
+    $sha = [System.Security.Cryptography.SHA256]::Create()
+    try { return [System.Convert]::ToHexString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
+    finally { $sha.Dispose() }
+}
+function Get-RehearseTreeIdentity {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $base = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $records = [System.Collections.Generic.List[string]]::new()
+    $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Force -Recurse)
+    foreach ($item in @($items | Sort-Object { $_.FullName.ToLowerInvariant() })) {
+        $full = [System.IO.Path]::GetFullPath($item.FullName)
+        $relative = if ($full.Length -eq $base.Length) { '.' } else { $full.Substring($base.Length).TrimStart('\', '/') -replace '\\', '/' }
+        $kind = if ($item.PSIsContainer) { 'directory' } else { 'file' }
+        $isReparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+        $linkType = if ($isReparse) { [string]$item.LinkType } else { '' }
+        $target = if ($isReparse) { @($item.Target) -join ';' } else { '' }
+        $fileHash = if (-not $item.PSIsContainer -and -not $isReparse) { (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+        $records.Add(($kind, $relative, $linkType, $target, $fileHash) -join '|')
+    }
+    return ($records -join "`n")
+}
+function Get-RehearseSourceIdentity {
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+    $manifestPath = Join-Path $ProfilePath 'package.json'
+    $patchPath = Join-Path $ProfilePath 'cordis.patch.yml'
+    $manifest = Get-JsonFile -Path $manifestPath
+    $names = @($manifest.dsh.profile.bundles | ForEach-Object {
+            if ($_ -is [string]) { [string]$_ } else { [string]$_.path }
+        } | Sort-Object -CaseSensitive)
+    return [ordered]@{
+        manifestSha256    = Get-FileHashHex -Path $manifestPath
+        patchSha256       = if (Test-Path -LiteralPath $patchPath -PathType Leaf) { Get-FileHashHex -Path $patchPath } else { '' }
+        nodeModulesSha256 = Get-RehearseTextHash -Text (Get-RehearseTreeIdentity -Path (Join-Path $ProfilePath 'node_modules'))
+        rosterSha256      = Get-RehearseTextHash -Text (ConvertTo-Json -InputObject ([string[]]$names) -Compress)
+    }
+}
+
 function Resolve-RehearseHome {
     param([string]$Requested)
     if (-not [string]::IsNullOrWhiteSpace($Requested)) { return [System.IO.Path]::GetFullPath($Requested) }
@@ -233,7 +273,9 @@ $originalPatch = Join-Path $work 'cordis.patch.yml.original'
 if (Test-Path -LiteralPath (Join-Path $profilePath 'cordis.patch.yml') -PathType Leaf) { Copy-Item -LiteralPath (Join-Path $profilePath 'cordis.patch.yml') -Destination $originalPatch -Force }
 $sourceModules = Join-Path $sourceProfilePath 'node_modules'
 if (-not (Test-Path -LiteralPath $sourceModules -PathType Container)) { throw "rehearsal: source profile has no node_modules at $sourceModules" }
-$null = New-Item -ItemType Junction -Path (Join-Path $profilePath 'node_modules') -Target $sourceModules
+$sourceIdentityBefore = Get-RehearseSourceIdentity -ProfilePath $sourceProfilePath
+# Copy the tree; a junction would let the rehearsal host write through to the live profile.
+Copy-Item -LiteralPath $sourceModules -Destination (Join-Path $profilePath 'node_modules') -Recurse -Force
 Set-Content -LiteralPath (Join-Path $work 'README.txt') -Value @(
     "Isolated roster rehearsal for profile '$SourceProfile' -> '$Profile'."
     "Source profile was only read. This copy and its logs/plan are evidence."
@@ -288,11 +330,24 @@ $commitSet = {
     Add-Content -LiteralPath $hostLog -Value ("commit phase={0} enabled={1} disabledIds={2}" -f $State.phase, (@($State.enabledBundles) -join ','), (@($result.disabledEntryIds) -join ','))
     return [pscustomobject]@{ ok = $true; disabledEntryIds = @($result.disabledEntryIds); previousText = $result.previousText }
 }
+$script:rehearsalInfrastructureError = $null
 $probeHost = {
     param([hashtable]$State)
-    if ($null -eq $script:hostState) { return [pscustomobject]@{ ok = $false; entryCount = 0; activeCount = 0; failedBundles = @($State.enabledBundles); error = 'rehearsal: probe called without a live host' } }
+    if ($null -eq $script:hostState) {
+        $script:rehearsalInfrastructureError = 'rehearsal: probe called without a live host'
+        return [pscustomobject]@{ ok = $false; entryCount = 0; activeCount = 0; failedBundles = @(); error = $script:rehearsalInfrastructureError }
+    }
     $probe = Invoke-AutoUpgradeHostRpcProbe -Url $script:hostState.url -TimeoutSeconds $ProbeTimeoutSeconds
-    $active = @($probe.entries | Where-Object { [bool]$_.enabled -and ([string]$_.fiberPhase -in @('active', '')) } | ForEach-Object { [string]$_.moduleName })
+    if (-not [bool]$probe.ok -or [int]$probe.entryCount -eq 0) {
+        # No per-plugin evidence exists when the transport/RPC itself failed. Attributing the
+        # whole enabled set would turn an infrastructure outage into plugin failures.
+        $script:rehearsalInfrastructureError = "rehearsal: host RPC is unavailable: $($probe.error)"
+        Add-Content -LiteralPath $hostLog -Value ("probe phase={0} infrastructure-failure: {1}" -f $State.phase, $script:rehearsalInfrastructureError)
+        return [pscustomobject]@{ ok = $false; entryCount = [int]$probe.entryCount; activeCount = 0; failedBundles = @(); entries = @(); error = $script:rehearsalInfrastructureError }
+    }
+    $active = @($probe.entries | Where-Object {
+            ($_.enabledIsBoolean -eq $true) -and $_.enabled -eq $true -and ([string]$_.fiberPhase) -ceq 'active'
+        } | ForEach-Object { [string]$_.moduleName })
     $missing = [System.Collections.Generic.List[string]]::new()
     foreach ($name in @($State.enabledBundles)) {
         if ($active -notcontains [string]$name) { $missing.Add([string]$name) }
@@ -351,6 +406,13 @@ if ($null -ne $sessionSmoke -and -not [bool]$sessionSmoke.ok) {
     $reason = 'PRESET_SESSION_FAILED'
     $errorText = "session smoke failed: $($sessionSmoke.error)"
 }
+if ($null -ne $script:rehearsalInfrastructureError) {
+    $terminal = 'attention'
+    $reason = 'PROBE_INFRASTRUCTURE_FAILED'
+    $committed = @()
+    $failed = @()
+    $errorText = [string]$script:rehearsalInfrastructureError
+}
 
 $externalState = $null
 try {
@@ -365,6 +427,18 @@ try {
     $terminal = 'attention'
     $reason = 'EXTERNAL_STATE_UNVERIFIED'
     $errorText = "production daemon state could not be compared: $($_.Exception.Message)"
+}
+
+$sourceIdentityAfter = Get-RehearseSourceIdentity -ProfilePath $sourceProfilePath
+foreach ($name in @('manifestSha256', 'patchSha256', 'nodeModulesSha256', 'rosterSha256')) {
+    if ([string]$sourceIdentityBefore[$name] -cne [string]$sourceIdentityAfter[$name]) {
+        $terminal = 'attention'
+        $reason = 'SOURCE_PROFILE_DRIFT'
+        $committed = @()
+        $failed = @()
+        $errorText = "rehearsal source profile changed during the run: $name"
+        break
+    }
 }
 
 $planBundles = [System.Collections.Generic.List[object]]::new()
@@ -409,6 +483,7 @@ $plan = [pscustomobject][ordered]@{
     workDirectory        = $work
     isolatedHome         = $rehearsalHome
     sourceProfilePath    = $sourceProfilePath
+    sourceIdentity       = [pscustomobject]$sourceIdentityBefore
     targetCoreVersion    = [string]$core.version
     targetCorePath       = [string]$core.path
     node                 = $node

@@ -387,7 +387,7 @@ function Invoke-NextResume {
         $arguments.Add('-Profile'); $arguments.Add('desktop'); $arguments.Add('-PendingPath'); $arguments.Add($Fixture.pending)
         $arguments.Add('-AdapterPath'); $arguments.Add($adapterPath); $arguments.Add('-RecordPath'); $arguments.Add($Fixture.record)
         if ($Resume) { $arguments.Add('-Resume') }
-        if ($null -ne $ExpectedRevision) { $arguments.Add('-ExpectedRevision'); $arguments.Add([string]$ExpectedRevision.Value) }
+        if ($null -ne $ExpectedRevision) { $arguments.Add('-ExpectedRevision'); $arguments.Add([string][long]$ExpectedRevision) }
         return Invoke-Script -Arguments @($arguments.ToArray())
     } finally {
         $env:FAKE_DESKTOP_RESUME_CONTROL = $saved.control
@@ -446,7 +446,7 @@ try {
         $begin = Invoke-NextResume -Fixture $fixture
         $beginResult = Assert-NextResultPresent -Run $begin -Name 'begin'
         if ($null -eq $beginResult) { return }
-        Assert-Equal 'awaiting-restart' (Get-NextResultState -Result $beginResult) 'begin: persists pending then waits for the user restart without probing'
+        Assert-Equal 'awaiting-restart' (Get-NextResultState -Result $beginResult) "begin: persists pending then waits for the user restart without probing (result: $($beginResult | ConvertTo-Json -Depth 8 -Compress))"
         $record = Read-NextRecord -Fixture $fixture
         Assert-True ($null -ne $record) 'begin: desktop resume record exists'
         if ($null -eq $record) { return }

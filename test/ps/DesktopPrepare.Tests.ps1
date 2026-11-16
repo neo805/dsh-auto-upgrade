@@ -44,6 +44,8 @@ $patchHash = (Get-FileHash -LiteralPath (Join-Path $profileDir 'cordis.patch.yml
   name: 'dsh-auto-upgrade'
 '@ | Set-Content -LiteralPath (Join-Path $rehearsalWork 'dump.stdout.log') -Encoding UTF8
 
+$roster = @('@deepseek-ai/dsh-base', 'alpha-plugin', 'beta-plugin', 'incompat-plugin', 'dsh-auto-upgrade') | Sort-Object -CaseSensitive
+$rosterHash = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes((ConvertTo-Json -InputObject ([string[]]$roster) -Compress)))).ToLowerInvariant()
 $plan = [ordered]@{
     schemaVersion = 1
     kind = 'desktop-roster-rehearsal'
@@ -51,6 +53,12 @@ $plan = [ordered]@{
     targetCoreVersion = '0.2.2-rc.3'
     sourceProfile = 'desktop'
     workDirectory = $rehearsalWork
+    sourceIdentity = [ordered]@{
+        manifestSha256    = $packageHash.ToLowerInvariant()
+        patchSha256       = $patchHash.ToLowerInvariant()
+        nodeModulesSha256 = [System.Convert]::ToHexString([System.Security.Cryptography.SHA256]::HashData([System.Text.Encoding]::UTF8.GetBytes('<absent>'))).ToLowerInvariant()
+        rosterSha256      = $rosterHash
+    }
     bundles = @(
         [ordered]@{ name = 'alpha-plugin'; version = '1.0.0'; decision = 'enable'; reason = 'verified' }
         [ordered]@{ name = 'beta-plugin'; version = '2.0.0'; decision = 'enable'; reason = 'verified' }
