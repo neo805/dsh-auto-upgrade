@@ -1,4 +1,4 @@
-# M1 fixture transport contract: the CLI must produce a reviewable tool-ab-v1
+# M1 fixture transport contract: the CLI must produce a reviewable tool-ab-v2
 # report from relative fixture names, fail closed on unsafe/missing evidence, and
 # never leak scene secrets or local absolute paths.
 # Run: pwsh -File test/ps/ToolProbeCli.Tests.ps1
@@ -51,7 +51,7 @@ try {
     Assert-Equal 0 $pass.Code 'pass: exit 0'
     Assert-True (Test-Path -LiteralPath $passOut) 'pass: report exists'
     $passReport = Get-Content -LiteralPath $passOut -Raw | ConvertFrom-Json
-    Assert-Equal 'tool-ab-v1' $passReport.kind 'pass: report kind'
+    Assert-Equal 'tool-ab-v2' $passReport.kind 'pass: report kind'
     Assert-Equal 'fixture' $passReport.transport 'pass: fixture transport is labelled'
     Assert-Equal $true $passReport.summary.passed 'pass: summary passed'
     Assert-Equal 1 $passReport.summary.total 'pass: one probe'

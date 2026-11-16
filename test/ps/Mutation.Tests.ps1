@@ -30,8 +30,11 @@ function Invoke-MutationTest {
         [System.IO.File]::WriteAllText($path, $text)
     }
     $testPath = Join-Path $root (Join-Path 'test\ps' $TestFile)
-    $output = & pwsh -NoProfile -File $testPath 2>&1 | Out-String
-    $code = $LASTEXITCODE
+    # Use independent file captures instead of a pipeline. A mutation that leaves a fake
+    # host alive can inherit the pipe handle and keep Out-String waiting forever.
+    $run = Invoke-Script -Arguments @($testPath)
+    $code = $run.code
+    $output = $run.text
     Assert-True ($code -ne 0) "mutation/${Name}: guarded test turns red"
     Assert-Match $output $FailurePattern "mutation/${Name}: failure is in the expected suite"
     Remove-Item -Recurse -Force $root -ErrorAction SilentlyContinue

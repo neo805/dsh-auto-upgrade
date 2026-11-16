@@ -48,7 +48,8 @@ function New-TestToolProbeMatrix {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$LivePath,
-        [string]$HostIdentity = 'fixture-host'
+        [string]$HostIdentity = 'fixture-host',
+        [switch]$V2
     )
     $hashA = 'fixture-live-content'
     if (Get-Command Get-ProfileContentFingerprint -ErrorAction SilentlyContinue) {
@@ -61,12 +62,23 @@ function New-TestToolProbeMatrix {
         warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
         sceneA = $sceneA; sceneB = $sceneB; arguments = [ordered]@{ fixture = 'safe.txt' }
     }
+    $summary = [ordered]@{
+        total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
+        preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
+    }
+    if ($V2) {
+        $probe.outcomes = [ordered]@{
+            A = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+            B = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+        }
+        return [ordered]@{
+            schemaVersion = 2; kind = 'tool-ab-v2'; suiteVersion = 6; completed = $true
+            sceneA = $sceneA; sceneB = $sceneB; summary = $summary; probes = @($probe)
+        }
+    }
     return [ordered]@{
         schemaVersion = 1; kind = 'tool-ab-v1'; sceneA = $sceneA; sceneB = $sceneB
-        summary = [ordered]@{
-            total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
-            preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
-        }
+        summary = $summary
         probes = @($probe)
     }
 }
