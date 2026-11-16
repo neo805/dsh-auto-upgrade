@@ -485,28 +485,35 @@ function Add-ManagedText {
     }
 
     $lineKey = "${Name}LineCarry"
-    $combined = [string]$state[$lineKey] + $Text
-    $parts = $combined -split "`n"
-    $lastIndex = $parts.Count - 1
-    # Check every complete logical line and the trailing carry in characters. Testing the
-    # combined buffer for "contains any newline" let an over-limit line pass whenever the
-    # chunk that crossed the threshold also contained its terminator.
-    for ($i = 0; $i -lt $lastIndex; $i++) {
-        if ($parts[$i].Length -gt $script:MaxCaptureLineChars) {
+    # Scan only the new chunk and keep the incomplete line in a mutable builder. Splitting
+    # the accumulated carry on every chunk made a 1 MiB line quadratic in both divides and
+    # string concatenations, even though the logical result was correct.
+    $carry = $state[$lineKey]
+    if ($carry -isnot [System.Text.StringBuilder]) {
+        $carry = [System.Text.StringBuilder]::new([string]$carry)
+        $state[$lineKey] = $carry
+    }
+    $offset = 0
+    while ($offset -lt $Text.Length) {
+        $newline = $Text.IndexOf("`n", $offset)
+        if ($newline -lt 0) {
+            $null = $carry.Append($Text.Substring($offset))
+            break
+        }
+        $null = $carry.Append($Text.Substring($offset, $newline - $offset))
+        if ($carry.Length -gt $script:MaxCaptureLineChars) {
             $state.CaptureError = "${Name} output line exceeded the $($script:MaxCaptureLineChars)-character capture limit"
-            $state[$lineKey] = ''
+            $null = $carry.Clear()
             return
         }
+        Add-ManagedLine -Managed $Managed -Name $Name -Line $carry.ToString()
+        $null = $carry.Clear()
+        $offset = $newline + 1
     }
-    if ($parts[$lastIndex].Length -gt $script:MaxCaptureLineChars) {
+    if ($carry.Length -gt $script:MaxCaptureLineChars) {
         $state.CaptureError = "${Name} output line exceeded the $($script:MaxCaptureLineChars)-character capture limit"
-        $state[$lineKey] = ''
-        return
+        $null = $carry.Clear()
     }
-    for ($i = 0; $i -lt $lastIndex; $i++) {
-        Add-ManagedLine -Managed $Managed -Name $Name -Line $parts[$i]
-    }
-    $state[$lineKey] = [string]$parts[$lastIndex]
 }
 
 function Complete-ManagedTextStream {

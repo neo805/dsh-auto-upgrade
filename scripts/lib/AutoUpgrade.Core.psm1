@@ -1207,19 +1207,16 @@ function ConvertTo-SemVer {
     }
 }
 
-function Compare-SemVer {
+function Compare-SemVerValues {
     <#
-    .SYNOPSIS  -1 / 0 / 1, semver precedence (prerelease < release, numeric identifiers compared numerically).
+    .SYNOPSIS  Compare two already parsed SemVer values without reparsing either side.
     #>
     param(
-        [Parameter(Mandatory = $true)][string]$Left,
-        [Parameter(Mandatory = $true)][string]$Right
+        [Parameter(Mandatory = $true)]$Left,
+        [Parameter(Mandatory = $true)]$Right
     )
-    $a = ConvertTo-SemVer -Version $Left
-    $b = ConvertTo-SemVer -Version $Right
-    if ($null -eq $a -or $null -eq $b) {
-        throw "Compare-SemVer: unparsable version ('$Left' vs '$Right')"
-    }
+    $a = $Left
+    $b = $Right
     foreach ($field in 'Major', 'Minor', 'Patch') {
         if ($a.$field -ne $b.$field) { return [Math]::Sign($a.$field - $b.$field) }
     }
@@ -1253,6 +1250,22 @@ function Compare-SemVer {
         if ($c -ne 0) { return $c }
     }
     return 0
+}
+
+function Compare-SemVer {
+    <#
+    .SYNOPSIS  -1 / 0 / 1, semver precedence (prerelease < release, numeric identifiers compared numerically).
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Left,
+        [Parameter(Mandatory = $true)][string]$Right
+    )
+    $a = ConvertTo-SemVer -Version $Left
+    $b = ConvertTo-SemVer -Version $Right
+    if ($null -eq $a -or $null -eq $b) {
+        throw "Compare-SemVer: unparsable version ('$Left' vs '$Right')"
+    }
+    return Compare-SemVerValues -Left $a -Right $b
 }
 
 function Get-SemVerPartial {
@@ -1323,8 +1336,18 @@ function New-SemVerComparator {
 }
 
 function Test-SemVerComparator {
-    param([string]$Version, $Comparator)
-    $c = Compare-SemVer -Left $Version -Right $Comparator.target
+    param(
+        [string]$Version,
+        $Comparator,
+        $ParsedVersion = $null,
+        $ParsedTarget = $null
+    )
+    if ($null -eq $ParsedVersion) { $ParsedVersion = ConvertTo-SemVer -Version $Version }
+    if ($null -eq $ParsedTarget) { $ParsedTarget = ConvertTo-SemVer -Version ([string]$Comparator.target) }
+    if ($null -eq $ParsedVersion -or $null -eq $ParsedTarget) {
+        throw "Test-SemVerComparator: unparsable version ('$Version' vs '$($Comparator.target)')"
+    }
+    $c = Compare-SemVerValues -Left $ParsedVersion -Right $ParsedTarget
     $result = switch ($Comparator.op) {
         '>=' { $c -ge 0 }
         '<=' { $c -le 0 }
@@ -1508,11 +1531,20 @@ function Test-SemVerRange {
         [Parameter(Mandatory = $true)][string]$Version,
         [Parameter(Mandatory = $true)][AllowEmptyString()][string]$Range
     )
-    if ($null -eq (ConvertTo-SemVer -Version $Version)) { throw "semver: unparsable version '$Version'" }
+    $parsedVersion = ConvertTo-SemVer -Version $Version
+    if ($null -eq $parsedVersion) { throw "semver: unparsable version '$Version'" }
+    $targetCache = @{}
     foreach ($alternative in (Get-SemVerRangeAlternatives -Range $Range)) {
         $ok = $true
         foreach ($comparator in $alternative.comparators) {
-            if (-not (Test-SemVerComparator -Version $Version -Comparator $comparator)) {
+            $target = [string]$comparator.target
+            $parsedTarget = $targetCache[$target]
+            if ($null -eq $parsedTarget) {
+                $parsedTarget = ConvertTo-SemVer -Version $target
+                $targetCache[$target] = $parsedTarget
+            }
+            if (-not (Test-SemVerComparator -Version $Version -Comparator $comparator `
+                        -ParsedVersion $parsedVersion -ParsedTarget $parsedTarget)) {
                 $ok = $false
                 break
             }
@@ -1584,7 +1616,7 @@ function Get-NextJournalSequence {
     param([Parameter(Mandatory = $true)][string]$Path)
     $seq = 1
     if (Test-Path -LiteralPath $Path) {
-        $lines = [System.IO.File]::ReadAllLines($Path, $script:Utf8NoBom)
+        $lines = [System.IO.File]::ReadLines($Path, $script:Utf8NoBom)
         $maxSeq = 0
         $validSeq = $false
         $nonEmpty = 0
@@ -1680,7 +1712,7 @@ function Read-Journal {
 
     $entries = [System.Collections.Generic.List[object]]::new()
     $corrupted = 0
-    foreach ($line in [System.IO.File]::ReadAllLines($Path, $script:Utf8NoBom)) {
+    foreach ($line in [System.IO.File]::ReadLines($Path, $script:Utf8NoBom)) {
         if ([string]::IsNullOrWhiteSpace($line)) { continue }
         try {
             $obj = $line | ConvertFrom-Json -AsHashtable

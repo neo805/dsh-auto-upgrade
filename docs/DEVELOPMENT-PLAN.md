@@ -6,13 +6,14 @@
 > 当前施工版本为 `0.1.5-agent.4`，后续可由 agent
 > 按协作规范自由递增 agent 序号。出品人明确指示 push 时，第 3 位 +1、agent 重置为 0。
 >
-> 施工进展：N8.0–N8.6 已实现并通过各自测试。N8.1 core 激活 89/89，既有 Transaction、
+> 施工进展：N8.0–N8.7 已实现并通过各自测试。N8.1 core 激活 89/89，既有 Transaction、
 > WebHostAdapter、Core、Supervisor recovery/live/process 回归全绿；N8.2 HostProbe 隔离失败
 > 零 root 调用；N8.3 DesktopSafety 66/66，N8.4 DesktopResume 111/111；N8.5 EvidenceDurability
 > 17/17，Scan 保持 closed-unverified 提醒且同毫秒 attestation 不再覆盖；N8.6 ToolOutcomeEvidence
-> 36/36，core Commit 只接受保留 A/B outcome 的 tool-ab-v2，v1 仅可历史读取。N8.1 仍需在最终
-> Web 实机验收中证明 Supervisor 与 Transaction 的端到端终态一致；N8.4 的 Electron 适配器只在
-> 显式 opt-in 的真实续测中使用，仓库测试仅用 fake adapter。
+> 36/36，core Commit 只接受保留 A/B outcome 的 tool-ab-v2，v1 仅可历史读取；N8.7
+> Efficiency.Next 46/46，SemVer 每操作数单次解析、journal 流式读取、capture 线性扫描与拼接。
+> N8.1 仍需在最终 Web 实机验收中证明 Supervisor 与 Transaction 的端到端终态一致；N8.4 的
+> Electron 适配器只在显式 opt-in 的真实续测中使用，仓库测试仅用 fake adapter。
 
 ## 1. 本轮审查结论
 
