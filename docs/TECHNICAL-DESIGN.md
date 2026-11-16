@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文以当前代码 `0.1.5-rc.3` 为实现基线；下一施工版本起采用 `X.X.X-agent.X`。
+> 本文以当前代码 `0.1.5-agent.4` 为实现基线；施工版本采用 `X.X.X-agent.X`。
 > 已交付机制与当前缺口分开记录，不把历史红灯继续当作现行缺陷；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -396,8 +396,8 @@ pwsh -File test/ps/Run-All.ps1
   到源 profile 的可写 junction 并收紧 active/RPC 语义，N8.4 再增加 durable resume 记录和
   kill/resume 测试；真实 Electron 操作始终需要独立 opt-in。
 - `WebLive.Acceptance.ps1` 等真实宿主测试保持独立 opt-in，必须同时提供显式开关和隔离
-  `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本仍是
-  `0.1.5-rc.3`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
+  `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本是
+  `0.1.5-agent.4`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
 
 - 真实演练：本地构建的 `0.2.2-rc.3` 候选 `core-20261113215829-30c8f2`（ambient 宿主仍为
   `0.2.2-rc.2`）的 16 个可隔离 bundle 在 baseline、3 个批次和 final 中全部通过，

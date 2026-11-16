@@ -4,6 +4,23 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-agent.X` for new entries, with the rules in [COLLABORATION.md](COLLABORATION.md); historical rc entries are unchanged.
 
+## [0.1.5-agent.4] - 2026-11-16
+
+Agent-channel migration and N8 execution baseline. The project version now uses the
+`X.X.X-agent.X` channel defined in [COLLABORATION.md](COLLABORATION.md); the last rc
+release and every historical rc artifact remain unchanged for compatibility.
+
+### Added
+
+- N8 execution plan and test-first red baselines for core final activation evidence,
+  HostProbe isolation, Desktop safety/resume, evidence durability, tool-ab-v2,
+  bounded efficiency changes and test-runner timeouts.
+
+### Changed
+
+- Project versioning uses free numeric agent increments for agent work; an
+  producer-approved push increments the third component and resets the agent suffix.
+
 ## [0.1.5-rc.3] - 2026-11-16
 
 Daemon-isolation and readiness fix after the second real acceptance. Upgrading

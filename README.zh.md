@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-rc.3`（就绪覆盖度修复：预演现在还会把 preset/loader 名称逐个按目标核心的 exports 解析，并真的创建一个模型会话，因此“插件全 active 但预设组合失败”的清单不会再被判为就绪；Desktop 本体升级仍由用户点击应用更新完成。沿革：`0.1.4-rc.1` 是模型投递 Web 会话验收过的构建，`0.1.4-rc.2` 是其文档定稿包，`0.1.4-rc.3` 是 live 路径收口包；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。Web 实机验收已完成，包括隔离真实宿主的 live 验收（`WebLive.Acceptance.ps1 -RealWeb`，committed 并落盘最终宿主证据）。Desktop 准备已交付：插件用隔离预演验证 Desktop 清单在目标核心下的可启用性，产出 `desktop-upgrade-pending.json` 与根级提醒；你点击应用更新。重启后的 durable resume 是 N8.4，当前不能称为已完成的执行器。第一次真实 Desktop 验收暴露了缺口：本体升级完成、清单也收敛了，但一份从 `0.2.1-rc.2` 冻结拷贝的 `preset-cordis` 覆盖层仍写着 `@deepseek-ai/dsh-tool-subagent-control/list-agents`，而 `0.2.2-rc.3` 已不再导出该子路径，导致所有插件 fiber 显示 active、新会话却起不来。本包补齐：加载器名称静态解析（preset 级引用阻断）、真实 `session/create` 冒烟、以及锁定预演版本的续测协议。`0.1.5-rc.3` 关闭了第二次真实验收暴露的问题：候选启动与生产守护进程共享状态，`billion-context` 0.1.215 预演把生产 0.1.214 代理轮换掉约 36 秒；现在每个提交前候选宿主都在私有 XDG/TEMP 沙箱中启动，若候选启动期间生产守护状态变化，闸门以 `EXTERNAL_STATE_TOUCHED` 失败。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.5-agent.4`（就绪覆盖度修复：预演现在还会把 preset/loader 名称逐个按目标核心的 exports 解析，并真的创建一个模型会话，因此“插件全 active 但预设组合失败”的清单不会再被判为就绪；Desktop 本体升级仍由用户点击应用更新完成。沿革：`0.1.4-rc.1` 是模型投递 Web 会话验收过的构建，`0.1.4-rc.2` 是其文档定稿包，`0.1.4-rc.3` 是 live 路径收口包；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。Web 实机验收已完成，包括隔离真实宿主的 live 验收（`WebLive.Acceptance.ps1 -RealWeb`，committed 并落盘最终宿主证据）。Desktop 准备已交付：插件用隔离预演验证 Desktop 清单在目标核心下的可启用性，产出 `desktop-upgrade-pending.json` 与根级提醒；你点击应用更新。重启后的 durable resume 是 N8.4，当前不能称为已完成的执行器。第一次真实 Desktop 验收暴露了缺口：本体升级完成、清单也收敛了，但一份从 `0.2.1-rc.2` 冻结拷贝的 `preset-cordis` 覆盖层仍写着 `@deepseek-ai/dsh-tool-subagent-control/list-agents`，而 `0.2.2-rc.3` 已不再导出该子路径，导致所有插件 fiber 显示 active、新会话却起不来。本包补齐：加载器名称静态解析（preset 级引用阻断）、真实 `session/create` 冒烟、以及锁定预演版本的续测协议。`0.1.5-rc.3` 关闭了第二次真实验收暴露的问题：候选启动与生产守护进程共享状态，`billion-context` 0.1.215 预演把生产 0.1.214 代理轮换掉约 36 秒；现在每个提交前候选宿主都在私有 XDG/TEMP 沙箱中启动，若候选启动期间生产守护状态变化，闸门以 `EXTERNAL_STATE_TOUCHED` 失败。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -15,7 +15,7 @@
 > live activation 编排与失败分层模块已实现并有单元测试；宿主内 probe 已能创建 scoped agent
 > 并真实执行工具，A/B 证据已绑定 promoted core candidate 的 Postcheck 与 Commit。
 > N8.1 仍需把最终 live activation 证据与 Transaction/job 终态统一，N8.3/N8.4 覆盖 Desktop
-> 隔离与 durable resume。当前包仍为 `0.1.5-rc.3`，下一施工版本起采用 agent 后缀。
+> 隔离与 durable resume。当前包为 `0.1.5-agent.4`，agent 后缀已是唯一在用的项目版本通道。
 > 下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
@@ -53,7 +53,7 @@ DSH 本体 `0.2.2-rc.2 → 0.2.2-rc.3` 真实切换，随后又完成
 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级，均含 `tool-ab-v1` A/B 证据、
 Postcheck 与 Commit。`dsh-tool-ocr` 0.1.3 被 boot 闸门拒绝（它 import 了 0.2.2 已移除的
 `installSettingsSection`），候选已 abort，live 保留 0.1.1——这是闸门按预期工作，不是缺陷。
-`dsh-auto-upgrade-0.1.5-rc.3.tgz` 是守护隔离修复包：提交前候选宿主使用私有 XDG/TEMP 沙箱，闸门对生产守护状态做前后指纹并在变化时以 `EXTERNAL_STATE_TOUCHED` 失败，根依赖主版本回退阻断提升，新装插件会被加入候选 bundle 列表。`dsh-auto-upgrade-0.1.5-rc.2.tgz` 是就绪覆盖度修复包（含两个 Desktop 执行器、预演协议、加载器静态解析、会话冒烟与测试）；`0.1.5-rc.1` 是首个 Desktop 准备/续测 tarball，已被取代；`dsh-auto-upgrade-0.1.4-rc.3.tgz` 是 live 路径收口 tarball（含真实宿主进程树归属与 journal 推导 profile 路径两处修复）；`0.1.4-rc.2` 是 Web 验收代码的文档定稿包，`0.1.4-rc.1` 是验收构建；
+`dsh-auto-upgrade-0.1.5-agent.4.tgz` 是守护隔离修复包：提交前候选宿主使用私有 XDG/TEMP 沙箱，闸门对生产守护状态做前后指纹并在变化时以 `EXTERNAL_STATE_TOUCHED` 失败，根依赖主版本回退阻断提升，新装插件会被加入候选 bundle 列表。`dsh-auto-upgrade-0.1.5-rc.2.tgz` 是就绪覆盖度修复包（含两个 Desktop 执行器、预演协议、加载器静态解析、会话冒烟与测试）；`0.1.5-rc.1` 是首个 Desktop 准备/续测 tarball，已被取代；`dsh-auto-upgrade-0.1.4-rc.3.tgz` 是 live 路径收口 tarball（含真实宿主进程树归属与 journal 推导 profile 路径两处修复）；`0.1.4-rc.2` 是 Web 验收代码的文档定稿包，`0.1.4-rc.1` 是验收构建；
 rc.5 的安装与 Web BootGate 证据记录在交接报告中，而不写回包内文档，避免
 tarball 内文档指向旧构建。上述本体与插件升级均由模型投递的 DSH Web 会话执行，
 会话报告与事务证据保留供人工过目；Desktop 尚未执行真实事务。
@@ -78,7 +78,7 @@ Postcheck 证据、`not-deployed` 扫描分类、执行器进程过滤与 runboo
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.5-rc.3.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.5-agent.4.tgz
 
 # 2) 技能目录里出现两个技能；扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web

@@ -2,7 +2,7 @@
 
 > 当前路线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」。需求以
 > `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
-> 版本与发布纪律见 `COLLABORATION.md`。当前代码仍为 `0.1.5-rc.3`，下一施工版本起采用
+> 版本与发布纪律见 `COLLABORATION.md`。当前代码为 `0.1.5-agent.4`，采用
 > `X.X.X-agent.X`。N1–N7 是已交付历史，不再作为当前未完成事项重复排期。
 > 已知残留只有在修复或明确退役后才能移除，不得从发布报告中静默消失。
 
