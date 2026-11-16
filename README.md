@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.5-agent.4` (Readiness-coverage fix: the roster rehearsal also resolves every preset/loader name against the target core exports and creates a real model session, so a roster that would break session composition can no longer be declared ready; the Desktop core upgrade stays a user-clicked app update. Lineage: `0.1.4-rc.1` was the build the model-delivered Web sessions accepted, `0.1.4-rc.2` its docs-final pack, `0.1.4-rc.3` the live-path completion pack; it supersedes the packed `0.1.3-rc.5`, which is not reusable). The N1–N5 chain now runs as one tested system rather than fixtures proving primitives: `tool-ab-v1` evidence is a hard gate for Verify/Promote/Postcheck/Commit and its v5 attestation hashes the full matrix; core identity is re-resolved from the actual package root after every switch, so upgrades commit the promoted artifact and reverts the restored base; the supervisor persists immutable intent, fences late owners and requires approval on every worker entry; the live supervisor accepts only a promoted core transaction, proves host stops, redacts credentials and paths, and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence; batch activation failure rolls back, re-probes, isolates single culprits and turns infrastructure exceptions into ATTENTION. Web real-machine acceptance is complete, including the isolated real-host live acceptance (`WebLive.Acceptance.ps1 -RealWeb`, committed with durable final-host evidence). Desktop prepare is implemented: the plugin rehearses the Desktop roster in isolation against the target core and writes `desktop-upgrade-pending.json` plus a root reminder; the producer clicks the app update. Durable post-restart resume is N8.4, not yet a completed executor. The first real Desktop acceptance exposed the remaining gap: the core upgrade completed and the roster converged, but a frozen `preset-cordis` override copied from `0.2.1-rc.2` still named `@deepseek-ai/dsh-tool-subagent-control/list-agents`, which `0.2.2-rc.3` no longer exports, so every new session failed to start while all plugin fibers reported active. This pack closes it: static loader resolution (blocking for preset-scoped references), a real `session/create` smoke test, and a resume protocol that pins the rehearsed plugin versions. Its successor `0.1.5-rc.3` closes the second real finding: candidate boots shared the production daemon state, so the `billion-context` 0.1.215 rehearsal rotated the live 0.1.214 proxy for ~36 s; every pre-commit candidate now boots in a private XDG/TEMP sandbox, and the gate fails with `EXTERNAL_STATE_TOUCHED` when production daemon state changes during the candidate boot. DSH baseline `0.2.2-rc.2`, tested through `0.2.2-rc.3`; test-shadow `web` has the real core switch and the real `@changfenhuang/dsh-genui` upgrade) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.5-agent.4` (N8 completion-chain correction: core activation now has one `live-activation-v1` evidence that binds the transaction, profile, candidate, promotion host, final live host and enabled/failed set, and Commit refuses without it; the Supervisor live handler validates identity before side effects and only reports committed after the Transaction commits. HostProbe fails closed when a requested scoped agent cannot be created, Desktop rehearsal no longer writes back through a junction and durable post-restart resume is implemented, CloseFailed attention survives later scans, tool A/B evidence is recomputable from retained outcomes, journal/capture hot paths are linear, and the test runner bounds each file with isolated captures. The Desktop core upgrade stays a user-clicked app update. Lineage: `0.1.4-rc.1` was the build the model-delivered Web sessions accepted, `0.1.4-rc.2` its docs-final pack, `0.1.4-rc.3` the live-path completion pack; it supersedes the packed `0.1.3-rc.5`, which is not reusable). Earlier N1–N5 work remains the base: core identity is re-resolved from the actual package root after every switch, the supervisor persists immutable intent and fences late owners, live activation proves host stops and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence, and batch failures roll back, isolate single culprits and turn infrastructure exceptions into ATTENTION. Web real-machine acceptance is complete, including the isolated real-host live acceptance (`WebLive.Acceptance.ps1 -RealWeb`). Desktop prepare and durable resume are implemented; the producer still clicks the app update, so Desktop never swaps its own Electron. Historical rc.2/rc.3 fixes: preset loader resolution, real session smoke and a private daemon sandbox.) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
 
 > **Environment note:** on this machine `web` is the developer's shadow target for
 > exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
@@ -18,8 +18,8 @@ with a rollback that needs no network and no reinstall.
 > orchestration and failure-layering modules are implemented and unit-tested. A real
 > host-side tool probe can create a scoped agent and execute `markitdown`; the
 > normal-host activation adapter and isolated real-Web live acceptance work.
-> Promoted-candidate A/B is wired into the evidence gates. N8.1 still has to bind final live
-> activation to the Transaction/job terminal state; N8.3/N8.4 cover Desktop isolation and durable
+> Promoted-candidate A/B is wired into the evidence gates. N8.1 binds final live activation
+> to the Transaction/job terminal state; N8.3/N8.4 cover Desktop isolation and durable
 > resume. The current package is `0.1.5-agent.4`; the agent suffix is now the only active project-version channel.
 > The table below is the honest state, not the aspiration.
 
@@ -40,15 +40,15 @@ with a rollback that needs no network and no reinstall.
 | DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.3 |
 | Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
 | Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify |
-| Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; N8.1 binds the default completion chain to final live evidence |
+| Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; the default core completion chain is bound to final live evidence |
 | Durable supervisor: `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist one `queue/<txnId>/job.json` with immutable intent, revision, lease/fencing, heartbeat, idempotent terminal replay and explicit ATTENTION reconciliation | ✅ module/CLI tested; the `live` handler consumes a promoted core transaction, while scan/verify handlers are still unwired |
-| Live activation and failure layering: `AutoUpgrade.LiveActivation.psm1` stops the managed host, commits the enabled set, starts and probes it; baseline rolls back core, batch isolates failed plugins, final degrades to a verified subset, and a foreign host is never killed | ✅ injected callbacks and a real isolated-Web adapter; N8.1 unifies its evidence with Transaction Commit |
-| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v1` suite v5 whose `planHash` covers the matrix; it is a hard gate for Verify, Promote, Postcheck and Commit | ✅ module + fixture CLI tested; real A/B executed against the promoted core candidate |
+| Live activation and failure layering: `AutoUpgrade.LiveActivation.psm1` stops the managed host, commits the enabled set, starts and probes it; baseline rolls back core, batch isolates failed plugins, final degrades to a verified subset, and a foreign host is never killed | ✅ injected callbacks, a real isolated-Web adapter, and one live-activation evidence consumed by Transaction Commit |
+| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v2` suite v6 whose retained outcomes let a validator recompute every classification; it is a hard gate for Verify, Promote, Postcheck and Commit | ✅ module + fixture CLI tested; real A/B executed against the promoted core candidate |
 | Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
 | Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
 | Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
 | Functional probe matrix (tool-level A/B diff against the live profile) | ✅ real host transport, bound into promoted-candidate Postcheck and Commit |
-| Dual-end orchestration: verify on Web first, then prepare Desktop | ⏳ rehearsal/prepare delivered; N8.4 durable resume remains |
+| Dual-end orchestration: verify on Web first, then prepare Desktop | ✅ rehearsal/prepare plus durable post-restart resume with CAS and batch isolation |
 | Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
 | Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
 
@@ -69,14 +69,12 @@ Web-accepted `0.1.4-rc.1` code, and `0.1.3-rc.5` was the last planning-era pack.
 Installation and Web BootGate evidence for rc.5 are
 recorded in the handoff report rather than embedded here, so the documents inside
 the tarball cannot refer to an older build.
-The T0–T7 tree is covered by **3,666 PowerShell assertions across 60 files plus 36 Node
-tests**, adding complete profile-state candidate copies, core-path/evidence binding, incremental
-boot-log evidence, host-RPC Postcheck evidence, undeployed-bundle scan classification, executor
-process filtering and runbook contracts to the R15 durable `closed-unverified` retry,
-owner-aware terminal recovery, Preview-or-Apply Postchecks, DSH 0.2.2 bundle-skip/startup
-evidence, registry fallback with explicit selection policies, reparse rejection, retention shape
-validation and TEMP redaction. It retains the R14/R13 recovery, evidence, redaction and retention
-coverage, plus the earlier candidate/live-base drift, recovery, timeout and deployment tests.
+The current tree is covered by the **full PowerShell suite (72 files) plus 37 Node
+tests**, with every PowerShell file bounded by a timeout, isolated stdout/stderr captures
+and process-tree cleanup. It adds live-activation evidence binding, HostProbe fail-closed
+isolation, Desktop source isolation and durable resume, persistent CloseFailed attention,
+recomputable tool A/B outcomes, linear journal/capture paths and bounded runner behavior to
+the existing recovery, evidence, redaction and retention coverage.
 The Desktop side is not covered by a real transaction yet.
 
 ## Requirements
@@ -255,7 +253,7 @@ thing the version gate rejects on upgrade day.
   portable-runtime/Desktop installation shape fails closed until its closure is verified.
   Commit uses the verified base host identity before promotion and the recorded promotion
   host identity after it; a revert has no promotion identity and is bound by its Postcheck.
-- Postcheck is `boot-web-v1` host-RPC health plus `tool-ab-v1` suite v5 tool evidence: an
+- Postcheck is `boot-web-v1` host-RPC health plus `tool-ab-v2` suite v6 tool evidence: an
   upgrade Commit requires a frozen A/B matrix whose `sceneB` names the transaction candidate,
   so boot-only v3/v4 attestations cannot commit an upgrade. The matrix still does not prove
   normal-host full functionality or Desktop health; the same limit applies to `live-base`
