@@ -10,8 +10,8 @@
 ("vibe coding") mode. The human is the **producer** (requirements intake and
 product-level acceptance), the AI is the **first author** (requirements, plan,
 implementation, tests, packaging, deployment, verification). This document states
-the norms both sides follow: an rc-only versioning ladder with producer approval
-for feature-digit bumps, test-first development, a fixed four-rung verification
+the norms both sides follow: an agent-suffixed project versioning ladder with producer approval
+for release and major/minor-digit bumps, test-first development, a fixed four-rung verification
 ladder (standardized tests → Web install → AI-driven real-machine verification
 through the DSH Web surface → Desktop install → producer acceptance) with a hard
 30-minute budget per version on Web verification, evidence-over-assertion
@@ -65,26 +65,29 @@ committed documents.
 
 ## 2. 版本号治理
 
-版本号形如 `X.X.X-rc.X`。**初始版本 `0.1.0-rc.1`；所有版本号都必须带 `rc` 后缀**
-（`package.json`、`CHANGELOG.md` 标题、README 首屏、git tag 一律一致）。
+从下一版本起，项目版本号形如 `X.X.X-agent.X`，不再新增 `rc` 后缀。
+`0.1.5-rc.3` 是最后一个旧规则版本；下一个工作版本为 `0.1.5-agent.4`。
+`package.json`、`CHANGELOG.md` 标题、README 首屏与 git tag 必须一致。
 
 | 情形 | 做法 | 示例 |
 |---|---|---|
-| 修 bug、调参数、改文案、UI 变更 | **只递增 rc 序号**，不动基三位 | `0.1.0-rc.1` → `0.1.0-rc.2` |
-| 小功能演进 | **第 3 位 +1，rc 重置为 1** | `0.1.0-rc.3` → `0.1.1-rc.1` |
-| 大功能演进（需动第 2 位） | **必须先报出品人审批**，批准后 `0.x.0-rc.1` | `0.1.4-rc.2` → `0.2.0-rc.1` |
-| 动第 1 位 | 同大功能演进，须审批 | `0.x` → `1.0.0-rc.1` |
+| AI/agent 做的修改 | 可自由递增 agent 序号，通常对应 bug 修复；基三位不动 | `0.1.5-agent.4` → `0.1.5-agent.5` |
+| 出品人明确指示 push 到 GitHub 的版本 | **第 3 位 +1，agent 重置为 0**，通常对应小功能演进 | `0.1.5-agent.4` → `0.1.6-agent.0` |
+| 大功能演进（需动第 2 位） | **必须先由出品人明确指示**，再将第 2 位 +1、第 3 位与 agent 置 0 | `0.1.5-agent.5` → `0.2.0-agent.0` |
+| 核心架构演进（需动第 1 位） | 同样须由出品人明确指示，再将第 1 位 +1、其余位置 0 | `0.9.0-agent.1` → `1.0.0-agent.0` |
 
-- **要谦虚。** 一串 bug 修复不值得一个 patch 号；版本号是给使用者的承诺，不是
-  进度条的装饰。
+- agent 序号使用非负十进制整数，比较按数值而非字符串：`agent.10` 高于 `agent.2`。
+  序号只增不减、不复用、不回退；一次交付只对应一个版本号。
+- 版本号只用于标识构建及按上表递增，不决定 M4 的功能范围。
+  M4 的需求实现与项目版本号、agent 序号无关，仍按项目需求与 ROADMAP 推进。
 - 版本号写在 `package.json` 的 `version`；git tag 用 `v` 前缀同名（如
-  `v0.1.0-rc.1`），tag 只在出品人批准 push 时一并创建。
-- 一次交付只对应一个版本号；rc 序号只增不减、不复用、不回退。
+  `v0.1.6-agent.0`），tag 只在出品人批准 push 时一并创建。
 - 每次版本变更**必须**同步写 `CHANGELOG.md`（[Keep a Changelog] 结构：
   `Added / Changed / Fixed / Removed`，只记对外可见的行为变化）。
 - **README 首屏必须标注当前版本号**，并与实际发布版本一致。
-- `engines.dsh` 走宽区间（当前基线写法：`>=0.2.0-rc.1 <0.3.0-0`），**不得**写精确
-  `peerDependencies` —— 本项目自己就是被版本闸门伤过的那个，不能重犯。
+- 历史 `rc` 版本、changelog、事务记录与兼容 fixture 保持原样，不做批量改写。
+  `engines.dsh` 的宿主版本区间（当前基线：`>=0.2.0-rc.1 <0.3.0-0`）也不受本项目
+  后缀规则影响；不得写精确 `peerDependencies`。
 
 [Keep a Changelog]: https://keepachangelog.com/
 
@@ -145,6 +148,8 @@ committed documents.
 4. **安装到 Desktop + 置于 disable 状态 + 出品人验收**：AI 负责安装与自查，随后在当前
    Desktop profile 把本插件/技能行置为 `disabled`，避免带病插件拖垮宿主；出品人重启并完成
    产品出口验收后再决定是否启用。启用动作同样受人工闸门约束。
+    **真实 Electron 验收必须显式 opt-in**；默认自动化测试只能使用临时目录与 fake adapter，
+    不得以运行测试为名连接、停用或重启生产 Desktop。
 
 **Web 实机测试闸门（防止测试成本爆炸）**：
 

@@ -18,7 +18,7 @@ async function waitFor(file, timeoutMs = 750) {
   throw new Error(`timed out waiting for ${file}`);
 }
 
-async function startProbe(t, { tools, probes, waitMs = 5, probeTimeoutMs = 50 }) {
+async function startProbe(t, { tools, probes, waitMs = 5, probeTimeoutMs = 50, get }) {
   const temp = await fs.mkdtemp(path.join(os.tmpdir(), 'dsh-au-next-probe-'));
   const request = path.join(temp, 'request.json');
   const out = path.join(temp, 'report.json');
@@ -39,7 +39,7 @@ async function startProbe(t, { tools, probes, waitMs = 5, probeTimeoutMs = 50 })
     else process.env.DSH_AU_HOST_PROBE_REQUEST = previous;
     await fs.rm(temp, { recursive: true, force: true });
   });
-  apply({ tools });
+  apply({ tools, ...(get ? { get } : {}) });
   return out;
 }
 
@@ -226,4 +226,40 @@ test('an abort-ignoring execute is bounded by a hard deadline', { timeout: 1000 
   const report = await waitFor(out, 300);
   assert.equal(report.probes[0].ok, false);
   assert.match(String(report.probes[0].error), /timeout|timed out|abort/i);
+});
+
+test('scoped agent creation failure fails closed without root inventory or probe execution', async (t) => {
+  const rootCalls = [];
+  const out = await startProbe(t, {
+    get: () => {
+      throw new Error('fixture agent registry unavailable');
+    },
+    probes: [{ id: 'isolated', tool: 'alpha', arguments: {} }],
+    tools: {
+      definitions: () => {
+        rootCalls.push('definitions');
+        return [{ function: { name: 'alpha' } }];
+      },
+      schemas: () => {
+        rootCalls.push('schemas');
+        return [{ name: 'alpha' }];
+      },
+      execute: async (input) => {
+        rootCalls.push('execute');
+        return {
+          results: [{
+            callId: input.calls[0].id,
+            result: { isError: false, content: [{ type: 'text', text: 'root execution must not happen' }] },
+          }],
+        };
+      },
+    },
+  });
+  const report = await waitFor(out);
+  assert.equal(report.schemaVersion, 1);
+  assert.equal(report.transport, 'invalid');
+  assert.match(String(report.error), /probe agent/i);
+  assert.match(String(report.error), /isolation unavailable/i);
+  assert.deepEqual(rootCalls, [], 'agent failure must not fall back to root definitions/schemas or execute');
+  assert.deepEqual(report.probes, []);
 });

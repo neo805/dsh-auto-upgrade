@@ -67,10 +67,9 @@ core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖
 `$DSH_HOME/auto-upgrade/policy.yml` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile（v0.3 起为唯一用户配置源；旧 `config.json` 必须迁移，不能双读），
 跳过项会进入报告。需要定位“哪个插件会带崩新 core”时加 `-IsolateBundles`：它保留
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
-写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务可在 Postcheck
-加 opt-in `-StagedActivation` 复用同一序列，但默认 Switch 路径仍未启用，两者都不能单独作为
-AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle 后切到 `0.2.2-rc.2`；不能拿
-这一步替代分批启用记录。
+写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务目前可用 opt-in
+`-StagedActivation`，N8.1 将默认完成链与真实 `live-activation-v1` 证据、Transaction/job
+统一终态绑定。候选隔离、单次 BootGate 或 opt-in 记录都不能单独冒充 AC-6/M2 闭环证据。
 
 ## 3. 逐目标过六道门
 
@@ -88,9 +87,10 @@ AC-6/M2 默认闭环证据。测试影子 Web 已在停用三个不兼容 bundle
    还要有宿主 `pluginInventory/list` inventory；401 只用于无 token 探针），Commit 会拒绝
    缺失、失败、过期或身份不符的健康证据。
    回滚后另写 `live-base` 证据；只有 passed 才可描述生产已恢复，失败则保留物理回滚事实并转
-   ATTENTION。工具级 A/B 已有 `tool-ab-v1` 矩阵和真实宿主 transport，且在测试影子完成
-   `markitdown` 双宿主 A/B；但它尚未接入 Postcheck，也未在 promoted core candidate 上运行。
-   报告不得把现有闸门、inventory 或该测试影子 A/B 写成“promoted-candidate live A/B”。
+   ATTENTION。工具级 A/B 的 `tool-ab-v1` 已接入 Postcheck/Commit；N8.6 升级为保留最小原始
+   outcome 的 `tool-ab-v2`，使分类可独立重算并区分 transport 失败。N8.1 另要求 core Commit
+   消费绑定事务与 Host 的 `live-activation-v1`；只有 inventory、BootGate 或 supervisor 自报
+   committed 都不能替代最终激活证据。
 
 三条出口：`升级` / `不升` / `待决`。**不升不是失败**；`待决`必须进报告，不能静默丢弃。
 

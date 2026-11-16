@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-rc.3`（就绪覆盖度修复：预演现在还会把 preset/loader 名称逐个按目标核心的 exports 解析，并真的创建一个模型会话，因此“插件全 active 但预设组合失败”的清单不会再被判为就绪；Desktop 本体升级仍由用户点击应用更新完成。沿革：`0.1.4-rc.1` 是模型投递 Web 会话验收过的构建，`0.1.4-rc.2` 是其文档定稿包，`0.1.4-rc.3` 是 live 路径收口包；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。Web 实机验收已完成，包括隔离真实宿主的 live 验收（`WebLive.Acceptance.ps1 -RealWeb`，committed 并落盘最终宿主证据）。Desktop 准备/续测已实现：插件用隔离预演验证 Desktop 清单在目标核心下的可启用性，产出 `desktop-upgrade-pending.json` 与根级提醒；你点击应用更新后，新会话按清单分批启用并逐批验证。第一次真实 Desktop 验收暴露了缺口：本体升级完成、清单也收敛了，但一份从 `0.2.1-rc.2` 冻结拷贝的 `preset-cordis` 覆盖层仍写着 `@deepseek-ai/dsh-tool-subagent-control/list-agents`，而 `0.2.2-rc.3` 已不再导出该子路径，导致所有插件 fiber 显示 active、新会话却起不来。本包补齐：加载器名称静态解析（preset 级引用阻断）、真实 `session/create` 冒烟、以及锁定预演版本的续测协议。`0.1.5-rc.3` 关闭了第二次真实验收暴露的问题：候选启动与生产守护进程共享状态，`billion-context` 0.1.215 预演把生产 0.1.214 代理轮换掉约 36 秒；现在每个提交前候选宿主都在私有 XDG/TEMP 沙箱中启动，若候选启动期间生产守护状态变化，闸门以 `EXTERNAL_STATE_TOUCHED` 失败。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.5-rc.3`（就绪覆盖度修复：预演现在还会把 preset/loader 名称逐个按目标核心的 exports 解析，并真的创建一个模型会话，因此“插件全 active 但预设组合失败”的清单不会再被判为就绪；Desktop 本体升级仍由用户点击应用更新完成。沿革：`0.1.4-rc.1` 是模型投递 Web 会话验收过的构建，`0.1.4-rc.2` 是其文档定稿包，`0.1.4-rc.3` 是 live 路径收口包；取代已 pack 的 `0.1.3-rc.5`，后者不可复用）。N1–N5 已从“fixture 证明原语”收拢为一条受测主链：`tool-ab-v1` 证据是 Verify/Promote/Postcheck/Commit 的硬门禁，v5 证据的 `planHash` 覆盖完整矩阵；每次切换后都从实际 package root 重解本体身份，升级只提交新产物、回退只提交被还原的基线；supervisor 持久化不可变意图、围栏迟到属主、每次 worker 入口都要求批准；live supervisor 只接受 promoted core 事务，停机可证、凭据与路径脱敏、最终宿主保活并落盘 `candidateVersion` / `finalHost` 证据；分批激活失败会回滚重探、隔离单插件，并把基础设施异常转为 ATTENTION。Web 实机验收已完成，包括隔离真实宿主的 live 验收（`WebLive.Acceptance.ps1 -RealWeb`，committed 并落盘最终宿主证据）。Desktop 准备已交付：插件用隔离预演验证 Desktop 清单在目标核心下的可启用性，产出 `desktop-upgrade-pending.json` 与根级提醒；你点击应用更新。重启后的 durable resume 是 N8.4，当前不能称为已完成的执行器。第一次真实 Desktop 验收暴露了缺口：本体升级完成、清单也收敛了，但一份从 `0.2.1-rc.2` 冻结拷贝的 `preset-cordis` 覆盖层仍写着 `@deepseek-ai/dsh-tool-subagent-control/list-agents`，而 `0.2.2-rc.3` 已不再导出该子路径，导致所有插件 fiber 显示 active、新会话却起不来。本包补齐：加载器名称静态解析（preset 级引用阻断）、真实 `session/create` 冒烟、以及锁定预演版本的续测协议。`0.1.5-rc.3` 关闭了第二次真实验收暴露的问题：候选启动与生产守护进程共享状态，`billion-context` 0.1.215 预演把生产 0.1.214 代理轮换掉约 36 秒；现在每个提交前候选宿主都在私有 XDG/TEMP 沙箱中启动，若候选启动期间生产守护状态变化，闸门以 `EXTERNAL_STATE_TOUCHED` 失败。DSH 基线 `0.2.2-rc.2`；测试影子 `web` 已完成真实本体切换（`0.2.2-rc.2 → 0.2.2-rc.3`）与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级）· [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
 
 > **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
 
@@ -14,7 +14,9 @@
 > 测试影子 `web` 的 DSH `0.2.2-rc.2 → 0.2.2-rc.3` 切换今天就能用。v0.3 的 policy、持久 supervisor、
 > live activation 编排与失败分层模块已实现并有单元测试；宿主内 probe 已能创建 scoped agent
 > 并真实执行工具，A/B 证据已绑定 promoted core candidate 的 Postcheck 与 Commit。
-> 默认 Switch live 路径与双端编排仍是计划；`0.1.5-rc.2` 是就绪覆盖度修复包（隔离预演 + 加载器解析 + 会话冒烟），`0.1.5-rc.1` 是首个 Desktop 准备/续测包，`0.1.4-rc.3` 是 live 路径收口包，`0.1.4-rc.2` 是验收代码的文档定稿包。下表是诚实的现状，不是愿景。
+> N8.1 仍需把最终 live activation 证据与 Transaction/job 终态统一，N8.3/N8.4 覆盖 Desktop
+> 隔离与 durable resume。当前包仍为 `0.1.5-rc.3`，下一施工版本起采用 agent 后缀。
+> 下表是诚实的现状，不是愿景。
 
 ## 今天能做什么
 
@@ -33,15 +35,15 @@
 | DSH 本体经同一两次 rename 事务切换/回退：只移动 `packageRoot`，全局 shim 不动；提升后按 promotion 身份比对宿主；进程闸拒绝替换正在被 live 宿主执行的 `packageRoot` | ✅ 测试影子 web 已切换 0.2.2-rc.3 |
 | 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖；每个 profile 先过 bundle 层 dump 与 merged `--dump-config` 配置门，声明 `dsh-web-app` 的再追加 boot；headless-only 标为 config-only。任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
 | 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify |
-| Switch staged activation：`-StagedActivation` 仅对 core 事务，在两次 rename 后重复“全禁用 → 分批启用 → final”，probe 证据写入 `shadow/<txn>/staged/`，失败走 rollback | ✅ opt-in；默认路径仍是单次 boot |
+| Switch staged activation：`-StagedActivation` 仅对 core 事务，在两次 rename 后重复“全禁用 → 分批启用 → final”，probe 证据写入 `shadow/<txn>/staged/`，失败走 rollback | ✅ opt-in；N8.1 将默认完成链绑定到最终 live 证据 |
 | 持久 supervisor：`AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 以 `queue/<txnId>/job.json` 保存不可变意图、revision、lease/fencing、heartbeat，终态幂等重放，未确认 intent 显式进入 ATTENTION 对账 | ✅ 模块/CLI 已测；`live` handler 消费 promoted core 事务，scan/verify handler 仍未接线 |
-| Live activation 与失败分层：`AutoUpgrade.LiveActivation.psm1` 先停受管宿主（停机不可证即冻结），再提交启用集，随后启动并探针；baseline 回滚 core，batch 隔离失败插件，final 回撤到已验证子集，foreign host 永不 kill | ✅ 注入回调编排、隔离真实 Web adapter 与 supervisor live 路径已测；默认 Switch 路径仍是单次 boot |
+| Live activation 与失败分层：`AutoUpgrade.LiveActivation.psm1` 先停受管宿主（停机不可证即冻结），再提交启用集，随后启动并探针；baseline 回滚 core，batch 隔离失败插件，final 回撤到已验证子集，foreign host 永不 kill | ✅ 注入回调编排、隔离真实 Web adapter 与 supervisor live 路径已测；N8.1 统一其证据与 Transaction Commit |
 | 工具级 A/B 矩阵：`AutoUpgrade.ToolProbe.psm1` 用同一 plan/scene 比较，分类 regression / official absorption / pre-existing / warning / invalid evidence；`Invoke-AutoUpgradeToolProbe.ps1` 写出 `tool-ab-v1` suite v5，其 `planHash` 覆盖完整矩阵，并作为 Verify/Promote/Postcheck/Commit 硬门禁 | ✅ 模块 + fixture CLI 已测；真实 A/B 已在 promoted core candidate 上执行 |
 | 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
 | 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
 | 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
 | 功能探针矩阵（工具级 A/B 对照现役） | ✅ 真实宿主 transport，已绑定 promoted-candidate Postcheck 与 Commit |
-| 双端编排：先在 Web 验证，再准备 Desktop | ⏳ 计划中（M3） |
+| 双端编排：先在 Web 验证，再准备 Desktop | ⏳ rehearsal/prepare 已交付；N8.4 durable resume 待完成 |
 | 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
 | 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
 

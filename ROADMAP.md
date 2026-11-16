@@ -1,51 +1,53 @@
-# ROADMAP / 已知残留
+# ROADMAP / 当前路线与已知残留
 
-This file records accepted residue and deferred work. An item stays here until it is fixed
-or explicitly retired; it must not be silently dropped from a release report.
+> 当前路线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」。需求以
+> `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
+> 版本与发布纪律见 `COLLABORATION.md`。当前代码仍为 `0.1.5-rc.3`，下一施工版本起采用
+> `X.X.X-agent.X`。N1–N7 是已交付历史，不再作为当前未完成事项重复排期。
+> 已知残留只有在修复或明确退役后才能移除，不得从发布报告中静默消失。
 
-## Deferred product work
+## 当前里程碑状态
 
-- **Tool-level A/B probe matrix (M1: host transport proven in the test shadow; wiring outstanding).**
-  Tool-level A/B belongs to **M1**, as the requirements state; M2 is the body single-end route,
-  not A/B. `0.1.3-rc.5` adds `AutoUpgrade.ToolProbe.psm1` with a same-plan `tools/list` +
-  local-fixture `tools/call` matrix, regression / official-absorption / pre-existing / warning /
-  invalid-evidence classification, and `tool-ab-v1` suite v5 evidence. The host-side
-  `lib/host-probe.js` creates a scoped agent, passes it to `ctx.tools.execute`, and passed a real
-  two-host test-shadow A/B of `markitdown`; it is still not wired into Postcheck and has not run
-  against a promoted 0.2.2 candidate. Existing candidate evidence remains shape + dump + boot +
-  `pluginInventory/list`; inventory visibility proves only that a bundle mounted. Remaining work:
-  run the probe against the promoted candidate, write its report into Postcheck evidence, and
-  keep every report clearly labelled “test-shadow host A/B” until then.
-- **DSH-core production rollout (M2: real switch done; staged activation opt-in only).** The same
-  transaction supports `targetKind=core`; a real `0.2.1-rc.2 → 0.2.2-rc.2` switch committed on
-  test-shadow `web` after it disabled `dsh-lit-search`, `dsh-secret-scrub` and
-  `dsh-agent-teams-concourse` and verified a 0-skip candidate. Postcheck passed and the normal
-  host restarted with inventory 226/197; two plugin upgrades then committed on 0.2.2.
-  T5-B now code-enforces enumeration of every profile sharing the same packageRoot, with
-  `coreImpact.skipProfiles` as the auditable escape hatch; every impact profile is copied,
-  dependency-mounted, dump-gated and boot-gated, and a real `web --dump-config` maps all 16
-  isolatable bundles. T6 now performs candidate isolation: disable all isolatable bundles,
-  enable batches of ≤5, attribute failures down to single bundles, and persist only failed
-  bundles as `disabled: true`. `Switch -StagedActivation` now wires that sequence into the
-  core Postcheck as an opt-in after the two renames, but the default path does not run it and
-  it has not been exercised on a promoted 0.2.2 candidate. `0.1.3-rc.5` adds the durable
-  supervisor, the live-activation primitive (stop → commit enabled set → start → probe),
-  baseline/batch/final failure layering and foreign-host ATTENTION. `AutoUpgrade.ProfileActivation.psm1`
-  writes/restores one managed live disable block, but is not yet called by the production Switch.
-  Remaining work: wire the live adapter into the production Switch, run the tool A/B against a
-  promoted candidate and write it into Postcheck evidence, make staged activation the default,
-  and cover a proven shared-Home Desktop/CLI mixed-version policy plus a real Desktop transaction.
-  Do not report “M2 fully complete”.
-- **Dual-end orchestration (M3).** Web is the tested end. Desktop receives the bundle, but no
-  real Desktop transaction is claimed until the producer runs one.
-- **Self-update chain and duty session (M4).** N→N+1 handshake, scheduled session and
-  automation bootstrap remain planned.
-- **Install-new / natural-language configuration (M5).** Not implemented.
+| 里程碑 | 当前状态 | 下一缺口 |
+|---|---|---|
+| **M0** | **已完成**：需求、冻结单、架构边界、测试脚手架 | 仅维护现行文档，不回写历史验收 |
+| **M1** | **主链已交付**：扫描、候选冻结、Review、原子 rename、受控执行与三段报告 | N8 补证据耐久性、原始 Tool outcome 与局部效率 |
+| **M2** | **Web 主链与真实验收已交付，完成定义仍需校正** | N8.1 统一 live activation 与 Transaction/job 终态 |
+| **M3** | **Web 已验收；Desktop rehearsal/prepare 已交付** | N8.3/N8.4 完成源隔离与 durable resume；双端同 profile 仍保守串行 |
+| **M4** | **未开始** | N8 闭环后再做自更新 handshake、scheduled session、automation bootstrap |
+| **M5** | **未开始** | install-new、自然语言 policy 草案与人工确认 |
+
+## 下一阶段 N8
+
+| Todo | 交付目标 | 先行测试 |
+|---|---|---|
+| **N8.0** | agent 版本规则与现行文档事实源 | `test/ps/ReleaseDiscipline.Tests.ps1` |
+| **N8.1** | core live-activation 证据、统一终态、Host 身份绑定 | `test/ps/CoreActivation.Next.Tests.ps1` |
+| **N8.2** | HostProbe 隔离失败 fail-closed | `test/host-probe.next-stage.test.mjs` |
+| **N8.3** | Desktop rehearsal 源隔离、严格激活与准备语义 | `test/ps/DesktopSafety.Next.Tests.ps1` |
+| **N8.4** | Desktop durable resume、kill/resume 与失败分层 | `test/ps/DesktopResume.Next.Tests.ps1` |
+| **N8.5** | CloseFailed ATTENTION 持久化、attestation 防覆盖 | `test/ps/EvidenceDurability.Next.Tests.ps1` |
+| **N8.6** | tool-ab-v2 原始 outcome 与独立重算 | `test/ps/ToolOutcomeEvidence.Next.Tests.ps1` |
+| **N8.7** | journal、SemVer、capture 的有计数支撑优化 | `test/ps/Efficiency.Next.Tests.ps1` |
+| **N8.8** | 测试进程硬 timeout 与交付收口 | `test/ps/Runner.Next.Tests.ps1` |
+
+## 后续候选
+
+- **N9-A 安全正确性：** 配置截断、Gate 创建即入 JobObject、daemon/PID 身份、依赖交互归因、
+  restore 结构化失败分类。
+- **N9-B M4：** N→N+1 自更新 handshake 与默认关闭的 automation bootstrap；值守会话策略待 M4
+  核心实现后再裁定。
+- **N9-C M5：** install-new 离线闭包与自然语言 policy 草案，不直接写生产策略。
+- **N9-D 局部优化：** readiness 哈希、在线扫描有界并发、CLI JSON、retention parser 与直接 reparse fixture。
+
+上述顺序是建议而非已批准需求；M4 的需求实现与项目版本号、agent 序号无关。
+Desktop 当前按“用户点击应用更新/重启、项目只管理插件恢复”施工；是否自动操作 Electron 安装器
+保留裁定未决，优先级、重要性与紧急程度均低。值守会话等 M4 实现后再议，当前不创建定时任务。
 
 ## Deferred research follow-ups
 
-These items came from the parallel DSH-host and community-plugin reviews. They are deliberately
-outside R15; each needs its own contract and red tests before implementation.
+These items came from the parallel DSH-host and community-plugin reviews. They remain outside N8;
+each needs its own contract and red tests before implementation.
 
 - **Offline packaging gate (A1).** Validate declared bundle/patch composition, host and client entry
   halves, and required package files before a candidate is considered complete. Do not depend on the
@@ -69,7 +71,8 @@ owner-aware terminal retry and pure foreign-owner no-op; Preview-or-Apply for bo
 legal restore-original retained candidate; reparse-point rejection in executor tree comparison;
 snapshot-retention shape validation; TEMP-before-USERPROFILE redaction in both slash forms; explicit
 blank-Home rejection; and DSH 0.2.2 target/non-target skip, startup severity and registry fallback.
-The ordinary scan/ATTENTION-clearing rule remains outside this round.
+CloseFailed ATTENTION 持久化、attestation 命名、journal 物化、capture 重扫与 SemVer 重解析
+已提升到 N8，不在下方重复计为独立延期项；本清单只保留 N8 之外的残留。
 
 - **R15 partial: ordinary rollback still uses a mutable expected exit code.** The CloseFailed path no
   longer wraps record/journal I/O as a domain exit 2, but the normal rollback executor still carries
@@ -113,21 +116,15 @@ The ordinary scan/ATTENTION-clearing rule remains outside this round.
   read manifest/ownership data they do not need, and an unrelated read failure can block a
   no-op. Lazy per-action identity reads are deferred until the phase × filesystem decision
   matrix is made the single source of routing.
-- **CloseFailed attention is not sticky across a later clean scan.** The close writes
-  `ATTENTION` / `close-failed-unverified` because live was neither verified nor modified, but a
-  subsequent scan with no active/corrupt transaction publishes a fresh `IDLE` state and entry.
-  That scan can therefore hide the still-unverified live condition. Preserve the attention marker
-  until an explicit verification/acknowledgement action, or define a dedicated clear command, in a
-  later round; R14 intentionally fixes only the immediate CloseFailed outcome.
 - **Failed executor backup cleanup is reported once, not retried.** After tree + stamp publication,
   a failed deletion of the `.previous-*` tree leaves it on disk and returns `cleanupError`. The next
   mount sees the current tree and matching stamp as ready and performs no further cleanup. Keep the
   residue for inspection until a bounded cleanup design exists; do not turn this into a NOT_READY
   publication or delete an unverified backup automatically.
-- **Postcheck is boot-level health plus inventory.** `boot-web-v1` suite v4 proves a temporary
-  live-profile CLI Web host starts, answers HTTP and returns `pluginInventory/list`; it does not
-  prove the normal host restarted, tool-level function, A/B equivalence or Desktop/Electron
-  health. The `live-base` rollback probe keeps suite v3 and has the same limit.
+- **Postcheck evidence is not the final activation receipt.** `tool-ab-v1` 已接入硬门，但
+  最终 live enabled/failed 集合尚未成为 Transaction Commit 的必要证据（N8.1），v1 也缺少
+  可重算 outcome（N8.6）。Desktop/Electron health 仍需独立验收；`live-base` rollback probe
+  同样不能代替最终激活回执。
 - **Readiness is a finite projection, not continuous monitoring.** `Get-AutoUpgradeReadiness`
   evaluates one action against the on-disk site at one moment; the executors re-read at the
   declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
@@ -143,11 +140,6 @@ The ordinary scan/ATTENTION-clearing rule remains outside this round.
   before its finalizer and once more inside it. A call-count measurement supports action-lazy
   evaluation, passing the first terminal result into the finalizer, and reuse within one readiness
   call; cross-call or cross-side-effect caching remains unsafe and is not planned as a shortcut.
-- **Attestation names can collide within one millisecond.** The writer API uses only txnId and
-  its caller-supplied timestamp in the basename. Two writes with the same record and `Now` can
-  replace the first raw/main pair and invalidate its transaction reference. Standard CLI probes
-  take longer and hold the transaction lock, so this is a low-frequency writer-API residue;
-  add collision-free names or fail-closed overwrite protection in a later evidence cleanup.
 - **Postcheck evidence is sampled, not continuous.** The suite-v3 attestation binds the owning
   host installation and live ownership before Commit or after rollback, but it cannot detect a
   full `candidate → foreign → candidate` ABA change that starts and finishes between finite
@@ -202,28 +194,16 @@ The ordinary scan/ATTENTION-clearing rule remains outside this round.
   for automatic live-touching Confirm/Commit/Rollback. An in-flight or failed legacy transaction
   should be finished or restored before installing a later release; otherwise named Restore
   reports explicit manual recovery.
-- **Host/tool routing is only partly unified.** Postcheck attestations resolve one owning host
-  installation and bind its executable/version/package identity; R13 also shares `.ps1` shim
-  normalization and cross-checks the Gate executable. Candidate installs still resolve node/pnpm
-  through a separate portable/PATH path, so routing package-manager invocation through the same
-  descriptor remains deferred until host-A/B integration coverage is added.
+- **Package-manager routing is not unified with the Host descriptor.** Postcheck attestation 已绑定
+  owning Host 的 executable/version/package identity，并共享 `.ps1` shim 规范化；N8.1/N8.2 将关闭
+  portable 缺 shim 与 scoped-agent 创建失败的 ambient 回退。Candidate install 的 node/pnpm 仍走独立
+  portable/PATH 路径，是否统一 package-manager 路由留待后续，不与本轮 fail-closed 修复混做。
 - **Local dependency closure is incomplete.** The candidate copies a shared allow-list of
   profile manifests but does not chase relative `file:`/workspace source trees. Unsupported
   layouts fail visibly; they are not silently rewritten.
-- **Single journal append remains O(file size).** `Add-JournalEntry` reads the file once to
-  derive `seq`. Retention now collects results and uses `Add-JournalEntries`, so a batch pays
-  one read plus one append instead of rereading the journal per deletion. Before considering a tail-read
-  or cache, replace `ReadAllLines` with streaming `ReadLines` so the full max-seq scan does not also hold
-  an O(file) line array; preserve torn/sparse/seq-less semantics and measure memory on large journals.
-  A general tail-read or cache remains deferred until measurements justify it.
-- **Long capture lines cause repeated carry copying.** `Add-ManagedText` concatenates and splits
-  the growing logical-line carry for every chunk. Near the 1 MiB character limit this creates
-  avoidable allocation and near-quadratic copying, although memory and time remain bounded. A
-  future change should scan only new chunks and preserve the existing limit/EOF/warning semantics;
-  use an allocation or elapsed-time comparison rather than a fragile timing assertion.
-- **SemVer comparison reparses within one range evaluation.** The input version and comparator
-  targets are parsed repeatedly for comparator sets. Reuse parsed values only within one call after
-  the malformed-comparator correctness fix; do not add a cross-call compatibility cache.
+- **Single journal append still scans for max seq.** N8.7 只负责把整文件物化改成流式
+  `ReadLines`，保持 torn/sparse/seq-less 语义；流式实现仍是 O(J) 扫描。通用 tail-read 或 cache
+  需要另有大文件测量，不在 N8 自动引入。
 - **Successful CLI file output serializes twice.** `Write-AutoUpgradeCliJson` converts the same
   safe object once for `OutputPath` and again for stdout. Reuse the first JSON string and reserve
   reserialization for the `outputError` branch; stdout/file equivalence and output-error tests must

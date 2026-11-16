@@ -2,7 +2,7 @@
 
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
-`X.X.X-rc.X` with the rules in [COLLABORATION.md](COLLABORATION.md).
+`X.X.X-agent.X` for new entries, with the rules in [COLLABORATION.md](COLLABORATION.md); historical rc entries are unchanged.
 
 ## [0.1.5-rc.3] - 2026-11-16
 
