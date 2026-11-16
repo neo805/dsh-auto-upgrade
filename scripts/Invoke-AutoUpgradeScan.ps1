@@ -481,6 +481,8 @@ try {
             })
     }
     $active = @($inventory.records | Where-Object { [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') })
+    $closedUnverified = @($inventory.records | Where-Object { Test-AutoUpgradeClosedUnverified -Record $_ })
+    $latestClosed = $closedUnverified | Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending | Select-Object -First 1
     $multipleActive = $active.Count -gt 1
     if ($multipleActive) {
         $pending.Add([ordered]@{
@@ -491,10 +493,20 @@ try {
             })
     }
 
+    if ($null -ne $latestClosed) {
+        $pending.Add([ordered]@{
+                item       = "transaction/$([string]$latestClosed.txnId)"
+                why        = 'CloseFailed finished without independent verification (closed-unverified); the scan refuses to treat the live tree as healthy'
+                reasonKind = 'close-failed-unverified'
+                options    = @('人工核对 tx/journal 与实际生产状态', '用 Restore -TxnId 做一次只读预演，不自动删除现场')
+            })
+    }
     $attentionKind = if ($corruptPaths.Count -gt 0) {
         'corrupt-transaction-record'
     } elseif ($multipleActive) {
         'multiple-active-transactions'
+    } elseif ($null -ne $latestClosed) {
+        'close-failed-unverified'
     } else {
         $null
     }
@@ -502,6 +514,8 @@ try {
         'ATTENTION（事务记录损坏）'
     } elseif ($attentionKind -eq 'multiple-active-transactions') {
         'ATTENTION（多个非终态事务）'
+    } elseif ($attentionKind -eq 'close-failed-unverified') {
+        'ATTENTION（CloseFailed 未验证）'
     } else {
         $null
     }
@@ -511,6 +525,9 @@ try {
     }
     if ($multipleActive) {
         $attentionParts += "同时存在多个非终态事务（$(($active | ForEach-Object { [string]$_.txnId }) -join '、')）；扫描没有猜测唯一 owner。"
+    }
+    if ($null -ne $latestClosed) {
+        $attentionParts += "事务 $([string]$latestClosed.txnId) 的 CloseFailed 结果未被独立验证（closed-unverified）；扫描不会把现场当作健康，也不会自动清除该提醒。"
     }
     $attentionSummary = $attentionParts -join ' '
     $collectionDurationMs = [int]((Get-Date) - $started).TotalMilliseconds
@@ -587,7 +604,15 @@ try {
                 profile      = $profileList
             })
         $currentEntry = Join-Path $resolvedHome 'AUTO-UPGRADE-START-HERE.md'
-        if (-not (Test-Path -LiteralPath $currentEntry -PathType Leaf)) {
+        if ($attentionKind -eq 'close-failed-unverified') {
+            $closedId = [string]$latestClosed.txnId
+            $null = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $closedId -Phase $attentionTitle `
+                -Summary $attentionSummary `
+                -ProductionState '不确定。CloseFailed 未独立验证；不要删除 tx、shadow 或 quarantine，也不要假定 live 已恢复。' `
+                -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $closedId)) `
+                -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-scan.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$closedId.json`n- 日志：`$DSH_HOME/auto-upgrade/journal.jsonl") `
+                -Now $now
+        } elseif (-not (Test-Path -LiteralPath $currentEntry -PathType Leaf)) {
             $entryText = Format-AutoUpgradeEntryText -Phase $attentionTitle `
                 -Summary $attentionSummary `
                 -ProductionState '需要人工检查 auto-upgrade/tx；不要删除 tx、shadow 或 quarantine。' `

@@ -443,7 +443,10 @@ function Write-AutoUpgradePostcheckAttestation {
     $safeGate = ConvertTo-PostcheckGateEvidence -Gate $Gate
     if ($null -ne $toolProbeEvidence) { $safeGate['toolProbe'] = $toolProbeEvidence }
     $stamp = ([datetimeoffset]::Parse($Now)).ToString('yyyyMMdd-HHmmss-fff')
-    $baseName = "$($Record.txnId)-$stamp-postcheck"
+    # Timestamp alone collides when two independent attempts capture the same millisecond.
+    # A nonce makes the raw/main pair a new immutable artifact instead of overwriting evidence.
+    $nonce = [guid]::NewGuid().ToString('N').Substring(0, 12)
+    $baseName = "$($Record.txnId)-$stamp-$nonce-postcheck"
     $rawPath = Join-Path $txDir "$baseName-raw.json"
     $rawDocument = [ordered]@{
         schemaVersion    = $script:AttestationSchemaVersion

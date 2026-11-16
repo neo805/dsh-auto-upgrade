@@ -47,6 +47,7 @@ function Save-Record {
 
 function Get-RecordField {
     param($Record, [string]$Name)
+    if ($null -eq $Record) { return $null }
     if ($Record -is [System.Collections.IDictionary]) {
         if ($Record.Contains($Name)) { return $Record[$Name] }
         return $null
@@ -67,6 +68,7 @@ function Test-AutoUpgradeClosedUnverified {
     $outcome = [string](Get-RecordField -Record $Record -Name 'terminalOutcome')
     if ($outcome -ceq 'closed-unverified') { return $true }
     foreach ($step in @(Get-RecordField -Record $Record -Name 'steps')) {
+        if ($null -eq $step) { continue }
         if ([string](Get-RecordField -Record $step -Name 'step') -ceq 'close-failed') { return $true }
     }
     return $false
