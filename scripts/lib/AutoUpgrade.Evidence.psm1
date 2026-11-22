@@ -476,9 +476,11 @@ function Write-AutoUpgradePostcheckAttestation {
     if ([string]::IsNullOrWhiteSpace($Now)) { $Now = (Get-Date).ToString('o') }
     if ($RequireToolProbe -and $null -eq $ToolProbe) { throw 'postcheck tool probe report is required' }
     $toolProbeEvidence = $null
-    $isCoreRecord = (Get-AutoUpgradeTargetKind -TargetKind ([string](Get-EvidenceField -Value $Record -Name 'targetKind'))) -ceq 'core'
+    $recordTargetKind = [string](Get-EvidenceField -Value $Record -Name 'targetKind')
+    $requiresV2 = Test-AutoUpgradeToolAbV2Required -TargetKind $recordTargetKind `
+        -Target (Get-EvidenceField -Value $Record -Name 'target')
     if ($null -ne $ToolProbe) {
-        $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe -RequireV2:$isCoreRecord
+        $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe -RequireV2:$requiresV2
     }
     $toolSuiteId = if ($null -ne $toolProbeEvidence -and [int]$toolProbeEvidence.schemaVersion -eq 2) {
         $script:ToolProbeSuiteId
@@ -1119,11 +1121,15 @@ function Write-AutoUpgradeLiveActivationAttestation {
     if ($null -eq $pidValue -or [int64]$pidValue -le 0) { throw 'live activation requires a positive final host pid' }
     $rpcOk = Get-EvidenceField -Value $liveRpc -Name 'ok'
     if (-not (Test-AutoUpgradeJsonBoolean -Value $rpcOk)) { throw 'live activation liveRpc.ok must be a JSON boolean' }
+    if (-not [bool]$rpcOk) {
+        # A failed RPC probe means the promoted host never answered. Freezing that as a
+        # "passed" live-activation receipt would let a dead host look like a clean rollout.
+        throw "live activation liveRpc.ok is false (status '$([string](Get-EvidenceField -Value $liveRpc -Name 'status'))'); activation evidence is not written"
+    }
     $activationDocument = [ordered]@{
         enabledBundles = @(Get-EvidenceField -Value $Activation -Name 'enabledBundles' | ForEach-Object { [string]$_ })
         failedBundles  = @(Get-EvidenceField -Value $Activation -Name 'failedBundles' | ForEach-Object { [string]$_ })
-        finalHost      = [ordered]@{
-            pid                  = [int]$pidValue
+        finalHost      = [ordered]@{            pid                  = [int]$pidValue
             startedAt            = [string](Get-EvidenceField -Value $finalHost -Name 'startedAt')
             executable           = [string](Get-EvidenceField -Value $finalHost -Name 'executable')
             hostIdentityDigest   = [string](Get-EvidenceField -Value $finalHost -Name 'hostIdentityDigest')
@@ -1141,6 +1147,8 @@ function Write-AutoUpgradeLiveActivationAttestation {
                 })
         }
     }
+    $activationFailed = @($activationDocument.failedBundles)
+    $terminal = if ($activationFailed.Count -gt 0) { 'committed-degraded' } else { 'committed' }
     $root = Get-AutoUpgradeAttestationRoot -DshHome $DshHome
     $txDir = Assert-AutoUpgradePathWithin -Path (Join-Path $root ([string]$Record.txnId)) -Root $root
     New-Item -ItemType Directory -Force -Path $txDir | Out-Null
@@ -1178,7 +1186,7 @@ function Write-AutoUpgradeLiveActivationAttestation {
         hostDescriptor             = $hostDocument
         artifactIdentity           = $artifactIdentity
         activation                 = $activationDocument
-        result                     = [ordered]@{ status = 'passed'; terminal = 'committed' }
+        result                     = [ordered]@{ status = 'passed'; terminal = $terminal }
         rawEvidencePath            = $rawPath
         rawEvidenceHash            = $rawHash
         parentAttestations         = @([ordered]@{ path = [string]$parent.path; sha256 = [string]$parent.sha256 })
@@ -1191,7 +1199,7 @@ function Write-AutoUpgradeLiveActivationAttestation {
         path      = $mainPath
         sha256    = Get-FileHashHex -Path $mainPath
         status    = 'passed'
-        terminal  = 'committed'
+        terminal  = $terminal
         attemptId = $AttemptId
         createdAt = $Now
     }
@@ -1223,8 +1231,8 @@ function Test-AutoUpgradeLiveActivationEvidence {
     }
     $reference = $refs[$refs.Count - 1]
     if ([string](Get-EvidenceField -Value $reference -Name 'status') -cne 'passed' -or
-        [string](Get-EvidenceField -Value $reference -Name 'terminal') -cne 'committed') {
-        $problems.Add('live activation reference is not a passed committed receipt')
+        [string](Get-EvidenceField -Value $reference -Name 'terminal') -notin @('committed', 'committed-degraded')) {
+        $problems.Add('live activation reference is not a passed committed or committed-degraded receipt')
     }
     $root = Get-AutoUpgradeAttestationRoot -DshHome (Split-Path -Parent (Get-AutoUpgradeRecordDataRoot -Record $Record))
     $path = $null
@@ -1323,6 +1331,20 @@ function Test-AutoUpgradeLiveActivationEvidence {
     }
     $enabled = @(Get-EvidenceField -Value $activation -Name 'enabledBundles')
     $failed = @(Get-EvidenceField -Value $activation -Name 'failedBundles')
+    $documentTerminal = [string](Get-EvidenceField -Value (Get-EvidenceField -Value $document -Name 'result') -Name 'terminal')
+    $referenceTerminal = [string](Get-EvidenceField -Value $reference -Name 'terminal')
+    if ($documentTerminal -notin @('committed', 'committed-degraded')) {
+        $problems.Add("live activation terminal '$documentTerminal' is not committed or committed-degraded")
+    }
+    if ($referenceTerminal -cne $documentTerminal) {
+        $problems.Add('live activation reference terminal does not match the attestation result')
+    }
+    if ($documentTerminal -ceq 'committed' -and $failed.Count -gt 0) {
+        $problems.Add('live activation terminal is committed but failedBundles is non-empty; use committed-degraded')
+    }
+    if ($documentTerminal -ceq 'committed-degraded' -and $failed.Count -eq 0) {
+        $problems.Add('live activation terminal is committed-degraded but failedBundles is empty')
+    }
     if ($enabled.Count -eq 0) { $problems.Add('live activation enabledBundles is empty') }
     $entries = @(Get-EvidenceField -Value $liveRpc -Name 'entries')
     foreach ($name in $enabled) {

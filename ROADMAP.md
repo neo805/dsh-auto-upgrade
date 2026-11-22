@@ -1,9 +1,11 @@
 # ROADMAP / 当前路线与已知残留
 
-> 当前路线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」已全部交付
-> （`0.1.5-agent.4`，N8.0–N8.8 已提交）；下一阶段候选见下方 N9。
+> 当前路线：N9 已交付；N10「真实升级阻断项收口 → 全量回归 → Web 优先的 DSH 0.2.2-rc.5 实战」**已施工完成并通过全量回归**，实战仍需本机人工触发。
+> 当前版本为 `0.1.5-agent.6`（N10 施工版本）；下一批准发布再按协作规范递增。
+> 真实 Desktop/生产升级/真实 scheduler 尚未执行；N9.7 的 M4 能力当前是模块与入口契约，尚未嵌入 Switch/Supervisor 生产调用链。
 > 需求以 `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
-> 版本与发布纪律见 `COLLABORATION.md`。采用 `X.X.X-agent.X`。
+> 施工代理交接与当前红灯清单见 `docs/N10-HANDOFF.md`；实战步骤见 `docs/N10-PRODUCTION-EXERCISE.md`。
+> 版本与发布纪律见 `docs/COLLABORATION.md`。采用 `X.X.X-agent.X`。
 > N1–N7 是已交付历史，不再作为当前未完成事项重复排期。
 > 已知残留只有在修复或明确退役后才能移除，不得从发布报告中静默消失。
 
@@ -13,10 +15,10 @@
 |---|---|---|
 | **M0** | **已完成**：需求、冻结单、架构边界、测试脚手架 | 仅维护现行文档，不回写历史验收 |
 | **M1** | **主链已交付**：扫描、候选冻结、Review、原子 rename、受控执行与三段报告 | N9 安全正确性与局部优化 |
-| **M2** | **Web 主链与真实验收已交付；默认完成链进行中，仍未默认 staged** | AC-6 的全禁用基线/≤5 分批需显式 `-StagedActivation`；默认路径不得冒充闭环 |
-| **M3** | **Web 已验证；Desktop rehearsal/prepare/durable resume 已交付，双端实机仍进行中** | 双端真实完整事务尚未在 Desktop 执行；跨端结论仍保守串行 |
-| **M4** | **未开始** | N9-B 自更新 handshake、scheduled session、automation bootstrap |
-| **M5** | **未开始** | N9-C install-new、自然语言 policy 草案与人工确认 |
+| **M2** | **默认完成链已闭环** | 默认 Core runbook 走 Supervisor live activation；旧 `-StagedActivation` 已在 N10.6 从 Switch 物理删除；真实生产切换仍需人工执行 |
+| **M3** | **端到端 DTO 已闭环** | Prepare→Resume 使用 schema v2 DTO，接受 committed/committed-degraded；真实 Electron/完整事务仍需显式实机验收 |
+| **M4** | **核心契约已交付，生产接线未完成** | handshake、policy.yml、窗口幂等和 automation bootstrap 已有模块/入口；尚未嵌入 Switch/Supervisor 调用链，真实 scheduler 未运行 |
+| **M5** | **显式新装已交付** | InstallNew 复用 Verify/AddBundle，只接受明确包名；真实安装未执行 |
 
 ## N8 已交付
 
@@ -32,18 +34,52 @@
 | **N8.7** | journal、SemVer、capture 的有计数支撑优化 | `test/ps/Efficiency.Next.Tests.ps1` |
 | **N8.8** | 测试进程硬 timeout 与交付收口 | `test/ps/Runner.Next.Tests.ps1` |
 
-## 后续候选
+## N9 已施工并全量回归通过（`PASS: 87 test file(s)`）
 
-- **N9-A 安全正确性：** 配置截断、Gate 创建即入 JobObject、daemon/PID 身份、依赖交互归因、
-  restore 结构化失败分类。
-- **N9-B M4：** N→N+1 自更新 handshake 与默认关闭的 automation bootstrap；值守会话策略待 M4
-  核心实现后再裁定。
-- **N9-C M5：** install-new 离线闭包与自然语言 policy 草案，不直接写生产策略。
-- **N9-D 局部优化：** readiness 哈希、在线扫描有界并发、CLI JSON、retention parser 与直接 reparse fixture。
+| 范围 | 目标 | 先行测试 |
+|---|---|---|
+| N9.1 | rollback 第二边界、结构化失败、degraded 证据、baseline 恢复真实性 | TransactionRecovery / ActivationEvidence / LiveActivationRollback / AdapterRollbackFailure |
+| N9.2 | Supervisor owner identity、fencing、幂等恢复 | SupervisorOwnership |
+| N9.3 | suspended JobObject、daemon 身份、配置完整流 | Gates / Sandbox |
+| N9.4 | M2 默认 Supervisor live 路径，旧 staged overlay 退役 | DefaultPathContract |
+| N9.5 | Desktop Preparation DTO 与 approved identity transition | DesktopPreparationContract |
+| N9.6 | policy.yml 全量 schema、纯草案与人工确认 | PolicySchema / PolicyDraft |
+| N9.7 | M4 N→N+1 handshake、fake scheduler、窗口幂等与重建失败 | SelfUpdateHandshake / AutomationBootstrap |
+| N9.8 | M5 显式新装，复用 Verify/AddBundle | InstallNew |
+| N9.9 | Scan 总在线预算与八个 executor 新文件发布 | ScanOnlineBudget / contract |
 
-上述顺序是建议而非已批准需求；M4 的需求实现与项目版本号、agent 序号无关。
-Desktop 当前按“用户点击应用更新/重启、项目只管理插件恢复”施工；是否自动操作 Electron 安装器
-保留裁定未决，优先级、重要性与紧急程度均低。值守会话等 M4 实现后再议，当前不创建定时任务。
+详细技术路线和验收目标见 `docs/DEVELOPMENT-PLAN.md`。M4 的需求实现与项目版本号、agent 序号无关。
+项目需求者已于 2026-11-17 批准四项 N9 决断：Desktop 自身不豁免全禁用；真实值守默认仅 DryRun、
+仅用户明确 Confirm 才创建；automation 重建失败是 self-update Switch 前硬门，切换后失败进入 attention
+并保留人工命令；旧 staged flag 在 N9 给迁移错误，下一受控版本再物理删除。以上均为施工约束。
+
+## N10 当前施工清单（测试先行，未完成）
+
+| Todo | 验收目标 | 先行测试 |
+|---|---|---|
+| N10.1 | plugin/core 新写证据统一 v2/v6；liveRpc=false 零 attestation | N10PluginEvidenceClosure / ActivationEvidence |
+| N10.2 | 同 ID 活 owner 与过期 lease 不并发；rollback 结果真实；Resume 不累积 owned host | N10SupervisorSafety / N10WebHostRecovery |
+| N10.3 | Desktop Prepare/Resume 含 dsh-auto-upgrade 全禁用和分批恢复 | DesktopPrepare / DesktopPreparationContract |
+| N10.4 | Scan 三态、undeclared pending、真实 pickedTag、毫秒 deadline | Scan / N10RegistryDeadline / Efficiency |
+| N10.5 | handshake capture 超限 fail-closed，结构化错误正确归因 | SelfUpdateHandshake |
+| N10.6 | 物理删除退役 StagedActivation，保留现役 live activation | N10ArchitectureContract / DefaultPathContract |
+| N10.7 | 全量测试、pack、Web 验收；AC-4 性能采样明确留 N14 | 固定验证阶梯 |
+| N10.8 | 用户触发 Web 第三方插件和 Core rc.5 实战；Desktop 另行批准 | 逐 txn 实机证据 |
+
+技术路线和逐项验收见 `docs/DEVELOPMENT-PLAN.md`；竞品采纳/延后裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`。
+N10 完成后可实战升级 Web 第三方插件与 Core；本插件自更新仍须等 N11 的 Switch 硬门与真实 scheduler adapter，不能把 N9 模块契约当成已接线。
+
+## N11+ 候选
+
+- **N11 M4 生产接线：** candidate 内 N+1 handshake/automation，Host-generated id、CAS、可重放人工命令、loopback scheduler adapter 和真实 canary。
+- **N12 Web 插件渐进激活：** 只有需求者明确要求第三方插件也走 baseline→≤5→final 时立项；不得复用 core/Desktop 证据冒充。
+- **N13 能力与供应链证据、bounded approval：** capability diff、integrity/provenance/scripts/audit、candidate+inventory+policy+TTL 单次审批分别定义契约。
+- **N14 InstallNew/性能：** Confirm 参数完整转发；AC-4 冷/热各 20 次，physical/health/total 分开报告。
+
+## 后续测量候选
+
+readiness 哈希/证据复用、registry 有界并发、CLI JSON、retention parser、直接 reparse fixture 与固定路径部署
+rename 窗口，均需另行测量和红灯测试，不属于 N9 承诺范围。
 
 ## Deferred research follow-ups
 
@@ -73,19 +109,32 @@ legal restore-original retained candidate; reparse-point rejection in executor t
 snapshot-retention shape validation; TEMP-before-USERPROFILE redaction in both slash forms; explicit
 blank-Home rejection; and DSH 0.2.2 target/non-target skip, startup severity and registry fallback.
 CloseFailed ATTENTION 持久化、attestation 命名、journal 物化、capture 重扫与 SemVer 重解析
-已提升到 N8，不在下方重复计为独立延期项；本清单只保留 N8 之外的残留。
+已提升到 N8，不在下方重复计为独立延期项；本清单保留尚未关闭的残留，N9 已关闭项用
+**Closed in N9** 标注并仅作审计记录。
 
-- **R15 partial: ordinary rollback still uses a mutable expected exit code.** The CloseFailed path no
-  longer wraps record/journal I/O as a domain exit 2, but the normal rollback executor still carries
-  `expectedFailureCode=2`; a SaveRecord/journal I/O failure in that path can still be misreported.
-  Replace it with structured exception metadata in a later convergence; do not classify by error text.
+- **Closed in N9.1 — R15: ordinary rollback had a mutable expected exit code.** The normal rollback
+  executor now treats unexpected persistence failure as exit 1 and carries
+  `PERSISTENCE_FAILED` from structured exception metadata, not error text. Domain rejection remains 2.
 - **No single Decision type or full ActionSpec table.** rc.10 shares the read-only helpers for
   planner, close intent, owner and apply authorization, and re-reads disk before each side effect.
   A closed data table for all nine actions remains an architecture task, not a claim of this release.
-- **Early child processes can escape the job object.** The launcher is assigned to a Windows
-  Job Object after `Process.Start()`, so a child spawned in that short window is not covered.
-  The current regression proves cleanup after assignment; a suspended-process assignment is
-  deferred because it requires a native process-creation path.
+- **Closed in N9.3 — early child processes escaped the Windows Job Object.** Managed processes now
+  use suspended create → assign → resume; `AssignedBeforeResume` and `IsProcessInJob` cover the
+  former gap. The existing cleanup regression remains as defense in depth.
+- **Closed in N9.1 — rollback lacked a second-rename foreign-content check.** Before the second
+  rename, rollback re-reads and verifies the quarantine's base manifest/ownership; foreign content
+  is preserved and refused.
+- **Closed in N9.2 — Supervisor lease/CAS was not execution exclusion.** Live owners are identified
+  by PID+start time, successors are refused before handler execution, and stale fencing is checked
+  before the adapter action. Exactly-once still relies on the adapter idempotency contract.
+- **Closed in N9.3 — gate config capture treated a bounded tail as the full input.** The gate keeps
+  a full 16 MiB structured stream separate from the diagnostic tail and fails closed with
+  `CONFIG_CAPTURE_TRUNCATED` beyond the budget.
+- **Closed in N9.3 — daemon health was PID-only and any-alive.** Each required bundle now needs one
+  live instance whose PID, start time and executable match; a missing bundle fails the whole check.
+- **Closed in N9.5 — Desktop Prepare→Resume DTO was broken.** Prepare emits schema v2 with
+  backup.path/preparedBackupHash/source/expected identity/terminal; Resume consumes it directly,
+  accepts committed and committed-degraded, and checks approved identity transitions.
 - **Sub-second boot budgets remain best-effort.** URL discovery, settle and cleanup use a
   monotonic Stopwatch and bounded capture, but `Invoke-WebRequest` still rounds its timeout to
   whole seconds and the process-tree kill waits up to one second. A run may therefore overshoot
@@ -122,10 +171,15 @@ CloseFailed ATTENTION 持久化、attestation 命名、journal 物化、capture 
   mount sees the current tree and matching stamp as ready and performs no further cleanup. Keep the
   residue for inspection until a bounded cleanup design exists; do not turn this into a NOT_READY
   publication or delete an unverified backup automatically.
-- **Postcheck evidence is not the final activation receipt.** `tool-ab-v1` 已接入硬门，但
-  最终 live enabled/failed 集合尚未成为 Transaction Commit 的必要证据（N8.1），v1 也缺少
-  可重算 outcome（N8.6）。Desktop/Electron health 仍需独立验收；`live-base` rollback probe
-  同样不能代替最终激活回执。
+- **Closed in N9.1 — degraded live evidence had no consistent terminal.** Transaction Commit still
+  requires final live enabled/failed evidence, and tool outcome remains independently recomputable.
+  The writer now records committed-degraded when failedBundles is non-empty; the validator accepts
+  both valid terminals and rejects committed+failedBundles or degraded+empty. Desktop/Electron health
+  still needs independent acceptance; the `live-base` rollback probe is not a final activation receipt.
+- **M4 contracts are not wired into Switch/Supervisor.** The handshake, automation bootstrap and
+  window claim live behind modules and thin entrypoints; no production transition yet invokes them.
+  Do not describe this as a working self-updating duty loop until integration and a real scheduler
+  acceptance exist.
 - **Readiness is a finite projection, not continuous monitoring.** `Get-AutoUpgradeReadiness`
   evaluates one action against the on-disk site at one moment; the executors re-read at the
   declared side-effect boundaries, but the mechanism does not solve full ABA, concurrent foreign
@@ -186,8 +240,9 @@ CloseFailed ATTENTION 持久化、attestation 命名、journal 物化、capture 
 - **Online scan still compares plugins with `latest` only.** rc.10 makes the channel explicit
   (`selectionPolicy=npm-latest`, `pickedTag=latest`) and adds registry fallback/reason codes, but
   changing plugin channel semantics is a product decision. Offline remains the default.
-- **Online scan remains sequential.** Each unique npm package can consume its 8 s request timeout;
-  there is no overall online budget or bounded concurrency.
+- **Online scan remains sequential and has no overall budget.** Each unique npm package can consume
+  registry fallback timeouts. N9.9 adds a total monotonic deadline with stable pending evidence;
+  bounded concurrency remains a separate measured candidate.
 - **Candidate completeness is allowlist-based.** Verify copies the shared manifest list,
   not every possible profile file. Unknown live-only files are neither copied nor rejected
   as a class; a profile outside the supported layout still needs an explicit inventory check.

@@ -350,7 +350,10 @@ try {
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath -CloseFailed
         $stateChanged = $true
     } else {
-        $expectedFailureCode = 2
+        # Domain refusals (manual/committed/authority) were decided above. Everything
+        # Invoke-RollbackTransaction can throw here is an unexpected execution or
+        # persistence failure, so the process must use the infrastructure exit code.
+        $expectedFailureCode = 1
         Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
         $expectedFailureCode = 1
         if ($mutatingPlan) { $stateChanged = $true }
@@ -417,6 +420,13 @@ try {
     Write-Result $final $(if ($outcome.Success) { 0 } else { 2 })
 } catch {
     $message = $_.Exception.Message
+    $reasonCode = $null
+    try {
+        if ($null -ne $_.Exception.Data -and $null -ne $_.Exception.Data['reasonCode']) {
+            $reasonCode = [string]$_.Exception.Data['reasonCode']
+        }
+    } catch { }
+    if (-not [string]::IsNullOrWhiteSpace($reasonCode)) { $expectedFailureCode = 1 }
     $actualPhase = if ($null -ne $record) { [string]$record.phase } else { 'RESTORE' }
     if ($null -ne $record) {
         try {
@@ -447,6 +457,7 @@ try {
         ok = $false; changed = [bool]($stateChanged -or $failureEntryWritten -or $phaseChanged -or $recordChanged)
         phase = $actualPhase; txnId = $TxnId; error = $message
     }
+    if (-not [string]::IsNullOrWhiteSpace($reasonCode)) { $failure['reasonCode'] = $reasonCode }
     if ($entryError) { $failure.entryError = $entryError }
     Write-Result $failure $expectedFailureCode
 } finally {

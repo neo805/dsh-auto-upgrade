@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文以当前代码 `0.1.5-agent.4` 为实现基线；施工版本采用 `X.X.X-agent.X`。
+> 本文以当前代码 `0.1.5-agent.6` 为实现基线；施工版本采用 `X.X.X-agent.X`。
 > 已交付机制与当前缺口分开记录，不把历史红灯继续当作现行缺陷；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -233,9 +233,8 @@ shape、live=candidate、quarantine=base 的身份 preflight。already-committed
 ### 6.3 有限保证
 
 A/A₀/B₀/B 是目标证据链：复制保真、候选对照、提升物理连续性与生产健康。当前
-`tool-ab-v1` 已接入 Postcheck/Commit 硬门，inventory 不再被单独冒充为工具可调用证据；
-但 v1 只保存分类结论而没有最小原始 A/B outcome，第三方不能独立重算，N8.6 将升级为 v2。
-有限采样也不解决 candidate→foreign→candidate 的完整 ABA。
+`tool-ab-v2` 已接入 Postcheck/Commit 硬门，保存可独立重算的最小原始 A/B outcome；inventory
+不再被单独冒充为工具可调用证据。有限采样仍不解决 candidate→foreign→candidate 的完整 ABA。
 
 ## 7. AutoUpgradeReady(action)
 
@@ -362,42 +361,39 @@ pwsh -File test/ps/Run-All.ps1
   探测，若单独健康的 bundle 组合仍失败，则保守停用整批。最后必须用已验证集合再启动一次。
 - 失败 bundle 的 entry 以 `disabled: true` 写入候选 profile 的 `cordis.patch.yml`，其余
   bundle 保持启用；报告记录 `coreIsolation`。
-- `Invoke-AutoUpgradeStagedActivation` 把同一“全禁用 → 分批启用 → final”序列抽成不触碰
-  宿主/路径的编排原语：调用方提供 `OverlayWriter` 与 `BootProbe`，helper 返回
-  `declared/active/enabled/failed/probes/kept/inactive`。`BundleIsolation.Tests.ps1` 覆盖成功、
-  失败拆单、空启用集合与平台 keep-list。
-- Switch 的 `-StagedActivation` 只在 core 事务的 Postcheck 中复用该原语：两次 rename 后先跑
-  全禁用基线，再按 ≤5 分批启用，最后才做常规 BootGate；每次 probe 都启动/清理独立宿主，证据
-  写入事务 `shadow/<txn>/staged/staged-activation.json`；证据含 `snapshot.before`（声明/active/
-  keep-list/inactive）与 `snapshot.after`（启用/失败/keep-list/inactive），可做前后清单对比。
-  失败使 Postcheck gate 失败并走既有 rollback。该开关目前仍是 opt-in；N8.1 要求默认 core
-  完成链消费真实 live activation 证据，不能把该候选探针或单次 BootGate 当作 AC-6 的完成证明。
+- `Invoke-AutoUpgradeStagedActivation` 仍是可复用的纯编排原语，但旧 Switch
+  `-StagedActivation` overlay 不是默认完成链：它缺少真实 Host 的 live enabled-set attestation，
+  不能替代 Supervisor baseline → ≤5 批次 → final → `live-activation-v1` → Commit。
+  旧开关已在 N10.6 从 Switch 物理删除（参数、helper、Postcheck 分支），默认 runbook 只保留 Supervisor 路径。
+  `BundleIsolation.Tests.ps1` 继续保护纯 helper 的成功、失败拆单、空集合和平台 keep-list。
 - Desktop 不参与本机制。
 
-## 12. v0.3 静默窗口与 live activation（当前实现边界）
+## 12. v0.3 静默窗口与 live activation（N9 交付边界）
 
-本节记录当前已交付原语与 N8 仍需闭合的边界：
+本节只记录现行事实；N8/N9 已完成项不再写成待办：
 
-- 唯一用户配置源是 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` fail-closed 并提示迁移，
-  不能双读。Supervisor 已有持久 job、单写者、原子保存、lease/fencingToken、heartbeat、终态幂等
-  和未确认 intent 的 ATTENTION 对账。
-- 原子提升段仍只 rename。`AutoUpgrade.LiveActivation.psm1` 已按 baseline → ≤5 批次 → final
-  编排停宿主、原子提交启用集、启动和探针；auto-upgrade 自身放最后一批。batch 失败隔离有证据的
-  插件，final 失败回撤到可验证子集；foreign host 只检测和记录，不 kill、不盲 rollback。
-- `AutoUpgrade.WebHostAdapter.psm1` 已接真实 Web 宿主并通过隔离验收；当前活跃判断仍需从
-  “enabled 或 phase active”收紧为“enabled 且 phase active”。更重要的是，Supervisor 的
-  `LIVE_ACTIVATION_COMMITTED` 目前不是 Transaction Commit 的必要证据，job 与 Transaction 可能
-  分别报完成。N8.1 以绑定事务和 Host 身份的 `live-activation-v1` 闭合这条链。
-- `AutoUpgrade.ToolProbe.psm1` 的同一 plan/runner 工具矩阵已接入 Postcheck/Commit；v1 只保存
-  分类与摘要，N8.6 增加可独立重算的原始 outcome，并区分业务失败与 transport 失败。
-- `lib/host-probe.js` 已使用 scoped Agent 执行真实宿主工具矩阵，但 scoped agent 创建失败时
-  仍可能回退 root definition context；N8.2 要求零 root 调用的 fail-closed。
-- Desktop 当前交付的是 rehearsal 与 prepare 清单，不是 Desktop core rename。N8.3 先消除 rehearsal
-  到源 profile 的可写 junction 并收紧 active/RPC 语义，N8.4 再增加 durable resume 记录和
-  kill/resume 测试；真实 Electron 操作始终需要独立 opt-in。
+- 唯一用户配置源是 `$DSH_HOME/auto-upgrade/policy.yml`；旧 `config.json` fail-closed。N9.6 已扩展
+  schedule/mode/scope/budget/retention/pins/excludes/exemptions/knownUnknowns 的强类型解析与校验；
+  默认仍是每日 18:05 轻扫描、周一 03:05 深度判定、`Asia/Shanghai`。真实 scheduler 尚未运行。
+- Supervisor 已用 worker PID/startTime 判断 owner，并在 adapter 副作用前执行 fencing 与身份检查；
+  活 owner 超时也不会被第二 worker 接管。恢复承诺仍是持久 intent + 幂等 adapter，不是通用
+  exactly-once；M4 的 contract/bootstrap 尚未嵌入 Switch/Supervisor 调用链。
+- `AutoUpgrade.LiveActivation.psm1` 已编排 baseline → ≤5 批次 → final，Transaction Commit 要求
+  绑定事务和 Host 身份的 `live-activation-v1`。默认 Core runbook 已切到
+  `Supervisor -Kind live -Start -Confirm`；旧 Switch `-StagedActivation` 已在 N10.6 删除，
+  传入会由参数绑定报错。
+- Evidence writer 按 failedBundles 写 committed 或 committed-degraded，validator 校验其一致性；
+  `tool-ab-v2` 与 scoped HostProbe fail-closed 已交付。活跃判断为 enabled 且 phase active。
+- 原子 promote 与 rollback 都在第二个 rename 前重读身份。rollback 只以 quarantine 对齐 base、
+  以 discarded 作为证据；不得把已移动 live 树的 runtime-only 写入与冻结 candidate 比较，也不得
+  为“消重”删除 promote 的新鲜复查。
+- Desktop Prepare 输出 schema v2 的 backup.path、preparedBackupHash、source/expected identity 和
+  真实 terminal；Resume 接受 committed/committed-degraded，并校验 preparationApproval 的明确身份迁移。
+  真实 Electron 操作始终需要独立 opt-in，默认测试只用 fake adapter。
+- M5 InstallNew 只接受用户明确给出的精确包名，歧义即停，并复用 Verify `-AddBundle`；不新增安装引擎。
 - `WebLive.Acceptance.ps1` 等真实宿主测试保持独立 opt-in，必须同时提供显式开关和隔离
   `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本是
-  `0.1.5-agent.4`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
+  `0.1.5-agent.6`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
 
 - 真实演练：本地构建的 `0.2.2-rc.3` 候选 `core-20261113215829-30c8f2`（ambient 宿主仍为
   `0.2.2-rc.2`）的 16 个可隔离 bundle 在 baseline、3 个批次和 final 中全部通过，

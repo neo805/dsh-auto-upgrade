@@ -2,300 +2,169 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.5-agent.4` (N8 completion-chain correction: core activation now has one `live-activation-v1` evidence that binds the transaction, profile, candidate, promotion host, final live host and enabled/failed set, and Commit refuses without it; the Supervisor live handler validates identity before side effects and only reports committed after the Transaction commits. HostProbe fails closed when a requested scoped agent cannot be created, Desktop rehearsal no longer writes back through a junction and durable post-restart resume is implemented, CloseFailed attention survives later scans, tool A/B evidence is recomputable from retained outcomes, journal/capture hot paths are linear, and the test runner bounds each file with isolated captures. The Desktop core upgrade stays a user-clicked app update. Lineage: `0.1.4-rc.1` was the build the model-delivered Web sessions accepted, `0.1.4-rc.2` its docs-final pack, `0.1.4-rc.3` the live-path completion pack; it supersedes the packed `0.1.3-rc.5`, which is not reusable). Earlier N1–N5 work remains the base: core identity is re-resolved from the actual package root after every switch, the supervisor persists immutable intent and fences late owners, live activation proves host stops and keeps the final host alive with durable `candidateVersion` / `finalHost` evidence, and batch failures roll back, isolate single culprits and turn infrastructure exceptions into ATTENTION. Web real-machine acceptance is complete, including the isolated real-host live acceptance (`WebLive.Acceptance.ps1 -RealWeb`). Desktop prepare and durable resume are implemented; the producer still clicks the app update, so Desktop never swaps its own Electron. Historical rc.2/rc.3 fixes: preset loader resolution, real session smoke and a private daemon sandbox.) · [Changelog](CHANGELOG.md) · [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) · [Roadmap](ROADMAP.md)
+**Version:** `0.1.5-agent.6` · [Changelog](CHANGELOG.md) ·
+[Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) ·
+[Roadmap](ROADMAP.md) · [Collaboration norms](docs/COLLABORATION.md)
 
-> **Environment note:** on this machine `web` is the developer's shadow target for
-> exercising auto-upgrade; DSH Desktop is the actual production profile. Tests and
-> switches performed against `web` do not touch Desktop's Electron-managed runtime.
+`dsh-auto-upgrade` is a DSH (DeepSeek Harness) bundle that scans installed profiles for
+updates, verifies a candidate in an isolated home, and switches with two directory
+renames. Rollback is a reverse rename: no network and no reinstall.
 
-A DSH (DeepSeek Harness) bundle that scans your installed profiles for updates, stages
-the update in an isolated home, gates it, and then switches by two directory renames —
-with a rollback that needs no network and no reinstall.
-
-> **Work in progress.** This is `0.1.x`: the read-only scan, the plugin and DSH-core
-> candidate pipelines, the reversible switch, and a real DSH 0.2.2-rc.2 switch in the
-> shadow profile work today. The v0.3 policy, durable supervisor, live-activation
-> orchestration and failure-layering modules are implemented and unit-tested. A real
-> host-side tool probe can create a scoped agent and execute `markitdown`; the
-> normal-host activation adapter and isolated real-Web live acceptance work.
-> Promoted-candidate A/B is wired into the evidence gates. N8.1 binds final live activation
-> to the Transaction/job terminal state; N8.3/N8.4 cover Desktop isolation and durable
-> resume. The current package is `0.1.5-agent.4`; the agent suffix is now the only active project-version channel.
-> The table below is the honest state, not the aspiration.
+> **Status.** The N9 safety and ownership closure is delivered: rollback revalidates the
+> source boundary, degraded live activation is recorded truthfully, the supervisor is
+> single-owner, daemons are identified by process start time and executable, large
+> config dumps are no longer truncated, Desktop prepare/resume share one DTO, and
+> policy/install-new/self-update contracts are covered by tests.
+>
+> **Boundaries.** The M4 self-update handshake and automation bootstrap are contract
+> modules and entry points, not yet wired into the Switch/Supervisor production path.
+> The Desktop app update remains a user-clicked Electron action; no real Desktop
+> transaction, real scheduler task, or real production upgrade was performed in N9.
 
 ## What works today
 
 | Area | State |
 |---|---|
-| Read-only scan: per-profile dependency inventory, source classification (npm / file / link / git), engine + peer gate, snapshot, report, root entry file | ✅ |
-| Candidate build in an isolated home (own `node_modules`), shape check before and after gates, full-stream YAML-shape dump gate, authenticated isolated boot probe, monotonic whole-gate deadline, bounded streaming capture | ✅ |
-| DSH-core candidate verification for a global-npm `packageRoot`: exact-version install into an isolated prefix, Node requirement read from the candidate's own `engines.node`, nested-closure/reparse checks, full profile clone, candidate shim, and a hard failure if **any** deployed bundle is skipped | ✅ test-shadow `web` switched to 0.2.2-rc.2 |
-| Candidate-content fingerprint over the whole staged profile (including `node_modules`), plus transaction/evidence identity and current-home path binding | ✅ |
-| Switch (two renames), rollback (reverse rename), commit; base/candidate/quarantine identity is re-proven immediately before each rename, and compensation restores only a proven base | ✅ |
-| Transaction manifest: one non-terminal transaction per outer Home; every live-touching action checks ownership before any write/rename | ✅ |
-| Post-switch check: `-Postcheck` boots the live host, requires a `pluginInventory/list` RPC answer, and writes a machine attestation bound to a durable attempt, one owning-host descriptor and suite v4; failed or post-probe-drifted evidence stops at ATTENTION, and Commit requires matching passed evidence | ✅ |
-| Per-action readiness: `Get-AutoUpgradeReadiness` returns a closed `ready / deny / model-required` envelope for the nine standard actions, and refuses unknown actions, unsupported schemas, missing facts or evaluation errors | ✅ |
-| Post-rollback check: Restore, Switch Rollback and automatic rollback probe the restored base as `scene=live-base`, report physical/health/total timing, and use ATTENTION instead of claiming health when the base probe fails | ✅ |
-| Committed revert: a new `kind=revert` transaction with a new txnId; the old committed history is immutable and failure restores the current version | ✅ |
-| DSH-core switch/revert through the same two-rename transaction: only the `packageRoot` moves, the global shim stays put, the promoted host is compared with the promotion identity, and a process guard refuses to swap a `packageRoot` a live host is executing | ✅ test-shadow `web` switched to 0.2.2-rc.3 |
-| Multi-profile core impact: every shared profile except the target, Desktop and configured skips is copied and dependency-mounted; each gets a bundle-layer dump plus a merged `--dump-config` gate, and profiles declaring `dsh-web-app` also boot. Headless-only profiles are reported as config-only, any failure blocks promotion, and the report records the exclusion reasons | ✅ code-enforced; skips explicit |
-| Candidate bundle isolation: `-IsolateBundles` disables every isolatable plugin bundle while keeping the base/web-app runtime enabled, enables batches of at most five, splits failures to exact bundles, and persists only the crashing bundle entries as `disabled: true` | ✅ candidate Verify |
-| Switch staged activation: `-StagedActivation` repeats the all-disabled → batched-enable → final sequence after the two renames for core transactions, stores probe evidence under `shadow/<txn>/staged/`, and rolls back on failure | ✅ opt-in; the default core completion chain is bound to final live evidence |
-| Durable supervisor: `AutoUpgrade.Supervisor.psm1` and `Invoke-AutoUpgradeSupervisor.ps1` persist one `queue/<txnId>/job.json` with immutable intent, revision, lease/fencing, heartbeat, idempotent terminal replay and explicit ATTENTION reconciliation | ✅ module/CLI tested; the `live` handler consumes a promoted core transaction, while scan/verify handlers are still unwired |
-| Live activation and failure layering: `AutoUpgrade.LiveActivation.psm1` stops the managed host, commits the enabled set, starts and probes it; baseline rolls back core, batch isolates failed plugins, final degrades to a verified subset, and a foreign host is never killed | ✅ injected callbacks, a real isolated-Web adapter, and one live-activation evidence consumed by Transaction Commit |
-| Tool-level A/B matrix: `AutoUpgrade.ToolProbe.psm1` compares the same plan/scenes, classifies regression / official absorption / pre-existing / warning / invalid evidence, and a passing report is written as `tool-ab-v2` suite v6 whose retained outcomes let a validator recompute every classification; it is a hard gate for Verify, Promote, Postcheck and Commit | ✅ module + fixture CLI tested; real A/B executed against the promoted core candidate |
-| Fail-closed CLI: one action per Switch call; DryRun shares the mutation ownership decision; invalid Home paths return one JSON line; expected domain failures exit 2 and unexpected I/O exits 1 | ✅ |
-| Executor deployment: source/target tree hashes, mirror sync and controlled replacement under `$DSH_HOME/auto-upgrade/scripts/`; structured readiness and an `EXECUTOR_NOT_READY / model-required` warning when deployment fails; invalid sources or a failed stamp publication preserve/restore the last known-good executor tree and stamp | ✅ |
-| Bounded evidence retention: 5 snapshots per profile, 30 complete report pairs (scan / verify / revert) and 30 scan baselines; snapshot publication is staged, UTC chronology, malformed evidence preserved and counted, single-sided reports left untouched, attestation ownership follows the parsed transaction `txnId`, and active/corrupt transactions suspend cleanup | ✅ |
-| Functional probe matrix (tool-level A/B diff against the live profile) | ✅ real host transport, bound into promoted-candidate Postcheck and Commit |
-| Dual-end orchestration: verify on Web first, then prepare Desktop | ✅ rehearsal/prepare plus durable post-restart resume with CAS and batch isolation |
-| Self-update chain + scheduled duty session (automation task) | ⏳ planned (M4) |
-| Installing a plugin that is not installed yet; natural-language config | ⏳ planned (M5) |
-
-Earlier releases were tested end to end on Web with two real upgrades
-(`clearai-dsh` 0.5.5 → 0.5.6 and `@changfenhuang/dsh-genui` 0.13.0 → 0.14.0). This release
-completed a real test-shadow `web` switch to DSH `0.2.2-rc.3` from `0.2.2-rc.2` and then
-upgraded `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 on that new core, each with a genuine
-`tool-ab-v1` matrix, Postcheck inventory evidence and Commit. `dsh-tool-ocr` 0.1.3 was refused
-by the boot gate instead of being forced: it imports `installSettingsSection` from
-`@deepseek-ai/dsh-settings`, an export the 0.2.2 core no longer provides, so the live profile
-stays on 0.1.1 and the failed candidate was aborted. Both upgrades were driven from
-model-delivered DSH Web sessions whose reports are reviewed by the producer before any
-Desktop step; machine evidence stays under `$DSH_HOME/auto-upgrade/`.
-`dsh-auto-upgrade-0.1.5-agent.4.tgz` is the daemon-isolation pack: pre-commit candidate hosts use a private XDG/TEMP sandbox, the gate fingerprints production daemon state around every boot and trips `EXTERNAL_STATE_TOUCHED`, root dependency major-downgrades block promotion, and a newly installed plugin is activated in the candidate bundle list. `dsh-auto-upgrade-0.1.5-rc.2.tgz` is the readiness-coverage pack: it adds the two Desktop executors, the roster rehearsal protocol, static loader resolution, the session smoke and their tests; `dsh-auto-upgrade-0.1.5-rc.1.tgz` was the first Desktop prepare/resume tarball and is superseded. `dsh-auto-upgrade-0.1.4-rc.3.tgz` was the live-path completion tarball: it added
-process-tree ownership fix and the journal-derived profile path, both found by the
-isolated real-host live acceptance. `0.1.4-rc.2` is the docs-final pack of the
-Web-accepted `0.1.4-rc.1` code, and `0.1.3-rc.5` was the last planning-era pack.
-Installation and Web BootGate evidence for rc.5 are
-recorded in the handoff report rather than embedded here, so the documents inside
-the tarball cannot refer to an older build.
-The current tree is covered by the **full PowerShell suite (72 files) plus 37 Node
-tests**, with every PowerShell file bounded by a timeout, isolated stdout/stderr captures
-and process-tree cleanup. It adds live-activation evidence binding, HostProbe fail-closed
-isolation, Desktop source isolation and durable resume, persistent CloseFailed attention,
-recomputable tool A/B outcomes, linear journal/capture paths and bounded runner behavior to
-the existing recovery, evidence, redaction and retention coverage.
-The Desktop side is not covered by a real transaction yet.
+| Read-only scan: per-profile dependency inventory, source classification, engine and peer checks, snapshot, report, bounded online registry budget | ✅ |
+| Plugin candidate: isolated home, exact Spec install, full profile clone, shape checks, dump and authenticated boot gates | ✅ |
+| Core candidate: global-npm `packageRoot`, exact version in an isolated prefix, Node requirement from the candidate itself, closure and reparse checks, candidate shim | ✅ |
+| Transaction: two-rename switch and rollback, durable recovery intent, identity rechecks before each boundary, compensation only to a proven base | ✅ |
+| Supervisor: one non-terminal job per queue, owner process identity, lease/fencing, heartbeat, idempotent terminal replay | ✅ |
+| Live activation: stop and prove the host is down, enable in bounded batches, isolate failures, keep the final host alive, write `live-activation-v1` evidence consumed by Commit | ✅ |
+| Desktop: prepare with backup hash and versioned preparation DTO; durable resume after restart; Electron update still applied by the user | ✅ prepare/resume |
+| Policy: one `policy.yml` schema for schedule, mode, scope, budget, rollout and retention; natural-language edits produce a pure draft + diff, never a direct write | ✅ |
+| Explicit new install: requires a user-named package and Spec, refuses ambiguity, reuses Verify with `-AddBundle`, never calls npm/pnpm directly | ✅ |
+| Self-update contract: N calls N+1 through a child process with `--contract-version`, validates the JSON handshake and never imports candidate modules | ✅ contract only |
+| Automation bootstrap: DryRun by default; explicit Confirm with an injected scheduler port; task ownership and window claims are idempotent | ✅ contract only |
+| Evidence and readiness: bounded retention, recomputable tool A/B outcomes, closed readiness envelopes, structured CLI failures | ✅ |
 
 ## Requirements
 
 - Windows 10/11 with PowerShell 7.
-- A DSH install whose profile you want to maintain (developed and tested against
-  `0.2.1-rc.2`, `0.2.2-rc.2` and `0.2.2-rc.3`; test-shadow `web` is now on `0.2.2-rc.3`;
-  `engines.dsh` is `>=0.2.0-rc.1 <0.3.0-0`).
-- `pnpm` on `PATH` — the plugin candidate build installs into an isolated profile.
-- For a DSH-core candidate: a Node version satisfying the candidate's own `engines.node`, and
-  `npm` available next to the resolved node.
-- Network (or a warm pnpm/npm cache) when the target version is not cached.
+- A DSH installation whose profile you want to maintain.
+- `pnpm` on `PATH` for plugin candidate builds.
+- For a core candidate: a Node version satisfying the candidate's own `engines.node`, and
+  `npm` next to the resolved node.
+- Network or a warm package cache when the target version is not cached.
+
+The bundle declares `engines.dsh` as `>=0.2.0-rc.1 <0.3.0-0` and has no runtime
+dependencies.
 
 ## Quick start
 
 ```powershell
 # 1) install the bundle into a profile, then restart the host once
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.5-agent.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-<version>.tgz
 
-# 2) the two skills appear in the catalog; scanning is read-only
+# 2) scan is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
-# 3) stage the update in an isolated home and gate it (production untouched)
+# 3) build and gate a plugin candidate in an isolated home
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
-  -Profile web -Plugin clearai-dsh -Spec 0.6.0
+  -Profile web -Plugin <plugin-name> -Spec <exact-version>
+```
 
-# 4) stop the host, preview, switch and write the Postcheck attestation
+For a **core** transaction, the default completion path is the Supervisor; a bare
+`Switch -Commit` is not the core completion chain:
+
+```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
-# if Confirm omitted -Postcheck, run the standalone probe on the promoted record:
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
-# then start the host normally and confirm it serves
 
-# 5) Commit requires a passed attestation; or go back
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 `
+  -QueueRoot $env:DSH_HOME/auto-upgrade -TxnId <id> -Kind live -Profile <profile> -Start -Confirm
+```
+
+Only `committed` or an explicitly isolated `committed-degraded` terminal counts as done;
+`attention`, `rolled-back` and `failed` are reported as failures.
+
+For a **plugin** transaction, after Verify and Postcheck the user-only apply action is:
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
-
-# 6) after Commit, create an independent reverse transaction and run it through the same gates
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
 
-A deterministic tool-A/B report can be produced from relative fixtures
-(`<FixtureRoot>/<scene>/<fixture>.json`, each with `tools` and `results`). The CLI rejects
-traversal/absolute fixture names and exits `2` on a veto when `-FailOnVeto` is set:
-
-```powershell
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeToolProbe.ps1 `
-  -PlanPath .\tool-plan.json -FixtureRoot .\tool-fixtures -OutPath .\tool-report.json -FailOnVeto
-```
-
-The real host path is `lib/host-probe.js`: it creates a scoped agent, executes tools and
-disposes the agent. It has passed a two-isolated-`web` `markitdown` A/B in the test shadow;
-fixture mode remains the deterministic fallback. Neither path is wired into Postcheck yet.
-
-A DSH-core candidate is the same pipeline with `-TargetType Core`, but only a proven
-global-npm `packageRoot` closure is accepted. Until the production profile's bundles are
-compatible, exercise it against an **isolated** prefix/home:
-
-```powershell
-$prefix = "$env:TEMP\au-core-runtime"
-$home   = "$env:TEMP\au-core-home"
-# install 0.2.1-rc.2 into $prefix and create a throw-away profile with the bundles to test first
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -Profile <canary-profile> -TargetType Core `
-  -Plugin '@deepseek-ai/dsh' -Spec 0.2.2-rc.2
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Confirm -Postcheck
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Commit
-```
-
-The core verifier refuses a candidate that skips **any** deployed bundle. On this machine the
-shadow `web` profile therefore disabled `dsh-lit-search`, `dsh-secret-scrub` and
-`dsh-agent-teams-concourse` before the 0.2.2-rc.2 switch; those packages remain installed as
-dependencies and the scan now reports them as `not-deployed`, not as runtime conflicts.
-Disabling `dsh-secret-scrub` is a deliberate shadow-environment tradeoff, not a general
-recommendation.
-
-The switch does **not** stop the host for you: a running DSH keeps its files open, so
-stop it first. `-Postcheck` starts a short-lived host on the new live profile, probes it,
-then kills that process tree and writes a machine attestation bound to the transaction and
-live identity; start the normal host afterwards (on this machine:
-`$DSH_HOME\DSH-Hidden-Launcher.vbs`). A postcheck failure rolls back automatically, and
-Commit is refused unless matching passed evidence exists. A failure inside the switch
-compensates back to the previous state; nothing is ever deleted. After a rollback, Restore and
-`-Rollback` also run a `live-base` probe against the restored profile; an unresponsive or broken
-base leaves the entry in `ATTENTION` rather than claiming production is healthy. The temporary
-probe preserves `settings.yaml` / `compatibility.json` so it does not leave runtime boot writes
-in the restored profile. Use `-DshCommand` on Restore when `dsh` is not resolved from `PATH`.
-
-Committed revert uses `Invoke-AutoUpgradeRevert.ps1`: it creates a new `kind=revert`
-transaction from the old committed record without rewriting that history, keeps the current
-version in the new transaction's quarantine as the redo source, and then reuses DryRun,
-Confirm, Postcheck and Commit. It remains a user-only apply action.
+The switch does not stop the host for you. A running DSH keeps files open, so stop the
+correct host first; use `Restore-AutoUpgrade.ps1` for recovery and
+`Invoke-AutoUpgradeRevert.ps1` to create an independent reverse transaction after
+Commit.
 
 ## How it is put together
 
-| Layer | What it does | Why there |
-|---|---|---|
-| **Bundle** | one `insert` row, a lightweight skill registrar and executor deployment | ships, enables and disables like any plugin, and can be removed completely |
-| **Skill** | judging: compatibility, safety, overlap, local forks; a user-only apply gate | knowledge that has to be rewritten every release |
-| **Scripts** | scan, snapshot, gates, promote, roll back | deterministic, offline, zero tokens |
+| Layer | Responsibility |
+|---|---|
+| **bundle** | one `insert` row, skill registration and executor deployment; removable like any plugin |
+| **skill** | judging: compatibility, safety, overlap, local forks; a separate user-only apply gate |
+| **scripts** | deterministic scan, snapshot, gates, promote, rollback and evidence |
 
-The registrar imports **nothing** from `@deepseek-ai/*`; the skills registry is reached
-through `inject: ["skills"]` only. That is deliberate: a helper plugin must not be the
-thing the version gate rejects on upgrade day.
+The registrar imports nothing from `@deepseek-ai/*`; it reaches the skills registry
+through `inject: ["skills"]`. A helper must not become the package the version gate
+rejects on upgrade day.
 
-## What the gates actually check
+## Gates and safety
 
-- `dsh --profile <p> --dump-default-config` — the bundle layer only, so a broken user
-  patch layer cannot block it. Non-zero exit fails; exit 0 must also produce a non-empty
-  top-level YAML sequence across the **full stream**, not just the retained tail.
-  `patch: entry … not found` warnings are counted wherever they occur.
-- Every `engines.dsh` and every `@deepseek-ai/dsh-*` peer, resolved against the version
-  the host actually ships. A peer that is not on disk is reported as *not resolvable*
-  (client-side packages are bundled into the web client, so absence is not proof of
-  removal) — it does not become a false failure.
-- An isolated boot on `--port 0`: use the printed full URL (including its one-time token)
-  for the in-memory probe; with a token, require HTTP 200 plus `__DSH_BOOT__`. A token-less
-  probe may still use the established `401`-alive fallback. Evidence stores no query token.
-  `live-candidate` Postcheck is suite v4 and also requires a `pluginInventory/list` answer from
-  the still-running host; `live-base` stays on v3. Suite-v1/v2 attestations must be regenerated
-  with the current host and plan binding.
-- Every Verify report and transaction records a canonical host identity digest. Promote,
-  Postcheck and Commit refuse a different host, so a second host that silently skips the
-  target cannot be authorized by an HTTP 200 alone. Core transactions additionally record
-  the verified base and the post-promotion host separately.
-- A transaction records `targetKind=profile|core`. Profile paths and fingerprints are
-  unchanged; core paths point at the global-npm `packageRoot`, and its small manifest /
-  ownership vectors avoid re-hashing the 124k-file closure on every identity check.
-- The candidate shape is rechecked after dump/boot and before identity is frozen. A plugin or
-  host that rewrites the exact target or removes a declared dependency during boot cannot
-  become a promotable candidate.
-  Logs are drained incrementally with bounded memory, and the whole gate has a deadline plus
-  a bounded cleanup budget.
-- A missing declaration is `unknown` with kind `no-declaration`: recorded, held, never
-  queued. Malformed ranges, unresolved peers and an unknown host are also `unknown`, but
-  carry their own kind and enter the pending list instead of hiding behind "no risk".
-- `-NoBoot` is rehearsal-only: it produces `rehearsed` and can never be promoted. A real
-  candidate must carry both dump and boot evidence and a finalised report.
-- If a failed transaction cannot prove that live is the original base, ordinary Restore
-  refuses to touch it. After human inspection, `Restore-AutoUpgrade.ps1 -CloseFailed` closes
-  the transaction as `aborted` without modifying live. CLI `changed` covers every persisted
-  change (record/attestation/entry), not only production renames.
-
-## Safety and degradation
-
-- A scan changes nothing outside `$DSH_HOME/auto-upgrade/` (plus one entry file).
-- The switch moves the live profile into `quarantine/<txn>/original` instead of deleting
-  it, and writes a durable recovery-intent record before the first rename. Rollback writes
-  its own intent and stable `discarded` path, so a crash in either direction is replayable.
-- DryRun cannot be combined with `-Rollback` or `-Commit`; exactly one action is accepted,
-  and malformed combinations are rejected before the lock or any write.
-- One outer `$DSH_HOME` permits one non-terminal transaction; an older record cannot Commit
-  or Rollback after a newer owner exists.
-- Commit validates a passed Postcheck attestation against the current txn, live identity,
-  suite and file hash. Rollback separately requires a current `live-base` health decision before
-  the entry can describe the restored production as healthy.
-- Candidate and live must be on the same volume, so the swap stays atomic.
-- The registrar deploys the executors outside the package, so a self-upgrade of the
-  bundle cannot delete the thing doing the upgrading.
-- No UI, ever: everything is configured by asking the agent in a session.
+- The config gate reads the **full** stdout stream, requires a non-empty top-level YAML
+  sequence, and fails closed if the capture budget is exceeded. A bounded diagnostic tail
+  is never used as the gate input.
+- Managed child processes are created suspended, assigned to the Job Object, and only
+  then resumed; descendants cannot escape between `CreateProcess` and assignment.
+- Candidate and live must be on the same volume. Base/candidate/quarantine ownership is
+  re-proven immediately before each rename; compensation restores only a proven base.
+- Commit requires a passed attestation bound to the current transaction, live identity,
+  suite and file hashes. A degraded activation must write `committed-degraded` and a
+  consistent failed-bundle set.
+- Postcheck boots the live host, requires a `pluginInventory/list` answer, and records
+  `tool-ab-v2` suite tool evidence; boot-only evidence cannot authorize an upgrade.
+- The supervisor lease cannot authorize a second worker while the owner process is alive;
+  a stale fencing token is rejected before any adapter side effect.
+- Desktop prepare and resume share one preparation schema and backup hash. A live patch
+  identity that was not explicitly approved fails with `LIVE_IDENTITY_DRIFT` before any
+  mutation.
+- Scan changes nothing outside `$DSH_HOME/auto-upgrade/` and its entry file. Evidence
+  retention is bounded and never deletes active or corrupt transaction material.
+- No UI, ever: configuration is done through the agent session.
 
 ## Known limits
 
-- A plugin update covers one plugin at a time. DSH-core upgrade is proven on the real `web`
-  profile: the core was switched from `0.2.2-rc.2` to `0.2.2-rc.3`, then
-  `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 was committed on the new core.
-  `dsh-tool-ocr` 0.1.3 was refused by the boot gate (it imports an export the 0.2.2 core
-  removed) and its candidate was aborted, so the live profile keeps 0.1.1. Batch
-  enable/disable, failure isolation and subset degradation are implemented and covered by
-  `FailurePolicy` / `LiveActivationClosure`; the default Switch path still uses the single-boot
-  Postcheck. Desktop application updates and shared-Home mixed-version operation remain out of
-  scope (M3).
-- Core promotion intentionally accepts only a proven global-npm `packageRoot` closure. A
-  portable-runtime/Desktop installation shape fails closed until its closure is verified.
-  Commit uses the verified base host identity before promotion and the recorded promotion
-  host identity after it; a revert has no promotion identity and is bound by its Postcheck.
-- Postcheck is `boot-web-v1` host-RPC health plus `tool-ab-v2` suite v6 tool evidence: an
-  upgrade Commit requires a frozen A/B matrix whose `sceneB` names the transaction candidate,
-  so boot-only v3/v4 attestations cannot commit an upgrade. The matrix still does not prove
-  normal-host full functionality or Desktop health; the same limit applies to `live-base`
-  rollback health. Reports record physical/health/total timings but do not hard-guarantee
-  AC-4's 10-second target when bounded process cleanup is included.
-- Committed revert needs the old transaction's quarantine and an unchanged live identity;
-  it does not replay snapshots.
-- Functional regression detection is a deterministic tool-level A/B matrix bound to the
-  transaction candidate. The host-side probe boots a real `dsh web`, creates a scoped agent,
-  executes the planned tool and disposes the agent; one protocol is chosen before the first
-  execution and never retried after failure. A matrix that cannot be proven is invalid
-  evidence, not a pass.
-- Windows only. Candidate builds need `pnpm` and, unless the store is warm, network.
-- Verify always requires an explicit `Plugin` and `Spec`; moving dist-tags and the
-  `SkipInstall` shortcut are never promotable without a verified exact target.
-- Not published to npm yet: install from the tarball.
+- A plugin update handles one plugin at a time; a core update uses the same transaction
+  pipeline.
+- Core promotion accepts only a proven global-npm `packageRoot`. Portable-runtime and
+  Desktop installation shapes fail closed until their closure can be verified.
+- Postcheck is bounded host health plus tool A/B; it does not prove full functionality or
+  Desktop health. Reports include physical/health/total timings but do not hard-guarantee
+  the 10-second AC target after bounded cleanup.
+- Revert depends on the old transaction's quarantine and an unchanged live identity; it
+  does not replay snapshots.
+- M4 self-update and automation are contract-only until wired into the production switch
+  path. No real scheduler task is created without explicit user Confirm.
+- The Desktop app update is always a user-clicked Electron action. N9 validated prepare,
+  resume and fake-adapter contracts, not a real end-to-end Desktop transaction.
+- Windows only. Candidate builds need `pnpm` and network unless the store is warm.
+- Not published to npm: install from a tarball.
 
-## Authorship & maintenance
+## Development
 
-- **Authors by version range**
-  - `0.1.0` – `0.1.1-rc.3`: **DeepSeek-V4.1-Flash-1017** (AI model, through DeepSeek Harness).
-  - `0.1.1-rc.4` – present: **moonshotai-kimi-k3.1-pro** (planning and review) and
-    **deepseek-v4.1-flash-1017** (implementation and testing).
-- **Producer / repository owner**: KEI.NEO (@neo805) — the human publisher responsible
-  for this repository.
-- **Maintenance scope**: a personal hobby (vibe-coding) project, published for sharing.
-  **No maintenance or updates are promised in response to external demand.**
-- **Contribution policy**: this repository has **Issues disabled and does not accept Pull
-  Requests**. Forks are welcome under the MIT license.
-- **Disclaimer**: the software is provided "as is", without warranty of any kind (see
-  LICENSE). Evaluate it yourself before production use.
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/Run-All.ps1
+```
 
-## Thanks & license
+`Run-All.ps1` runs each PowerShell test in isolation with a timeout, separate stdout/stderr
+captures and process-tree cleanup. Real Electron, real scheduler and production profile
+switches are opt-in only.
 
-MIT. The candidate-transaction vocabulary (staged / quarantined / promoted / rolled
-back) follows [@linxin666/dsh-doctor](https://github.com/zhu1090093659/dsh-web)
-(BSD-3-Clause), re-implemented in PowerShell; the skill-registrar shape follows the
-official `@deepseek-ai/dsh-skill-badge` (MIT); `dsh-plugin-guide`, `dsh-plugin-check` and
-`awesome-dsh-plugin-feed` were used as references for the judging knowledge, the registry
-check and the update feed.
+Process, verification and release rules are in
+[docs/COLLABORATION.md](docs/COLLABORATION.md). Product requirements and design live in
+[docs/REQUIREMENTS.html](docs/REQUIREMENTS.html),
+[docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md) and
+[docs/TECHNICAL-DESIGN.md](docs/TECHNICAL-DESIGN.md).
 
+## License and acknowledgements
 
-
-
-
+MIT. The transaction vocabulary (staged / quarantined / promoted / rolled back) follows
+[@linxin666/dsh-doctor](https://github.com/zhu1090093659/dsh-web) (BSD-3-Clause),
+re-implemented in PowerShell. The skill-registrar shape follows the official
+`@deepseek-ai/dsh-skill-badge` (MIT). `dsh-plugin-guide`, `dsh-plugin-check` and
+`awesome-dsh-plugin-feed` informed the judging knowledge, registry check and update feed.

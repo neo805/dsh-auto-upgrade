@@ -58,6 +58,25 @@ function Get-PrepareTextHash {
     try { return [System.Convert]::ToHexString($sha.ComputeHash([System.Text.Encoding]::UTF8.GetBytes($Text))).ToLowerInvariant() }
     finally { $sha.Dispose() }
 }
+
+function Get-PrepareTreeHash {
+    param([Parameter(Mandatory = $true)][string]$Path)
+    if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
+    $base = [System.IO.Path]::GetFullPath($Path).TrimEnd('\', '/')
+    $records = [System.Collections.Generic.List[string]]::new()
+    $items = @(Get-Item -LiteralPath $Path -Force) + @(Get-ChildItem -LiteralPath $Path -Force -Recurse)
+    foreach ($item in @($items | Sort-Object { $_.FullName.ToLowerInvariant() })) {
+        $full = [System.IO.Path]::GetFullPath($item.FullName)
+        $relative = if ($full.Length -eq $base.Length) { '.' } else { $full.Substring($base.Length).TrimStart('\', '/') -replace '\\', '/' }
+        $kind = if ($item.PSIsContainer) { 'directory' } else { 'file' }
+        $isReparse = ($item.Attributes -band [System.IO.FileAttributes]::ReparsePoint) -ne 0
+        $linkType = if ($isReparse) { [string]$item.LinkType } else { '' }
+        $target = if ($isReparse) { @($item.Target) -join ';' } else { '' }
+        $fileHash = if (-not $item.PSIsContainer -and -not $isReparse) { (Get-FileHash -LiteralPath $item.FullName -Algorithm SHA256).Hash.ToLowerInvariant() } else { '' }
+        $records.Add(($kind, $relative, $linkType, $target, $fileHash) -join '|')
+    }
+    return Get-PrepareTextHash -Text ($records -join "`n")
+}
 function Get-PrepareTreeIdentity {
     param([Parameter(Mandatory = $true)][string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return '<absent>' }
@@ -153,15 +172,15 @@ foreach ($bundle in @($plan.bundles)) {
 }
 if ($enable.Count -eq 0) { throw 'desktop-prepare: rehearsal plan enables no bundle; refusing to prepare an empty roster' }
 
-# Preparation keeps the startup surface minimal: every isolatable bundle except the
-# orchestrator is disabled before the app upgrade, so a plugin that breaks the new core
-# cannot prevent Desktop from booting. The resume session re-enables the rehearsed set in
-# batches. This is the FR-10.2 "installed but disabled" contract, scoped to what the
-# rehearsal actually proved.
+# Preparation keeps the startup surface minimal: every isolatable bundle is disabled before
+# the app upgrade, so a plugin that breaks the new core cannot prevent Desktop from booting.
+# The orchestrator is not exempt (FR-5.1/AC-6): a special lifetime for this plugin is exactly
+# the patch-on-patch exemption that made "all plugins disabled" untrue, and the resume session
+# runs from the platform's own plugin_manager tool, so it does not need us enabled.
+# The resume session re-enables the rehearsed set in batches, self last.
 $isolatable = @((Get-AutoUpgradeIsolatableBundles -Bundles @($plan.bundles | ForEach-Object { [string]$_.name })).bundles)
 $disable = [System.Collections.Generic.List[object]]::new()
 foreach ($name in $isolatable) {
-    if ($name -eq 'dsh-auto-upgrade') { continue }
     $known = $incompatible | Where-Object { $_.name -eq $name } | Select-Object -First 1
     $reason = if ($null -ne $known) { [string]$known.reason } else { 'staged: disabled before the core upgrade; the resume batches re-enable it only after verification' }
     $disable.Add([pscustomobject][ordered]@{ name = [string]$name; reason = $reason; incompatible = ($null -ne $known) })
@@ -191,15 +210,18 @@ $null = New-Item -ItemType Directory -Path $backupDir -Force
 Copy-Item -LiteralPath $manifestPath -Destination (Join-Path $backupDir 'package.json') -Force
 if (Test-Path -LiteralPath $patchPath -PathType Leaf) { Copy-Item -LiteralPath $patchPath -Destination (Join-Path $backupDir 'cordis.patch.yml') -Force }
 $backupManifest = [ordered]@{
+    path = $backupDir
     packageJson = (Join-Path $backupDir 'package.json')
     packageJsonSha256 = Get-FileHashHex -Path $manifestPath
     cordisPatch = if (Test-Path -LiteralPath $patchPath -PathType Leaf) { (Join-Path $backupDir 'cordis.patch.yml') } else { $null }
     cordisPatchSha256 = if (Test-Path -LiteralPath $patchPath -PathType Leaf) { Get-FileHashHex -Path $patchPath } else { $null }
 }
 $backupManifest | ConvertTo-Json -Depth 5 | Set-Content -LiteralPath (Join-Path $backupDir 'backup.json') -Encoding UTF8
+$backupManifest['preparedBackupHash'] = Get-PrepareTreeHash -Path $backupDir
 
 $pending = [pscustomobject][ordered]@{
     schemaVersion      = 1
+    preparationSchemaVersion = 2
     kind               = 'desktop-upgrade-pending'
     preparedAt         = (Get-Date).ToUniversalTime().ToString('o')
     profile            = $Profile
@@ -207,8 +229,13 @@ $pending = [pscustomobject][ordered]@{
     rehearsalPlan      = $PlanPath
     rehearsalPlanSha256 = Get-FileHashHex -Path $PlanPath
     rehearsalSourceIdentity = $planSourceIdentity
+    sourceIdentity     = $planSourceIdentity
+    expectedIdentity   = $planSourceIdentity
+    terminal           = $planTerminal
     orchestrationBundle = 'dsh-auto-upgrade'
-    orchestratorStaysEnabled = $true
+    # AC-6: no lifetime exemption for the orchestrator. The field stays in the DTO (always
+    # false) so resume tooling can assert the absence of an exemption instead of inferring it.
+    orchestratorStaysEnabled = $false
     preparationApplied = $false
     pluginVersions     = $pluginVersions
     resumeProtocolStep0 = '若 preparationApplied=false（用户选择不预先停用）：不要执行无差别停用，只把 incompatible[] 停用，其余插件按批次验证已启用状态；若 preparationApplied=true，则执行下一步的预停用清单后再逐批启用。'
@@ -244,7 +271,7 @@ $lines.Add('## 已完成')
 $lines.Add('')
 $lines.Add("- 以隔离预演验证了 Desktop 当前插件清单在 ``$targetCore`` 下的可启用性（来源：``$PlanPath``）。")
 $lines.Add("- 备份：``$backupDir``（package.json / cordis.patch.yml 及 sha256）。")
-$lines.Add("- 已生成停用清单（**尚未执行**，Desktop 当前仍完整可用）：执行准备时会把 $($disable.Count) 个可隔离插件停用（``dsh-auto-upgrade`` 自身保持启用以便续测）；其中 $(@($incompatible).Count) 个是预演证明与新核心不兼容、升级后也应保持停用的插件。")
+$lines.Add("- 已生成停用清单（**尚未执行**，Desktop 当前仍完整可用）：执行准备时会把 $($disable.Count) 个可隔离插件停用（含 ``dsh-auto-upgrade`` 自身；续测由平台自带的 plugin_manager 完成，不依赖本插件保持启用）；其中 $(@($incompatible).Count) 个是预演证明与新核心不兼容、升级后也应保持停用的插件。")
 $lines.Add("- 升级重启后，续测会按 $($batches.Count) 批重新启用 $($enable.Count) 个插件，每批用 ``list_plugins`` 验证 ``fiberPhase=active``；不兼容项不会进入启用清单。")
 $lines.Add("- 预演同时做了两件以前没做的事：把 profile patch、``preset-*`` 覆盖层、每个 bundle 的 agent preset 里的 loader ``name:`` 逐个按目标核心的 exports 解析（解析失败会直接阻断，不进入准备）；并在预演宿主上真的创建了一个模型会话，防止出现「插件全部 active、但预设组合失败导致新会话起不来」的情况。")
 $lines.Add("- 启用清单（分批）：$(($batches | ForEach-Object { '批' + $_.index + '：' + (($_.bundles) -join '、') }) -join '；')")

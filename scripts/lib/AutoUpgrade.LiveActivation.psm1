@@ -314,7 +314,58 @@ function Invoke-AutoUpgradeLiveStagedActivation {
         if ([bool](Get-LiveOptional -Object $baselineProbe -Name 'ok') -ne $true) {
             $failure = Resolve-AutoUpgradeActivationFailure -Phase baseline -ProbeResult $baselineProbe
             $events.Add('rollback-core')
-            $null = & $RollbackCore @{ phase = 'baseline'; reason = $failure.reasonCode }
+            $rollbackResult = $null
+            $rollbackError = $null
+            try {
+                $rollbackResult = & $RollbackCore @{ phase = 'baseline'; reason = $failure.reasonCode }
+            } catch {
+                $rollbackError = $_.Exception.Message
+            }
+            $rollbackOk = ($null -ne $rollbackResult -and [bool](Get-LiveOptional -Object $rollbackResult -Name 'ok'))
+            if (-not $rollbackOk) {
+                $reason = if ($rollbackError) {
+                    $rollbackError
+                } else {
+                    [string](Get-LiveOptional -Object $rollbackResult -Name 'error')
+                }
+                if ([string]::IsNullOrWhiteSpace($reason)) { $reason = 'RollbackCore did not report success' }
+                return [pscustomobject]@{
+                    ok = $false; terminal = 'rollback-failed'; reasonCode = 'BASELINE_ROLLBACK_FAILED'
+                    committedEnabledBundles = @(); failedBundles = @(); probes = @($probes)
+                    events = @($events); intervention = $true
+                    error = "baseline rollback failed: $reason"
+                }
+            }
+            # Restored bytes are not a restored service. RollbackCore only stops the candidate
+            # and reinstates the journal-bound base; nothing has yet proved the base still boots.
+            # Re-commit is deliberately skipped: RollbackCore is the sole writer of the restored
+            # cordis.patch.yml, and re-committing would overwrite its atomic restoration.
+            $events.Add('rollback-restart')
+            $recoveryError = $null
+            $recoveryProbeOk = $false
+            try {
+                $null = & $start 'rollback' @()
+            } catch {
+                $recoveryError = $_.Exception.Message
+            }
+            if ([string]::IsNullOrWhiteSpace($recoveryError)) {
+                $events.Add('rollback-probe')
+                $rollbackProbe = & $probe 'rollback' @()
+                $probes.Add($rollbackProbe)
+                $recoveryProbeOk = ([bool](Get-LiveOptional -Object $rollbackProbe -Name 'ok') -eq $true)
+                if (-not $recoveryProbeOk) {
+                    $recoveryError = [string](Get-LiveOptional -Object $rollbackProbe -Name 'error')
+                    if ([string]::IsNullOrWhiteSpace($recoveryError)) { $recoveryError = 'the restored host did not answer its probe' }
+                }
+            }
+            if (-not $recoveryProbeOk) {
+                return [pscustomobject]@{
+                    ok = $false; terminal = 'rollback-failed'; reasonCode = 'BASELINE_ROLLBACK_UNVERIFIED'
+                    committedEnabledBundles = @(); failedBundles = @(); probes = @($probes)
+                    events = @($events); intervention = $true
+                    error = "baseline rollback restored the base bytes but not a verified host: $recoveryError"
+                }
+            }
             return [pscustomobject]@{
                 ok = $false; terminal = $failure.terminal; reasonCode = $failure.reasonCode
                 committedEnabledBundles = @(); failedBundles = @(); probes = @($probes)

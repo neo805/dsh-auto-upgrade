@@ -224,16 +224,22 @@ function Get-AutoUpgradeSandboxDaemonHealth {
     )
     $instances = [System.Collections.Generic.List[object]]::new()
     $reasons = [System.Collections.Generic.List[string]]::new()
+    $healthyBundles = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    $identityMismatch = $false
+    $missingInstance = $false
     foreach ($bundle in @($BundleNames)) {
         if ([string]::IsNullOrWhiteSpace($bundle)) { continue }
+        $healthyBundles.Remove([string]$bundle) | Out-Null
         $instancesDir = Join-Path (Join-Path $StateRoot $bundle) 'instances'
         if (-not (Test-Path -LiteralPath $instancesDir -PathType Container)) {
             $reasons.Add("$bundle wrote no instance registry under the sandbox")
+            $missingInstance = $true
             continue
         }
         $files = @(Get-ChildItem -LiteralPath $instancesDir -Filter '*.json' -File -Force -ErrorAction SilentlyContinue)
         if ($files.Count -eq 0) {
             $reasons.Add("$bundle wrote no instance file under the sandbox")
+            $missingInstance = $true
             continue
         }
         foreach ($file in $files) {
@@ -248,24 +254,70 @@ function Get-AutoUpgradeSandboxDaemonHealth {
                 $reasons.Add("$bundle instance '$($file.Name)' has a non-numeric pid")
                 continue
             }
-            $alive = $null -ne (Get-Process -Id $pidValue -ErrorAction SilentlyContinue)
+            $process = Get-Process -Id $pidValue -ErrorAction SilentlyContinue
+            $alive = $null -ne $process
+            $identityMatches = $false
+            if ($alive) {
+                $startText = if ($record.Contains('processStartTimeUtc')) { [string]$record['processStartTimeUtc'] } else { '' }
+                $executable = if ($record.Contains('executable')) { [string]$record['executable'] } else { '' }
+                if ([string]::IsNullOrWhiteSpace($startText) -or [string]::IsNullOrWhiteSpace($executable)) {
+                    $reasons.Add("$bundle instance pid $pidValue has no process identity (processStartTimeUtc/executable)")
+                } else {
+                    try {
+                        $actualStart = $process.StartTime.ToUniversalTime()
+                        $recordedValue = $record['processStartTimeUtc']
+                        # ConvertFrom-Json eagerly materialises ISO-8601 timestamps as
+                        # DateTime. Converting that object back through ToString drops the
+                        # Z suffix and would reinterpret the timestamp as local time.
+                        $recordedStart = if ($recordedValue -is [datetime]) {
+                            ([datetime]$recordedValue).ToUniversalTime()
+                        } else {
+                            [datetime]::Parse([string]$recordedValue, [System.Globalization.CultureInfo]::InvariantCulture,
+                                [System.Globalization.DateTimeStyles]::RoundtripKind).ToUniversalTime()
+                        }
+                        $actualExecutable = [string]$process.Path
+                        $identityMatches = ($actualStart.Ticks -eq $recordedStart.Ticks) -and
+                            [string]::Equals($actualExecutable, $executable, [System.StringComparison]::OrdinalIgnoreCase)
+                        if (-not $identityMatches) {
+                            $identityMismatch = $true
+                            $reasons.Add("$bundle instance pid $pidValue does not match the recorded process start time/executable (actual: $actualStart $actualExecutable; recorded: $recordedStart $executable)")
+                        }
+                    } catch {
+                        $reasons.Add("$bundle instance pid $pidValue identity could not be read: $($_.Exception.Message)")
+                    }
+                }
+            } else {
+                $reasons.Add("$bundle instance pid $pidValue is not alive")
+            }
+            if ($identityMatches) { $null = $healthyBundles.Add([string]$bundle) }
             $instances.Add([pscustomobject]@{
-                    bundle   = $bundle
-                    instance = $file.Name
-                    pid      = $pidValue
-                    port     = if ($record.Contains('port')) { $record['port'] } else { $null }
-                    alive    = $alive
+                    bundle          = $bundle
+                    instance        = $file.Name
+                    pid             = $pidValue
+                    port            = if ($record.Contains('port')) { $record['port'] } else { $null }
+                    alive           = $alive
+                    identityMatches = $identityMatches
                 })
-            if (-not $alive) { $reasons.Add("$bundle instance pid $pidValue is not alive") }
         }
     }
-    # Stale instance files from an earlier sandboxed boot are expected; only a live instance
-    # proves the current candidate daemon started.
-    $ok = @($instances | Where-Object { [bool]$_.alive }).Count -gt 0
+    # Stale instance files from an earlier sandboxed boot are expected; every required
+    # bundle needs at least one live instance bound to the recorded process identity.
+    $required = @($BundleNames | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) } | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+    $ok = $required.Count -gt 0
+    foreach ($bundle in $required) {
+        if (-not $healthyBundles.Contains($bundle)) {
+            $ok = $false
+            if (-not @($reasons | Where-Object { $_.StartsWith($bundle, [System.StringComparison]::OrdinalIgnoreCase) }).Count) {
+                $reasons.Add("$bundle has no live identity-bound instance")
+            }
+        }
+    }
+    $reasonCode = if ($ok) { $null } elseif ($identityMismatch -and -not $missingInstance) { 'DAEMON_IDENTITY_MISMATCH' } else { 'DAEMON_NOT_HEALTHY' }
     return [pscustomobject]@{
         schemaVersion = $script:SandboxSchemaVersion
         kind          = 'daemon-health'
         ok            = $ok
+        reasonCode    = $reasonCode
         instances     = @($instances.ToArray())
         reason        = if ($ok) { $null } else { (@($reasons) -join '; ') }
     }

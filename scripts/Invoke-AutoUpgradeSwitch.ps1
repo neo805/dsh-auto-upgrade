@@ -26,7 +26,6 @@ param(
     [switch]$Rollback,
     [switch]$Commit,
     [switch]$Postcheck,
-    [switch]$StagedActivation,
     [string]$DshCommand,
     [string]$ToolProbePath
 )
@@ -39,6 +38,8 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Evidence.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Health.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Isolation.psm1')
+
+
 
 $homeResolution = Resolve-AutoUpgradeCliHome -Override $DshHome -Explicit:$PSBoundParameters.ContainsKey('DshHome')
 if (-not $homeResolution.ok) {
@@ -123,88 +124,11 @@ function Set-AttentionEntry {
     return [bool]$entry.written
 }
 
-function Invoke-SwitchStagedActivation {
-    <#
-    .SYNOPSIS  Prove the promoted core profile can be enabled in bounded batches.
-    .DESCRIPTION  Runs after the two renames and before the normal Postcheck boot. Every
-                  isolatable profile bundle starts disabled through a native --patch overlay;
-                  batches of at most five are then enabled. The host is always stopped between
-                  probes. This is runtime evidence for the promoted profile, not a rename step.
-    #>
-    param(
-        [Parameter(Mandatory = $true)]$Record
-    )
-    $manifestPath = Join-Path ([string]$Record.livePath) 'package.json'
-    if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) {
-        throw "staged activation: live package.json not found: $manifestPath"
-    }
-    $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json
-    $bundles = @($manifest.dsh.profile.bundles)
-    if ($bundles.Count -eq 0) {
-        throw 'staged activation: live profile declares no bundles'
-    }
-    $configText = Get-AutoUpgradeConfigText -DshCommand $DshCommand -Profile $profileName `
-        -DshHome $resolvedHome -TimeoutMs 60000
-    $stagedDir = Join-Path $dataDir "shadow\$TxnId\staged"
-    New-Item -ItemType Directory -Force -Path $stagedDir | Out-Null
-    $state = @{ count = 0; lastGate = $null }
-    $writer = {
-        param([string[]]$entryIds)
-        $state.count++
-        $path = Join-Path $stagedDir ('overlay-{0:D2}.yml' -f $state.count)
-        return (New-AutoUpgradeSilentOverlay -Path $path -EntryIds $entryIds)
-    }
-    $boot = {
-        param([string[]]$patchPaths)
-        $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome `
-            -TimeoutMs 60000 -SettleSeconds 5 -PatchPaths @($patchPaths) `
-            -SandboxRoot (Join-Path $resolvedHome (Join-Path 'auto-upgrade' (Join-Path 'sandbox' "$TxnId-gate"))) -RequireDaemonIsolation
-        $state.lastGate = $gate
-        return [bool]$gate.ok
-    }
-    $result = Invoke-AutoUpgradeStagedActivation -ConfigText $configText -Bundles $bundles `
-        -BatchSize 5 -OverlayWriter $writer -BootProbe $boot
-    $evidence = [ordered]@{
-        schemaVersion = 1
-        kind          = 'staged-activation'
-        txnId         = [string]$Record.txnId
-        profile       = [string]$Record.profile
-        bundles       = @($bundles)
-        enabled       = @($result.enabled)
-        failed        = @($result.failed)
-        kept          = @($result.kept)
-        inactive      = @($result.inactive)
-        probes        = @($result.probes)
-        snapshot      = [ordered]@{
-            before = [ordered]@{
-                declared = @($result.declared)
-                active   = @($result.active)
-                kept     = @($result.kept)
-                inactive = @($result.inactive)
-            }
-            after  = [ordered]@{
-                enabled  = @($result.enabled)
-                failed   = @($result.failed)
-                kept     = @($result.kept)
-                inactive = @($result.inactive)
-            }
-        }
-        lastBootError = if ($null -ne $state.lastGate) { $state.lastGate.error } else { $null }
-    }
-    $evidencePath = Join-Path $stagedDir 'staged-activation.json'
-    Write-TextAtomic -Path $evidencePath -Text ((ConvertTo-CanonicalJson -Value $evidence) + "`n")
-    return [pscustomobject]@{
-        Result       = $result
-        EvidencePath = $evidencePath
-        Evidence     = $evidence
-    }
-}
 
 function Invoke-PostcheckEvidence {
     param(
         [Parameter(Mandatory = $true)]$Record,
         [Parameter(Mandatory = $true)][string]$JournalPath,
-        [switch]$StagedActivation,
         [string]$ToolProbePath
     )
     $descriptor = Resolve-SwitchHostDescriptor
@@ -261,39 +185,8 @@ function Invoke-PostcheckEvidence {
     $Record = Add-SwitchStep -Record $Record -Name 'postcheck-intent' -Fields @{
         attemptId = $attemptId; scene = 'live-candidate'
     }
-    # The all-disabled baseline must run before the ordinary fully-enabled boot: AC-6
-    # is about what happens to the promoted profile, not about proving the final state
-    # first. The ordinary boot still supplies the host-RPC attestation afterwards.
-    $staged = $null
-    $stagedError = $null
-    if ($StagedActivation) {
-        $targetKind = Get-AutoUpgradeTargetKind -TargetKind ([string]$Record.targetKind)
-        if ($targetKind -ne 'core') {
-            throw 'staged activation is only supported for core transactions'
-        }
-        try {
-            $staged = Invoke-SwitchStagedActivation -Record $Record
-        } catch {
-            $stagedError = $_.Exception.Message
-        }
-        if ($null -ne $staged) {
-            $Record = Add-SwitchStep -Record $Record -Name 'staged-activation' -Fields @{
-                attemptId = $attemptId
-                evidence  = $staged.EvidencePath
-                failed    = @($staged.Result.failed)
-                enabled   = @($staged.Result.enabled)
-            }
-        }
-    }
     $gate = Invoke-BootGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs 120000 -SettleSeconds 20 -HostProbe `
         -SandboxRoot (Join-Path $resolvedHome (Join-Path 'auto-upgrade' (Join-Path 'sandbox' "$TxnId-postcheck"))) -RequireDaemonIsolation
-    if ($stagedError) {
-        $gate.ok = $false
-        $gate.error = "staged activation failed: $stagedError"
-    } elseif ($null -ne $staged -and @($staged.Result.failed).Count -gt 0) {
-        $gate.ok = $false
-        $gate.error = "staged activation failed bundles: $(@($staged.Result.failed) -join ', ')"
-    }
     if ($null -ne $descriptor -and -not [string]::IsNullOrWhiteSpace([string]$descriptor.executable)) {
         $attestationParams = @{
             Record = $Record; DshHome = $resolvedHome; Gate = $gate; HostDescriptor = $descriptor
@@ -441,12 +334,6 @@ if ($Postcheck -and $mode -notin @('Confirm', 'Postcheck')) {
             error = '-Postcheck is only valid alone or with -Confirm'
         }) 3
 }
-if ($StagedActivation -and -not $Postcheck) {
-    Write-Result ([ordered]@{
-            ok = $false; phase = 'SWITCH'; status = 'invalid-arguments'
-            error = '-StagedActivation requires -Postcheck'
-        }) 3
-}
 
 $isMutation = $mode -ne 'DryRun'
 $recordPath = Join-Path $dataDir "tx\$TxnId.json"
@@ -471,12 +358,6 @@ try {
     try { $recordHashAtStart = Get-FileHashHex -Path $recordPath } catch { }
     $profileName = [string]$record.profile
     $null = Assert-AutoUpgradeProfileName -Profile $profileName
-    if ($StagedActivation -and (Get-AutoUpgradeTargetKind -TargetKind ([string]$record.targetKind)) -ne 'core') {
-        Write-Result ([ordered]@{
-                ok = $false; phase = 'SWITCH'; txnId = $TxnId; status = 'invalid-arguments'
-                error = '-StagedActivation is only supported for core transactions'
-            }) 3
-    }
     $expectedFailureCode = 2
     $contextProblems = @(Get-AutoUpgradeTransactionContextProblems -Record $record -DshHome $resolvedHome -DataDir $dataDir)
     if ($contextProblems.Count -gt 0) {
@@ -660,7 +541,7 @@ try {
                 }) 2
         }
         $expectedFailureCode = 2
-        $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation -ToolProbePath $ToolProbePath
+        $post = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -ToolProbePath $ToolProbePath
         $expectedFailureCode = 1
         $stateChanged = $true
         $record = $post.Record
@@ -742,7 +623,7 @@ try {
     $postcheckEvidence = $null
     if ($Postcheck) {
         $expectedFailureCode = 2
-        $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -StagedActivation:$StagedActivation -ToolProbePath $ToolProbePath
+        $postcheckEvidence = Invoke-PostcheckEvidence -Record $record -JournalPath $journalPath -ToolProbePath $ToolProbePath
         $expectedFailureCode = 1
         $stateChanged = $true
         $record = $postcheckEvidence.Record

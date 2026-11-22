@@ -2,24 +2,123 @@
 
 All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
-`X.X.X-agent.X` for new entries, with the rules in [COLLABORATION.md](COLLABORATION.md); historical rc entries are unchanged.
+`X.X.X-agent.X` for new entries, with the rules in [docs/COLLABORATION.md](docs/COLLABORATION.md); historical rc entries are unchanged.
+
+## [0.1.5-agent.6] - 2026-11-23
+
+N10: closes the blockers that made a real DSH upgrade unreliable, without widening the
+feature surface. Every change below was driven by a pre-written failing test.
+
+### Fixed
+
+- **Plugin postcheck evidence is no longer written in the legacy `tool-ab-v1` shape.**
+  Core records and any record naming a plugin now require `tool-ab-v2`, matching what
+  Commit already demanded. Commit no longer rejects evidence this build just produced.
+- **Live activation never writes an attestation for a failed host RPC.** A `liveRpc.ok`
+  of `false` now aborts before any directory or file is created.
+- **Supervisor ownership is decided by process identity, not by worker id alone.** A
+  resumed worker whose previous PID is still alive is refused instead of racing it, and
+  fencing tokens only roll forward when the previous owner is provably gone.
+- **A profile lease cannot be taken over while its owner process still runs**, even after
+  the lease deadline expires.
+- **`RollbackCore` reports what actually happened.** An adapter failure now stops before
+  any transaction rename and reports `ok=false` with its stage; a successful rollback is
+  no longer flattened into `BASELINE_ROLLBACK_FAILED`.
+- **A baseline rollback must prove the host recovers.** After restoring base bytes the
+  Supervisor restarts and probes the host; a host that does not come back becomes
+  `rollback-failed` with `BASELINE_ROLLBACK_UNVERIFIED` instead of a silent
+  `rolled-back`.
+- **Resume stops stale owned hosts instead of accumulating them.** Every Stop/Start first
+  reaps registry entries for the same DSH home and profile, killing only hosts this plugin
+  owns; unknown processes are still left alone.
+- **Desktop preparation disables this plugin too.** The first-in-new-core batch includes
+  `dsh-auto-upgrade`; the DTO reports `orchestratorStaysEnabled = false` and later batches
+  re-enable it with the rest.
+- **Scan no longer pretends to know.** `updateAvailable` is `null` when the registry did
+  not answer, `pickedTag` is only set for real npm dist-tags, git/file sources report
+  `source-baseline`, and `undeclared` compatibility now lands in `pending` instead of a
+  silent `hold`.
+- **Registry queries honour millisecond budgets.** The lookup uses an `HttpClient` with a
+  cancellable timeout instead of `Invoke-RestMethod -TimeoutSec`, which rounded 1 ms up to
+  1 s and made a global budget meaningless.
+- **Candidate contract failures keep their own reason code.** `CONTRACT_CAPTURE_TRUNCATED`,
+  `CONTRACT_VERSION_MISMATCH` and `CONTRACT_ACTION_INVALID` are reported as themselves
+  rather than as a generic `CONTRACT_CHILD_FAILED`; only a clean exit that answers the
+  exact question can authorise a switch.
+
+### Removed
+
+- The retired `-StagedActivation` Switch parameter, its overlay helper and its Postcheck
+  branches. The candidate-overlay path could never produce commit-eligible live evidence;
+  core activation stays on `Supervisor -Kind live -Start -Confirm`.
+- The unused `Get-NpmDistTags` helper and its tag cache in the scan CLI.
+
+## [0.1.5-agent.5] - 2026-11-17
+
+Documentation and repository-layout release. No runtime behavior changes.
+
+### Changed
+
+- Moved the human–AI collaboration norms to `docs/COLLABORATION.md` and rewrote them as a
+  current-state contract: removed dated incidents and version lineage, kept only the rules,
+  safety traps and the version-migration footnote.
+- Rewrote both READMEs around the current N9 delivery state, the Supervisor-based Core
+  completion path, explicit M4 contract boundaries and current testing commands. Historical
+  release narratives and per-version authorship moved out of the README.
+- Archived historical tarballs, run logs, review fixtures and scratch directories under the
+  ignored local `artifacts/` tree; the repository root now contains only product and
+  governance entry points.
+- Updated collaboration references, release-discipline contracts and the version baseline
+  for `0.1.5-agent.5`.
 
 ## [0.1.5-agent.4] - 2026-11-16
 
-Agent-channel migration and N8 execution baseline. The project version now uses the
-`X.X.X-agent.X` channel defined in [COLLABORATION.md](COLLABORATION.md); the last rc
-release and every historical rc artifact remain unchanged for compatibility.
+Agent-channel migration, N8 execution baseline and N9 recovery/automation work. The project
+version now uses the `X.X.X-agent.X` channel defined in [docs/COLLABORATION.md](docs/COLLABORATION.md);
+the last rc release and every historical rc artifact remain unchanged for compatibility.
 
 ### Added
 
 - N8 execution plan and test-first red baselines for core final activation evidence,
   HostProbe isolation, Desktop safety/resume, evidence durability, tool-ab-v2,
   bounded efficiency changes and test-runner timeouts.
+- N9 contract entry for the N→N+1 handshake, explicit-version new-install planning, and a
+  dry-run-first automation bootstrap with injected scheduler port and window idempotency.
+- Full `policy.yml` schema for schedule/mode/scope/budget/retention plus a pure policy-draft
+  diff command; no second configuration source or natural-language parser service.
+- Bounded registry scan adapter with one total deadline per online scan and stable
+  `REGISTRY_BUDGET_EXHAUSTED` results.
 
 ### Changed
 
 - Project versioning uses free numeric agent increments for agent work; an
   producer-approved push increments the third component and resets the agent suffix.
+- Managed Windows processes now start suspended, enter the Job Object before resume, and
+  verify membership; gate configuration capture keeps a complete structured stream separate
+  from the diagnostic tail.
+- Supervisor ownership uses worker PID/start time and refuses successors while a live owner
+  remains; fencing is checked before adapter actions.
+- Default Core runbook uses Supervisor live activation. The old `-StagedActivation` switch
+  returns a migration error and is scheduled for removal in the next controlled release.
+
+### Fixed
+
+- Rollback re-reads the quarantine before its second rename and no longer promotes foreign
+  content; restore persistence failures exit 1 with `PERSISTENCE_FAILED`.
+- Live evidence records `committed-degraded` when `failedBundles` is non-empty and rejects
+  contradictory terminal evidence.
+- Desktop Prepare emits the schema-v2 backup/identity DTO that Resume consumes; Resume accepts
+  committed and committed-degraded plans and validates approved identity transitions.
+- Daemon health requires a matching live instance for every required bundle; PID alone is not
+  accepted.
+- Baseline rollback failures from LiveActivation, WebHostAdapter and DesktopResume no longer
+  report `ok=true` or `rolled-back`.
+
+### Notes
+
+- N9.7 handshake/automation modules are delivered as module and entrypoint contracts; they are
+  not yet wired into the Switch/Supervisor production transition. Real Desktop acceptance, real
+  scheduler creation and real production upgrades remain explicit, human-triggered actions.
 
 ## [0.1.5-rc.3] - 2026-11-16
 

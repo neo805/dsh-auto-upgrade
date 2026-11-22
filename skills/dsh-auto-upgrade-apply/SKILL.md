@@ -32,26 +32,47 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 
 ## 执行
 
+先判定事务目标。Core 与 Plugin 的完成链不同；不要把 Core 的 `Switch -Postcheck`
+当成已经完成，也不要在 Core 已提升后直接 `Switch -Commit`。
+
+### Core 目标
+
+Core 必须由 Supervisor 完成 baseline → 每批最多 5 个启用 → final → live evidence →
+Commit。候选 overlay 不是可选路线：Switch 只做隔离候选与原子提升，跨版本切换一律交给
+Supervisor 的 `-Kind live`。
+
 ```powershell
-# 1) 预演：只打印将要发生的 rename，不动文件
+# 1) 预演：只打印 rename，不动文件
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 
-# 2) 真实切换并写出 Postcheck attestation（原子提升段只允许 rename；切换期间不得出现安装命令）
-#    未带 -Postcheck 时，成功输出的 next 会指向独立复验，而不是直接 Commit。
+# 2) 真实提升并产出 Postcheck attestation；这一步还不是完成
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 
-# 2b) 若第 2 步未带 -Postcheck，可在 promoted 状态独立复验；失败会回滚
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
+# 3) 由持久 Supervisor 执行全禁用基线、分批启用、final 探针、live evidence 与 Commit
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 -QueueRoot $env:DSH_HOME/auto-upgrade -TxnId <id> -Kind live -Profile <profile> -Start -Confirm
+```
 
-# 2c) 仅 core 事务可选：两次 rename 后先跑“全禁用基线 -> 每批 <=5 启用 -> final”，
-#     再做常规 Postcheck boot。该开关是 opt-in；失败同样走 Postcheck 回滚路径。
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck -StagedActivation
+只有 Supervisor 终态为 `committed` 或显式隔离后的 `committed-degraded` 才算完成；
+`attention`、`rolled-back`、`failed` 都按失败报告。宿主停机无法证明时停在 ATTENTION，
+不得另起替代宿主，也不得补写证据后重试。
 
-# 3) 只有 passed attestation 才允许提交；若要退回则运行 Restore
+### Plugin 目标
+
+Plugin 的候选安装、boot 与 Postcheck 完成后，仍由人工显式 Commit；不得调用
+`-StagedActivation`。
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -DshCommand <dsh-shim>
+```
 
-# 4) Committed 后回退：创建独立 T2，再复用 Switch 的 DryRun/Confirm/Postcheck/Commit
+### Revert
+
+Committed 后回退时创建独立 T2，再复用 Switch 的 DryRun/Confirm/Postcheck/Commit。
+
+```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -DryRun
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <T1> -Confirm
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <T2> -DryRun
@@ -144,7 +165,7 @@ inventory、fixture 结果或 Postcheck 表述成“已通过真实工具级 A/B
 baseline/batch/final 失败分层；Web 宿主 adapter 负责停止证明、启停、RPC 探针、回滚和
 并发宿主检测。检测到用户手工宿主时只记录 `CONCURRENT_HOST_DETECTED`，不杀进程、不盲
 回滚；停机无法证明时冻结在 ATTENTION，不启动替代宿主。工具级 A/B 已接入 Postcheck：
-`host-probe` 在真实宿主上执行同一矩阵，`tool-ab-v1` suite v5 冻结原始证据并把矩阵纳入
+`host-probe` 在真实宿主上执行同一矩阵，`tool-ab-v2` suite v5 冻结原始证据并把矩阵纳入
 `planHash`；没有矩阵的候选不能 Promote/Commit。工具协议在首次执行前一次性选定，执行
 失败不换协议重试。
 ## Web 实机会话验收（人工过目后才进入 Desktop）
@@ -154,7 +175,7 @@ baseline/batch/final 失败分层；Web 宿主 adapter 负责停止证明、启�
    附加到现有 loopback Web 宿主：它通过 `session/create`、`skills/list`、可选
    `session/selectModel` 与一次 `session/prompt` 投递只读扫描，并要求产生新的扫描报告、
    Markdown 与 journal 条目。
-3. 升级方向必须有 v5 证据：`tool-ab-v1`、`probeSuite.version=5`、矩阵 hash 与
+3. 升级方向必须有 v5 证据：`tool-ab-v2`、`probeSuite.version=5`、矩阵 hash 与
    `planHash` 全部匹配；只有 `committed` 或显式隔离后的 `committed-degraded` 允许
    继续。`attention`、`rolled-back`、`failed`、超时一律失败，不允许改判。
 4. `WebLive.Acceptance.ps1 -RealWeb -AllowedRoot <$env:TEMP 下> -TransactionRecordPath <事务>`

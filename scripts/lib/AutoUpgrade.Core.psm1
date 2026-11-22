@@ -609,6 +609,33 @@ function Get-AutoUpgradeTargetKind {
     return $normalized
 }
 
+function Test-AutoUpgradeToolAbV2Required {
+    <#
+    .SYNOPSIS  Decide whether a transaction must mint tool-ab-v2 evidence.
+    .DESCRIPTION  A core transaction always needs v2. A plugin upgrade is a profile
+                  transaction whose target names the plugin (production writes target.plugin;
+                  the older target.kind/name shape is still honoured). Targetless profile
+                  transactions keep their historical suite so pre-N10 receipts stay readable.
+    #>
+    param(
+        [AllowNull()][string]$TargetKind,
+        [AllowNull()]$Target
+    )
+    if ((Get-AutoUpgradeTargetKind -TargetKind $TargetKind) -ceq 'core') { return $true }
+    if ($null -eq $Target) { return $false }
+    $kindValue = if ($Target -is [System.Collections.IDictionary]) {
+        [string]$Target['kind']
+    } elseif ($Target.PSObject.Properties['kind']) { [string]$Target.kind } else { '' }
+    if ($kindValue -ceq 'plugin') { return $true }
+    foreach ($field in @('plugin', 'name')) {
+        $value = if ($Target -is [System.Collections.IDictionary]) {
+            [string]$Target[$field]
+        } elseif ($Target.PSObject.Properties[$field]) { [string]$Target.$field } else { '' }
+        if (-not [string]::IsNullOrWhiteSpace($value)) { return $true }
+    }
+    return $false
+}
+
 function Get-CoreArtifactIdentitySnapshot {
     <#
     .SYNOPSIS  Cheap identity vectors for a DSH packageRoot.
@@ -929,6 +956,246 @@ function ConvertFrom-AutoUpgradePolicyYaml {
     return $parsed
 }
 
+function Assert-AutoUpgradePolicyKeys {
+    param([Parameter(Mandatory = $true)]$Map, [Parameter(Mandatory = $true)][string]$Context, [string[]]$Allowed = @())
+    foreach ($key in @($Map.Keys)) {
+        if ($Allowed -notcontains [string]$key) {
+            throw "policy.yml: unknown $Context field '$key'"
+        }
+    }
+}
+
+function Get-AutoUpgradePolicySection {
+    param([Parameter(Mandatory = $true)]$Map, [Parameter(Mandatory = $true)][string]$Name, [string[]]$Allowed = @())
+    if (-not $Map.Contains($Name)) { return [ordered]@{} }
+    $section = $Map[$Name]
+    if ($section -isnot [System.Collections.IDictionary]) {
+        throw "auto-upgrade policy: $Name must be a mapping"
+    }
+    Assert-AutoUpgradePolicyKeys -Map $section -Context $Name -Allowed $Allowed
+    return $section
+}
+
+function Get-AutoUpgradePolicyValue {
+    param([Parameter(Mandatory = $true)]$Map, [Parameter(Mandatory = $true)][string]$Name, $Default)
+    if ($Map.Contains($Name)) { return $Map[$Name] }
+    return $Default
+}
+
+function ConvertTo-AutoUpgradePolicyInt {
+    param($Value, [Parameter(Mandatory = $true)][string]$Name, [int]$Minimum, [int]$Maximum)
+    if ($Value -isnot [long] -and $Value -isnot [int]) {
+        throw "auto-upgrade policy: $Name must be an integer in $Minimum..$Maximum"
+    }
+    $number = [int]$Value
+    if ($number -lt $Minimum -or $number -gt $Maximum) {
+        throw "auto-upgrade policy: $Name must be in $Minimum..$Maximum (got $number)"
+    }
+    return $number
+}
+
+function ConvertTo-AutoUpgradePolicyStringArray {
+    param($Value, [Parameter(Mandatory = $true)][string]$Name)
+    $result = [System.Collections.Generic.List[string]]::new()
+    if ($null -eq $Value) { return @() }
+    if ($Value -isnot [System.Collections.IList]) {
+        throw "auto-upgrade policy: $Name must be an array of scalar values"
+    }
+    foreach ($item in @($Value)) {
+        if ($null -eq $item -or $item -is [System.Collections.IDictionary] -or $item -is [System.Collections.IList]) {
+            throw "auto-upgrade policy: $Name must contain scalar values"
+        }
+        $text = [string]$item
+        if ([string]::IsNullOrWhiteSpace($text)) { throw "auto-upgrade policy: $Name contains an empty value" }
+        if (-not $result.Contains($text)) { $result.Add($text) }
+    }
+    return @($result)
+}
+
+function Assert-AutoUpgradePolicyCron {
+    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][string]$Name)
+    if ($Value -is [System.Collections.IDictionary] -or $Value -is [System.Collections.IList] -or $null -eq $Value) {
+        throw "auto-upgrade policy: schedule.$Name must be a five-field cron expression"
+    }
+    $fields = @(([string]$Value).Trim() -split '\s+')
+    if ($fields.Count -ne 5) { throw "auto-upgrade policy: schedule.$Name must be a five-field cron expression" }
+    $ranges = @(
+        @{ Minimum = 0; Maximum = 59 },
+        @{ Minimum = 0; Maximum = 23 },
+        @{ Minimum = 1; Maximum = 31 },
+        @{ Minimum = 1; Maximum = 12 },
+        @{ Minimum = 0; Maximum = 7 }
+    )
+    for ($i = 0; $i -lt 5; $i++) {
+        $minimum = [int]$ranges[$i].Minimum
+        $maximum = [int]$ranges[$i].Maximum
+        foreach ($part in ($fields[$i] -split ',')) {
+            if ($part -ceq '*') { continue }
+            if ($part -match '^\*/(\d+)$') {
+                $step = [int]$Matches[1]
+                if ($step -lt 1) { throw "auto-upgrade policy: schedule.$Name has an invalid cron step '$part'" }
+                continue
+            }
+            if ($part -match '^(\d+)-(\d+)(?:/(\d+))?$') {
+                $start = [int]$Matches[1]
+                $end = [int]$Matches[2]
+                if ($start -lt $minimum -or $end -gt $maximum -or $start -gt $end) {
+                    throw "auto-upgrade policy: schedule.$Name has an out-of-range cron range '$part'"
+                }
+                if ($Matches[3] -and [int]$Matches[3] -lt 1) {
+                    throw "auto-upgrade policy: schedule.$Name has an invalid cron step '$part'"
+                }
+                continue
+            }
+            if ($part -match '^\d+$') {
+                $number = [int]$part
+                if ($number -lt $minimum -or $number -gt $maximum) {
+                    throw "auto-upgrade policy: schedule.$Name has an out-of-range cron value '$part'"
+                }
+                continue
+            }
+            throw "auto-upgrade policy: schedule.$Name has an invalid cron field '$($fields[$i])'"
+        }
+    }
+}
+
+function Get-AutoUpgradePolicyFromText {
+    <#
+    .SYNOPSIS  Parse and normalize one policy.yml document for execution or a draft preview.
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$Text)
+
+    $parsed = ConvertFrom-AutoUpgradePolicyYaml -Text $Text
+    Assert-AutoUpgradePolicyKeys -Map $parsed -Context 'root' -Allowed @(
+        'schemaVersion', 'schedule', 'mode', 'scope', 'budget', 'coreImpact', 'rollout',
+        'retention', 'pins', 'excludes', 'exemptions', 'knownUnknowns'
+    )
+    if ($parsed.Contains('schemaVersion')) {
+        $rawSchema = $parsed['schemaVersion']
+        if ($rawSchema -isnot [long] -and $rawSchema -isnot [int]) {
+            throw 'auto-upgrade policy: schemaVersion must be the integer 1'
+        }
+        if ([long]$rawSchema -ne 1) { throw "auto-upgrade policy: unsupported schemaVersion '$rawSchema'" }
+    }
+
+    $schedule = Get-AutoUpgradePolicySection -Map $parsed -Name 'schedule' -Allowed @('lightCron', 'deepCron', 'timezone', 'dutySession')
+    $lightCron = [string](Get-AutoUpgradePolicyValue -Map $schedule -Name 'lightCron' -Default '5 18 * * *')
+    $deepCron = [string](Get-AutoUpgradePolicyValue -Map $schedule -Name 'deepCron' -Default '5 3 * * 1')
+    $timezone = [string](Get-AutoUpgradePolicyValue -Map $schedule -Name 'timezone' -Default 'Asia/Shanghai')
+    $dutySession = [string](Get-AutoUpgradePolicyValue -Map $schedule -Name 'dutySession' -Default 'dedicated')
+    Assert-AutoUpgradePolicyCron -Value $lightCron -Name 'lightCron'
+    Assert-AutoUpgradePolicyCron -Value $deepCron -Name 'deepCron'
+    if ([string]::IsNullOrWhiteSpace($timezone)) { throw 'auto-upgrade policy: schedule.timezone must be an IANA time zone' }
+    try { $null = [System.TimeZoneInfo]::FindSystemTimeZoneById($timezone) }
+    catch { throw "auto-upgrade policy: schedule.timezone '$timezone' is not a known IANA time zone" }
+    if ($dutySession -cne 'dedicated') { throw "auto-upgrade policy: schedule.dutySession must be 'dedicated' (got '$dutySession')" }
+
+    $mode = Get-AutoUpgradePolicySection -Map $parsed -Name 'mode' -Allowed @('core', 'plugins', 'self', 'newInstall')
+    $coreMode = [string](Get-AutoUpgradePolicyValue -Map $mode -Name 'core' -Default 'approve')
+    $pluginMode = [string](Get-AutoUpgradePolicyValue -Map $mode -Name 'plugins' -Default 'auto')
+    $selfMode = [string](Get-AutoUpgradePolicyValue -Map $mode -Name 'self' -Default 'auto')
+    $newInstallMode = [string](Get-AutoUpgradePolicyValue -Map $mode -Name 'newInstall' -Default 'explicit')
+    if ($coreMode -cne 'approve') { throw "auto-upgrade policy: mode.core must be 'approve' (core can never bypass approval)" }
+    if ($pluginMode -notin @('auto', 'approve')) { throw "auto-upgrade policy: mode.plugins must be 'auto' or 'approve'" }
+    if ($selfMode -notin @('auto', 'approve')) { throw "auto-upgrade policy: mode.self must be 'auto' or 'approve'" }
+    if ($newInstallMode -cne 'explicit') { throw "auto-upgrade policy: mode.newInstall must be 'explicit'" }
+
+    $scope = Get-AutoUpgradePolicySection -Map $parsed -Name 'scope' -Allowed @('core', 'plugins', 'self')
+    foreach ($scopeName in @('core', 'plugins', 'self')) {
+        if ($scope.Contains($scopeName) -and $scope[$scopeName] -isnot [bool]) {
+            throw "auto-upgrade policy: scope.$scopeName must be a boolean"
+        }
+    }
+
+    $budget = Get-AutoUpgradePolicySection -Map $parsed -Name 'budget' -Allowed @('candidateMinutes', 'webRealMachineMinutes', 'probeTimeoutSeconds')
+    $candidateMinutes = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $budget -Name 'candidateMinutes' -Default 15) -Name 'budget.candidateMinutes' -Minimum 1 -Maximum 1440
+    $webMinutes = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $budget -Name 'webRealMachineMinutes' -Default 60) -Name 'budget.webRealMachineMinutes' -Minimum 1 -Maximum 1440
+    $probeSeconds = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $budget -Name 'probeTimeoutSeconds' -Default 60) -Name 'budget.probeTimeoutSeconds' -Minimum 1 -Maximum 3600
+
+    $coreImpact = Get-AutoUpgradePolicySection -Map $parsed -Name 'coreImpact' -Allowed @('skipProfiles')
+    $skipProfiles = [System.Collections.Generic.List[string]]::new()
+    $rawSkip = @()
+    if ($coreImpact.Contains('skipProfiles')) { $rawSkip = $coreImpact['skipProfiles'] }
+    if ($null -ne $rawSkip -and $rawSkip -isnot [System.Collections.IList]) {
+        throw 'auto-upgrade policy: coreImpact.skipProfiles must be an array of profile names'
+    }
+    foreach ($item in @($rawSkip)) {
+        if ($item -is [System.Collections.IDictionary] -or $item -is [System.Collections.IList]) {
+            throw 'auto-upgrade policy: coreImpact.skipProfiles must contain profile names'
+        }
+        $name = [string]$item
+        $null = Assert-AutoUpgradeProfileName -Profile $name
+        if (-not $skipProfiles.Contains($name)) { $skipProfiles.Add($name) }
+    }
+
+    $rollout = Get-AutoUpgradePolicySection -Map $parsed -Name 'rollout' -Allowed @('batchSize', 'heartbeatSeconds', 'recovery')
+    $batchSize = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $rollout -Name 'batchSize' -Default 5) -Name 'rollout.batchSize' -Minimum 1 -Maximum 5
+    $heartbeatSeconds = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $rollout -Name 'heartbeatSeconds' -Default 5) -Name 'rollout.heartbeatSeconds' -Minimum 1 -Maximum 3600
+    $recovery = [string](Get-AutoUpgradePolicyValue -Map $rollout -Name 'recovery' -Default 'attention')
+    if ($recovery -notmatch '^(?i:attention)$') {
+        throw "auto-upgrade policy: rollout.recovery must be 'attention' (got '$recovery')"
+    }
+
+    $retention = Get-AutoUpgradePolicySection -Map $parsed -Name 'retention' -Allowed @('snapshots', 'reports')
+    $snapshots = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $retention -Name 'snapshots' -Default 5) -Name 'retention.snapshots' -Minimum 0 -Maximum 10000
+    $reports = ConvertTo-AutoUpgradePolicyInt -Value (Get-AutoUpgradePolicyValue -Map $retention -Name 'reports' -Default 30) -Name 'retention.reports' -Minimum 0 -Maximum 100000
+
+    $rawPins = @()
+    $rawExcludes = @()
+    if ($parsed.Contains('pins')) { $rawPins = $parsed['pins'] }
+    if ($parsed.Contains('excludes')) { $rawExcludes = $parsed['excludes'] }
+    $pins = ConvertTo-AutoUpgradePolicyStringArray -Value $rawPins -Name 'pins'
+    $excludes = ConvertTo-AutoUpgradePolicyStringArray -Value $rawExcludes -Name 'excludes'
+    $exemptions = @()
+    $knownUnknowns = @()
+    foreach ($listName in @('exemptions', 'knownUnknowns')) {
+        if ($parsed.Contains($listName)) {
+            $rawList = $parsed[$listName]
+            if ($null -ne $rawList -and $rawList -isnot [System.Collections.IList]) {
+                throw "auto-upgrade policy: $listName must be an array"
+            }
+            if ($listName -eq 'exemptions') { $exemptions = @($rawList) } else { $knownUnknowns = @($rawList) }
+        }
+    }
+
+    return [pscustomobject]@{
+        schemaVersion = 1
+        schedule      = [pscustomobject]@{
+            lightCron   = $lightCron
+            deepCron    = $deepCron
+            timezone    = $timezone
+            dutySession = $dutySession
+        }
+        mode          = [pscustomobject]@{
+            core       = $coreMode
+            plugins    = $pluginMode
+            self       = $selfMode
+            newInstall = $newInstallMode
+        }
+        scope         = [pscustomobject]@{
+            core    = if ($scope.Contains('core')) { [bool]$scope['core'] } else { $true }
+            plugins = if ($scope.Contains('plugins')) { [bool]$scope['plugins'] } else { $true }
+            self    = if ($scope.Contains('self')) { [bool]$scope['self'] } else { $true }
+        }
+        budget        = [pscustomobject]@{
+            candidateMinutes     = $candidateMinutes
+            webRealMachineMinutes = $webMinutes
+            probeTimeoutSeconds  = $probeSeconds
+        }
+        coreImpact    = [pscustomobject]@{ skipProfiles = @($skipProfiles) }
+        rollout       = [pscustomobject]@{
+            batchSize        = $batchSize
+            heartbeatSeconds = $heartbeatSeconds
+            recovery         = 'attention'
+        }
+        retention     = [pscustomobject]@{ snapshots = $snapshots; reports = $reports }
+        pins          = @($pins)
+        excludes      = @($excludes)
+        exemptions    = @($exemptions)
+        knownUnknowns = @($knownUnknowns)
+    }
+}
+
 function Get-AutoUpgradeConfig {
     <#
     .SYNOPSIS  Read the optional auto-upgrade configuration without weakening defaults.
@@ -947,94 +1214,34 @@ function Get-AutoUpgradeConfig {
     }
 
     $exists = Test-Path -LiteralPath $path -PathType Leaf
-    $skipProfiles = [System.Collections.Generic.List[string]]::new()
-    $batchSize = 5
-    $heartbeatSeconds = 5
-    $recovery = 'attention'
-    $schemaVersion = 1
     if ($exists) {
         $text = Get-Content -LiteralPath $path -Raw
         try {
-            $parsed = ConvertFrom-AutoUpgradePolicyYaml -Text $text
+            $normalized = Get-AutoUpgradePolicyFromText -Text $text
         } catch {
-            throw "auto-upgrade policy: invalid YAML at '$path': $($_.Exception.Message)"
+            throw "auto-upgrade policy: invalid policy.yml at '$path': $($_.Exception.Message)"
         }
-        if ($parsed.Contains('schemaVersion')) {
-            $schemaVersion = $parsed['schemaVersion']
-            if ($schemaVersion -isnot [long] -and $schemaVersion -isnot [int]) {
-                throw "auto-upgrade policy: schemaVersion must be the integer 1"
-            }
-            if ([long]$schemaVersion -ne 1) {
-                throw "auto-upgrade policy: unsupported schemaVersion '$schemaVersion'"
-            }
-        }
-        if ($parsed.Contains('coreImpact')) {
-            $coreImpact = $parsed['coreImpact']
-            if ($coreImpact -isnot [System.Collections.IDictionary]) {
-                throw 'auto-upgrade policy: coreImpact must be a mapping'
-            }
-            if ($coreImpact.Contains('skipProfiles')) {
-                $raw = $coreImpact['skipProfiles']
-                if ($null -ne $raw -and $raw -isnot [System.Collections.IList]) {
-                    throw 'auto-upgrade policy: coreImpact.skipProfiles must be an array of profile names'
-                }
-                foreach ($item in @($raw)) {
-                    if ($item -is [System.Collections.IDictionary] -or $item -is [System.Collections.IList]) {
-                        throw 'auto-upgrade policy: coreImpact.skipProfiles must contain profile names'
-                    }
-                    $name = [string]$item
-                    $null = Assert-AutoUpgradeProfileName -Profile $name
-                    if (-not $skipProfiles.Contains($name)) { $skipProfiles.Add($name) }
-                }
-            }
-        }
-        if ($parsed.Contains('rollout')) {
-            $rollout = $parsed['rollout']
-            if ($rollout -isnot [System.Collections.IDictionary]) {
-                throw 'auto-upgrade policy: rollout must be a mapping'
-            }
-            if ($rollout.Contains('batchSize')) {
-                $rawBatch = $rollout['batchSize']
-                if ($rawBatch -isnot [long] -and $rawBatch -isnot [int]) {
-                    throw 'auto-upgrade policy: rollout.batchSize must be an integer in 1..5'
-                }
-                $batchSize = [int]$rawBatch
-                if ($batchSize -lt 1 -or $batchSize -gt 5) {
-                    throw "auto-upgrade policy: rollout.batchSize must be in 1..5 (got $batchSize)"
-                }
-            }
-            if ($rollout.Contains('heartbeatSeconds')) {
-                $rawHeartbeat = $rollout['heartbeatSeconds']
-                if ($rawHeartbeat -isnot [long] -and $rawHeartbeat -isnot [int]) {
-                    throw 'auto-upgrade policy: rollout.heartbeatSeconds must be an integer in 1..3600'
-                }
-                $heartbeatSeconds = [int]$rawHeartbeat
-                if ($heartbeatSeconds -lt 1 -or $heartbeatSeconds -gt 3600) {
-                    throw "auto-upgrade policy: rollout.heartbeatSeconds must be in 1..3600 (got $heartbeatSeconds)"
-                }
-            }
-            if ($rollout.Contains('recovery')) {
-                $recovery = [string]$rollout['recovery']
-                if ($recovery -notmatch '^(?i:attention)$') {
-                    throw "auto-upgrade policy: rollout.recovery must be 'attention' (got '$recovery')"
-                }
-                $recovery = 'attention'
-            }
-        }
+    } else {
+        $normalized = Get-AutoUpgradePolicyFromText -Text @'
+schemaVersion: 1
+'@
     }
 
     return [pscustomobject]@{
-        schemaVersion = 1
-        path          = $path
-        exists        = [bool]$exists
-        coreImpact    = [pscustomobject]@{
-            skipProfiles = @($skipProfiles)
-        }
-        rollout       = [pscustomobject]@{
-            batchSize       = $batchSize
-            heartbeatSeconds = $heartbeatSeconds
-            recovery        = $recovery
-        }
+        schemaVersion  = 1
+        path           = $path
+        exists         = [bool]$exists
+        schedule       = $normalized.schedule
+        mode           = $normalized.mode
+        scope          = $normalized.scope
+        budget         = $normalized.budget
+        coreImpact     = $normalized.coreImpact
+        rollout        = $normalized.rollout
+        retention      = $normalized.retention
+        pins           = @($normalized.pins)
+        excludes       = @($normalized.excludes)
+        exemptions     = @($normalized.exemptions)
+        knownUnknowns  = @($normalized.knownUnknowns)
     }
 }
 
@@ -2306,6 +2513,7 @@ Export-ModuleMember -Function @(
     'Write-AutoUpgradeCliJson'
     'Get-ProfileIdentitySnapshot'
     'Get-AutoUpgradeTargetKind'
+    'Test-AutoUpgradeToolAbV2Required'
     'Get-AutoUpgradeArtifactIdentitySnapshot'
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'
@@ -2316,6 +2524,7 @@ Export-ModuleMember -Function @(
     'Test-AutoUpgradeJsonBoolean'
     'Assert-AutoUpgradeProfileName'
     'Get-AutoUpgradeConfig'
+    'Get-AutoUpgradePolicyFromText'
     'Get-AutoUpgradeCoreImpactProfiles'
     'Get-AutoUpgradeCoreImpactRuntime'
     'Assert-AutoUpgradeTransactionId'

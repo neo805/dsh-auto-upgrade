@@ -328,6 +328,158 @@ namespace AutoUpgrade
         [DllImport("kernel32.dll", SetLastError = true)]
         private static extern bool CloseHandle(IntPtr handle);
     }
+
+    public sealed class SuspendedProcessStart : IDisposable
+    {
+        [StructLayout(LayoutKind.Sequential)]
+        private struct SECURITY_ATTRIBUTES
+        {
+            public int nLength;
+            public IntPtr lpSecurityDescriptor;
+            public bool bInheritHandle;
+        }
+
+        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+        private struct STARTUPINFO
+        {
+            public int cb;
+            public string lpReserved;
+            public string lpDesktop;
+            public string lpTitle;
+            public int dwX;
+            public int dwY;
+            public int dwXSize;
+            public int dwYSize;
+            public int dwXCountChars;
+            public int dwYCountChars;
+            public int dwFillAttribute;
+            public int dwFlags;
+            public short wShowWindow;
+            public short cbReserved2;
+            public IntPtr lpReserved2;
+            public IntPtr hStdInput;
+            public IntPtr hStdOutput;
+            public IntPtr hStdError;
+        }
+
+        [StructLayout(LayoutKind.Sequential)]
+        private struct PROCESS_INFORMATION
+        {
+            public IntPtr hProcess;
+            public IntPtr hThread;
+            public int dwProcessId;
+            public int dwThreadId;
+        }
+
+        private const int STARTF_USESTDHANDLES = 0x00000100;
+        private const int STD_INPUT_HANDLE = -10;
+        private const uint CREATE_SUSPENDED = 0x00000004;
+        private const uint CREATE_UNICODE_ENVIRONMENT = 0x00000400;
+        private const uint HANDLE_FLAG_INHERIT = 0x00000001;
+
+        public IntPtr ProcessHandle { get; private set; }
+        public IntPtr StdoutRead { get; private set; }
+        public IntPtr StderrRead { get; private set; }
+        public int ProcessId { get; private set; }
+        private IntPtr threadHandle;
+        private bool resumed;
+
+        public static SuspendedProcessStart Create(string applicationName, string commandLine, string workingDirectory, string environmentBlock)
+        {
+            var start = new SuspendedProcessStart();
+            IntPtr stdoutWrite = IntPtr.Zero;
+            IntPtr stderrWrite = IntPtr.Zero;
+            IntPtr environment = IntPtr.Zero;
+            var sa = new SECURITY_ATTRIBUTES();
+            sa.nLength = Marshal.SizeOf(sa);
+            sa.bInheritHandle = true;
+            try
+            {
+                if (!CreatePipe(out IntPtr stdoutRead, out stdoutWrite, ref sa, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                start.StdoutRead = stdoutRead;
+                if (!CreatePipe(out IntPtr stderrRead, out stderrWrite, ref sa, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                start.StderrRead = stderrRead;
+                if (!SetHandleInformation(start.StdoutRead, HANDLE_FLAG_INHERIT, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+                if (!SetHandleInformation(start.StderrRead, HANDLE_FLAG_INHERIT, 0)) throw new Win32Exception(Marshal.GetLastWin32Error());
+
+                var info = new STARTUPINFO();
+                info.cb = Marshal.SizeOf(info);
+                info.dwFlags = STARTF_USESTDHANDLES;
+                info.hStdInput = GetStdHandle(STD_INPUT_HANDLE);
+                info.hStdOutput = stdoutWrite;
+                info.hStdError = stderrWrite;
+                var processInfo = new PROCESS_INFORMATION();
+                environment = Marshal.StringToHGlobalUni(environmentBlock);
+                var mutableCommandLine = new System.Text.StringBuilder(commandLine);
+                if (!CreateProcessW(applicationName, mutableCommandLine, IntPtr.Zero, IntPtr.Zero, true,
+                        CREATE_SUSPENDED | CREATE_UNICODE_ENVIRONMENT, environment,
+                        string.IsNullOrWhiteSpace(workingDirectory) ? null : workingDirectory, ref info, out processInfo))
+                {
+                    throw new Win32Exception(Marshal.GetLastWin32Error());
+                }
+                start.ProcessHandle = processInfo.hProcess;
+                start.threadHandle = processInfo.hThread;
+                start.ProcessId = processInfo.dwProcessId;
+                return start;
+            }
+            catch
+            {
+                start.Dispose();
+                throw;
+            }
+            finally
+            {
+                if (stdoutWrite != IntPtr.Zero) CloseHandle(stdoutWrite);
+                if (stderrWrite != IntPtr.Zero) CloseHandle(stderrWrite);
+                if (environment != IntPtr.Zero) Marshal.FreeHGlobal(environment);
+            }
+        }
+
+        public void Resume()
+        {
+            if (resumed) return;
+            if (threadHandle == IntPtr.Zero) throw new ObjectDisposedException(nameof(SuspendedProcessStart));
+            uint previous = ResumeThread(threadHandle);
+            if (previous == uint.MaxValue) throw new Win32Exception(Marshal.GetLastWin32Error());
+            CloseHandle(threadHandle);
+            threadHandle = IntPtr.Zero;
+            resumed = true;
+        }
+
+        public void DetachReadHandles()
+        {
+            StdoutRead = IntPtr.Zero;
+            StderrRead = IntPtr.Zero;
+        }
+
+        public void Dispose()
+        {
+            if (threadHandle != IntPtr.Zero) { CloseHandle(threadHandle); threadHandle = IntPtr.Zero; }
+            if (ProcessHandle != IntPtr.Zero) { CloseHandle(ProcessHandle); ProcessHandle = IntPtr.Zero; }
+            if (StdoutRead != IntPtr.Zero) { CloseHandle(StdoutRead); StdoutRead = IntPtr.Zero; }
+            if (StderrRead != IntPtr.Zero) { CloseHandle(StderrRead); StderrRead = IntPtr.Zero; }
+        }
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CreatePipe(out IntPtr readPipe, out IntPtr writePipe, ref SECURITY_ATTRIBUTES attributes, uint size);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool SetHandleInformation(IntPtr handle, uint mask, uint flags);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern IntPtr GetStdHandle(int standardHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+        private static extern bool CreateProcessW(string applicationName, System.Text.StringBuilder commandLine,
+            IntPtr processAttributes, IntPtr threadAttributes, bool inheritHandles, uint creationFlags,
+            IntPtr environment, string currentDirectory, ref STARTUPINFO startupInfo, out PROCESS_INFORMATION processInformation);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern uint ResumeThread(IntPtr threadHandle);
+
+        [DllImport("kernel32.dll", SetLastError = true)]
+        private static extern bool CloseHandle(IntPtr handle);
+    }
 }
 '@
 }
@@ -337,10 +489,53 @@ function New-AutoUpgradeJobObject {
     return [AutoUpgrade.JobObject]::new()
 }
 
+function ConvertTo-ManagedCommandLineArgument {
+    param([AllowEmptyString()][string]$Value)
+    if ($Value.Length -eq 0) { return '""' }
+    if ($Value -notmatch '[\s"]') { return $Value }
+    $builder = [System.Text.StringBuilder]::new()
+    $null = $builder.Append('"')
+    $backslashes = 0
+    foreach ($character in $Value.ToCharArray()) {
+        if ($character -eq '\') {
+            $backslashes++
+            continue
+        }
+        if ($character -eq '"') {
+            $null = $builder.Append('\' * (2 * $backslashes + 1))
+            $null = $builder.Append('"')
+            $backslashes = 0
+            continue
+        }
+        if ($backslashes -gt 0) { $null = $builder.Append('\' * $backslashes) }
+        $backslashes = 0
+        $null = $builder.Append($character)
+    }
+    if ($backslashes -gt 0) { $null = $builder.Append('\' * (2 * $backslashes)) }
+    $null = $builder.Append('"')
+    return $builder.ToString()
+}
+
+function New-ManagedEnvironmentBlock {
+    param([hashtable]$Overrides = @{})
+    $environment = [System.Collections.Generic.Dictionary[string, string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+    foreach ($entry in [Environment]::GetEnvironmentVariables().GetEnumerator()) {
+        $environment[[string]$entry.Key] = [string]$entry.Value
+    }
+    foreach ($key in $Overrides.Keys) {
+        if ($null -eq $Overrides[$key]) { $null = $environment.Remove([string]$key) }
+        else { $environment[[string]$key] = [string]$Overrides[$key] }
+    }
+    $entries = @($environment.GetEnumerator() | Sort-Object Key | ForEach-Object { "$($_.Key)=$($_.Value)" })
+    return (($entries -join "`0") + "`0`0")
+}
+
 function Start-ManagedProcess {
     <#
     .SYNOPSIS  Start a process with a job object and bounded, streaming pipe capture.
-    .DESCRIPTION  Output is decoded and classified as it arrives. Only a bounded tail is kept
+    .DESCRIPTION  On Windows the primary thread is created suspended, the process is assigned
+                  to its JobObject while it cannot execute user code, and only then resumed.
+                  Output is decoded and classified as it arrives. Only a bounded tail is kept
                   in memory, so a flooding child cannot grow a temp file without limit.
     #>
     param(
@@ -349,37 +544,82 @@ function Start-ManagedProcess {
         [hashtable]$Environment = @{},
         [string]$WorkingDirectory,
         [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot',
-        [ValidateRange(8192, 1048576)][int]$CaptureLimitChars = 8192
+        [ValidateRange(8192, 16777216)][int]$CaptureLimitChars = 8192,
+        [switch]$CaptureFull
     )
 
     $proc = $null
     $job = $null
+    $native = $null
+    $stdoutStream = $null
+    $stderrStream = $null
     $startedProcess = $false
+    $assignedBeforeResume = $false
     try {
-        $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
-        $startInfo.FileName = $FilePath
-        $startInfo.UseShellExecute = $false
-        $startInfo.CreateNoWindow = $true
-        $startInfo.RedirectStandardOutput = $true
-        $startInfo.RedirectStandardError = $true
-        foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add([string]$argument) }
-        foreach ($key in $Environment.Keys) {
-            $startInfo.Environment[[string]$key] = [string]$Environment[$key]
-        }
-        if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
-            $startInfo.WorkingDirectory = $WorkingDirectory
-        }
-
-        $proc = [System.Diagnostics.Process]::new()
-        $proc.StartInfo = $startInfo
-        if (-not $proc.Start()) { throw 'process failed to start' }
-        $startedProcess = $true
-
-        $job = New-AutoUpgradeJobObject
-        try {
-            if (-not $proc.HasExited) { $job.Assign($proc.Handle) }
-        } catch {
-            throw "process job assignment failed: $($_.Exception.Message)"
+        if ($IsWindows) {
+            $applicationName = $FilePath
+            $argumentList = [System.Collections.Generic.List[string]]::new()
+            $argumentList.Add((ConvertTo-ManagedCommandLineArgument -Value $FilePath))
+            foreach ($argument in $Arguments) {
+                $argumentList.Add((ConvertTo-ManagedCommandLineArgument -Value ([string]$argument)))
+            }
+            $innerCommandLine = $argumentList -join ' '
+            $extension = [System.IO.Path]::GetExtension($FilePath)
+            if ($extension -in @('.cmd', '.bat')) {
+                # CreateProcess cannot execute a batch file directly. Launch it through
+                # cmd.exe while preserving the suspended-create contract.
+                $applicationName = if ([string]::IsNullOrWhiteSpace($env:ComSpec)) { "$env:SystemRoot\System32\cmd.exe" } else { $env:ComSpec }
+                $commandParts = [System.Collections.Generic.List[string]]::new()
+                $commandParts.Add((ConvertTo-ManagedCommandLineArgument -Value $applicationName))
+                $commandParts.Add('/d')
+                $commandParts.Add('/c')
+                $commandParts.Add('call')
+                $commandParts.Add($innerCommandLine)
+                $commandLine = $commandParts -join ' '
+            } else {
+                $commandLine = $innerCommandLine
+            }
+            $environmentBlock = New-ManagedEnvironmentBlock -Overrides $Environment
+            $native = [AutoUpgrade.SuspendedProcessStart]::Create($applicationName, $commandLine, $WorkingDirectory, $environmentBlock)
+            $proc = [System.Diagnostics.Process]::GetProcessById($native.ProcessId)
+            $stdoutStream = [System.IO.FileStream]::new([Microsoft.Win32.SafeHandles.SafeFileHandle]::new($native.StdoutRead, $true), [System.IO.FileAccess]::Read, 16384, $false)
+            $stderrStream = [System.IO.FileStream]::new([Microsoft.Win32.SafeHandles.SafeFileHandle]::new($native.StderrRead, $true), [System.IO.FileAccess]::Read, 16384, $false)
+            $native.DetachReadHandles()
+            $job = New-AutoUpgradeJobObject
+            try {
+                $job.Assign($proc.Handle)
+            } catch {
+                throw "process job assignment failed: $($_.Exception.Message)"
+            }
+            $native.Resume()
+            $assignedBeforeResume = $true
+            $startedProcess = $true
+        } else {
+            $startInfo = [System.Diagnostics.ProcessStartInfo]::new()
+            $startInfo.FileName = $FilePath
+            $startInfo.UseShellExecute = $false
+            $startInfo.CreateNoWindow = $true
+            $startInfo.RedirectStandardOutput = $true
+            $startInfo.RedirectStandardError = $true
+            foreach ($argument in $Arguments) { $startInfo.ArgumentList.Add([string]$argument) }
+            foreach ($key in $Environment.Keys) {
+                $startInfo.Environment[[string]$key] = [string]$Environment[$key]
+            }
+            if (-not [string]::IsNullOrWhiteSpace($WorkingDirectory)) {
+                $startInfo.WorkingDirectory = $WorkingDirectory
+            }
+            $proc = [System.Diagnostics.Process]::new()
+            $proc.StartInfo = $startInfo
+            if (-not $proc.Start()) { throw 'process failed to start' }
+            $startedProcess = $true
+            $job = New-AutoUpgradeJobObject
+            try {
+                if (-not $proc.HasExited) { $job.Assign($proc.Handle) }
+            } catch {
+                throw "process job assignment failed: $($_.Exception.Message)"
+            }
+            $stdoutStream = $proc.StandardOutput.BaseStream
+            $stderrStream = $proc.StandardError.BaseStream
         }
 
         $encoding = [System.Text.UTF8Encoding]::new($false, $false)
@@ -402,6 +642,9 @@ function Start-ManagedProcess {
             StdoutWarningCarry  = ''
             StderrWarningCarry  = ''
             CaptureLimitChars   = $CaptureLimitChars
+            CaptureFull         = [bool]$CaptureFull
+            StdoutFull          = if ($CaptureFull) { [System.Text.StringBuilder]::new() } else { $null }
+            StderrFull          = if ($CaptureFull) { [System.Text.StringBuilder]::new() } else { $null }
             Warnings            = 0
             Fatal               = $null
             Url                 = $null
@@ -410,11 +653,14 @@ function Start-ManagedProcess {
             YamlState           = if ($CaptureMode -eq 'dump') { New-YamlSequenceState } else { $null }
         }
         $managed = [pscustomobject]@{
-            Process = $proc
-            Job     = $job
-            State   = $state
-            Stopped = $false
-            Closed  = $false
+            Process      = $proc
+            Job          = $job
+            State        = $state
+            StdoutStream = $stdoutStream
+            StderrStream = $stderrStream
+            AssignedBeforeResume = $assignedBeforeResume
+            Stopped      = $false
+            Closed       = $false
         }
         Start-ManagedRead -Managed $managed -Name 'Stdout'
         Start-ManagedRead -Managed $managed -Name 'Stderr'
@@ -423,6 +669,9 @@ function Start-ManagedProcess {
         if ($startedProcess -and $null -ne $proc) {
             try { if (-not $proc.HasExited) { $proc.Kill($true) } } catch { }
         }
+        if ($null -ne $stdoutStream) { try { $stdoutStream.Dispose() } catch { } }
+        if ($null -ne $stderrStream) { try { $stderrStream.Dispose() } catch { } }
+        if ($null -ne $native) { try { $native.Dispose() } catch { } }
         if ($null -ne $proc) { try { $proc.Dispose() } catch { } }
         if ($null -ne $job) { $job.Dispose() }
         throw
@@ -435,7 +684,7 @@ function Start-ManagedRead {
         [Parameter(Mandatory = $true)][ValidateSet('Stdout', 'Stderr')][string]$Name
     )
     $state = $Managed.State
-    $stream = if ($Name -eq 'Stdout') { $Managed.Process.StandardOutput.BaseStream } else { $Managed.Process.StandardError.BaseStream }
+    $stream = if ($Name -eq 'Stdout') { $Managed.StdoutStream } else { $Managed.StderrStream }
     $buffer = [byte[]]$state["${Name}Buffer"]
     $state["${Name}Task"] = $stream.ReadAsync($buffer, 0, $buffer.Length)
 }
@@ -472,7 +721,17 @@ function Add-ManagedText {
     $state = $Managed.State
     if ($null -ne $state.CaptureError) { return }
     $limit = if ($state.Contains('CaptureLimitChars')) { [int]$state.CaptureLimitChars } else { 8192 }
-    $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars $limit
+    $captureFull = $state.Contains('CaptureFull') -and [bool]$state.CaptureFull
+    if ($captureFull) {
+        $full = $state["${Name}Full"]
+        if ($full.Length + $Text.Length -gt $limit) {
+            $state.CaptureError = "CONFIG_CAPTURE_TRUNCATED: ${Name} exceeded the $limit-character complete capture budget"
+            return
+        }
+        $null = $full.Append($Text)
+    }
+    $tailLimit = if ($captureFull -and $limit -gt 8192) { 8192 } else { $limit }
+    $state["${Name}Tail"] = Add-BoundedTail -Existing ([string]$state["${Name}Tail"]) -Chunk $Text -MaxChars $tailLimit
 
     if ($state.Mode -eq 'dump') {
         $warningKey = "${Name}WarningCarry"
@@ -606,7 +865,7 @@ function Close-ManagedProcess {
     if ([bool]$Managed.Closed) { return $true }
     Stop-ManagedProcess -Managed $Managed
     $complete = Complete-ManagedCapture -Managed $Managed -BudgetMs $CleanupBudgetMs
-    foreach ($stream in @($Managed.Process.StandardOutput.BaseStream, $Managed.Process.StandardError.BaseStream)) {
+    foreach ($stream in @($Managed.StdoutStream, $Managed.StderrStream)) {
         if ($null -ne $stream) { try { $stream.Dispose() } catch { } }
     }
     # ExitCode and all captured state are already materialized by the callers. Releasing the
@@ -641,14 +900,15 @@ function Invoke-ProcessWithTimeout {
         [string]$WorkingDirectory,
         [ValidateSet('dump', 'boot')][string]$CaptureMode = 'boot',
         [int]$CleanupBudgetMs = 2000,
-        [ValidateRange(8192, 1048576)][int]$CaptureLimitChars = 8192
+        [ValidateRange(8192, 16777216)][int]$CaptureLimitChars = 8192,
+        [switch]$CaptureFull
     )
 
     $watch = [System.Diagnostics.Stopwatch]::StartNew()
     $managed = $null
     try {
         $managed = Start-ManagedProcess -FilePath $FilePath -Arguments $Arguments -Environment $Environment `
-            -WorkingDirectory $WorkingDirectory -CaptureMode $CaptureMode -CaptureLimitChars $CaptureLimitChars
+            -WorkingDirectory $WorkingDirectory -CaptureMode $CaptureMode -CaptureLimitChars $CaptureLimitChars -CaptureFull:$CaptureFull
         $timedOut = $false
         while ($watch.ElapsedMilliseconds -lt $TimeoutMs) {
             $received = Receive-ManagedStreams -Managed $managed
@@ -672,6 +932,8 @@ function Invoke-ProcessWithTimeout {
             cleanupTimedOut = -not $drained
             stdout         = [string]$state.StdoutTail
             stderr         = [string]$state.StderrTail
+            stdoutFull     = if ([bool]$state.CaptureFull) { [string]$state.StdoutFull } else { $null }
+            stderrFull     = if ([bool]$state.CaptureFull) { [string]$state.StderrFull } else { $null }
             stdoutTail     = [string]$state.StdoutTail
             stderrTail     = [string]$state.StderrTail
             warnings       = [int]$state.Warnings
@@ -779,19 +1041,20 @@ function Get-AutoUpgradeConfigText {
         [string]$DshCommand,
         [Parameter(Mandatory = $true)][string]$Profile,
         [Parameter(Mandatory = $true)][string]$DshHome,
-        [int]$TimeoutMs = 60000
+        [int]$TimeoutMs = 60000,
+        [ValidateRange(8192, 16777216)][int]$CaptureLimitChars = 16777216
     )
     $executable = Resolve-DshCommand -DshCommand $DshCommand
     $run = Invoke-ProcessWithTimeout -FilePath $executable `
         -Arguments @('--profile', $Profile, '--dump-config') `
         -Environment @{ DSH_HOME = $DshHome; DSH_TELEMETRY_DISABLED = '1' } `
-        -TimeoutMs $TimeoutMs -CaptureMode 'dump' -CaptureLimitChars 262144
+        -TimeoutMs $TimeoutMs -CaptureMode 'dump' -CaptureLimitChars $CaptureLimitChars -CaptureFull
     if ([bool]$run.timedOut) { throw "config dump timed out after $TimeoutMs ms" }
     if (-not [string]::IsNullOrWhiteSpace([string]$run.captureError)) { throw "config dump: $($run.captureError)" }
     if ($null -eq $run.exitCode -or [int]$run.exitCode -ne 0) { throw "config dump exited with $($run.exitCode)" }
     if (-not [bool]$run.yamlOk) { throw "config dump: $($run.yamlReason)" }
-    if ([string]::IsNullOrWhiteSpace([string]$run.stdout)) { throw 'config dump produced no stdout' }
-    return [string]$run.stdout
+    if ([string]::IsNullOrWhiteSpace([string]$run.stdoutFull)) { throw 'config dump produced no stdout' }
+    return [string]$run.stdoutFull
 }
 
 function ConvertTo-GateEvidenceUrl {

@@ -149,6 +149,17 @@ function Assert-ResumeIdentity {
     }
 }
 
+function Test-ResumeIdentityMatch {
+    param([AllowNull()]$Expected, [AllowNull()]$Actual)
+    if ($null -eq $Expected -or $null -eq $Actual) { return $false }
+    foreach ($name in @('manifestSha256', 'patchSha256', 'nodeModulesSha256', 'rosterSha256')) {
+        $left = [string](Get-ResumeOptional -Object $Expected -Name $name)
+        $right = [string](Get-ResumeOptional -Object $Actual -Name $name)
+        if ([string]::IsNullOrWhiteSpace($left) -or $left -cne $right) { return $false }
+    }
+    return $true
+}
+
 function Invoke-ResumeAdapter {
     param([Parameter(Mandatory = $true)][string]$Name, [Parameter(Mandatory = $true)]$Context)
     $callback = Get-ResumeOptional -Object $script:adapter -Name $Name
@@ -219,11 +230,28 @@ try {
     if ([string](Get-ResumeOptional -Object $pending -Name 'profile') -cne $Profile) {
         throw 'desktop-resume: pending manifest profile does not match'
     }
+    $preparationSchema = [string](Get-ResumeOptional -Object $pending -Name 'preparationSchemaVersion')
+    if (-not [string]::IsNullOrWhiteSpace($preparationSchema) -and $preparationSchema -cne '2') {
+        Write-ResumeResult -Ok $false -Terminal 'attention' -Record $null `
+            -ErrorText "desktop-resume: unsupported preparation DTO version '$preparationSchema'" -ReasonCode 'PREPARATION_SCHEMA_UNSUPPORTED'
+    }
     $batches = Assert-ResumeBatches -Batches (Get-ResumeOptional -Object $pending -Name 'enableBatches')
     $pendingSha = Get-ResumeFileHash -Path $pendingFull
     $pendingSource = Get-ResumeOptional -Object $pending -Name 'rehearsalSourceIdentity'
     if ($null -eq $pendingSource) { throw 'desktop-resume: pending manifest has no rehearsalSourceIdentity' }
     $preparationApplied = [bool](Get-ResumeOptional -Object $pending -Name 'preparationApplied')
+    $preparationApproval = Get-ResumeOptional -Object $pending -Name 'preparationApproval'
+    $expectedPreparationIdentity = $pendingSource
+    if ($preparationApplied -and $null -ne $preparationApproval) {
+        $approvedBy = [string](Get-ResumeOptional -Object $preparationApproval -Name 'approvedBy')
+        $approvedAt = [string](Get-ResumeOptional -Object $preparationApproval -Name 'approvedAt')
+        $approvedIdentity = Get-ResumeOptional -Object $preparationApproval -Name 'expectedLiveIdentity'
+        if ([string]::IsNullOrWhiteSpace($approvedBy) -or [string]::IsNullOrWhiteSpace($approvedAt) -or $null -eq $approvedIdentity) {
+            Write-ResumeResult -Ok $false -Terminal 'attention' -Record $null `
+                -ErrorText 'desktop-resume: preparationApproval is incomplete' -ReasonCode 'PREPARATION_APPROVAL_INVALID'
+        }
+        $expectedPreparationIdentity = $approvedIdentity
+    }
     $incompatible = @((Get-ResumeOptional -Object $pending -Name 'incompatible') | ForEach-Object { [string](Get-ResumeOptional -Object $_ -Name 'name') })
     $backup = Get-ResumeOptional -Object $pending -Name 'backup'
     $backupPath = [string](Get-ResumeOptional -Object $backup -Name 'path')
@@ -232,7 +260,8 @@ try {
     }
     $backupHash = Get-ResumeTreeHash -Path $backupPath
     $declaredBackupHash = [string](Get-ResumeOptional -Object $backup -Name 'preparedBackupHash')
-    if ($declaredBackupHash -and $declaredBackupHash -cne $backupHash) { throw 'desktop-resume: prepared backup hash drifted' }
+    if ([string]::IsNullOrWhiteSpace($declaredBackupHash)) { throw 'desktop-resume: prepared backup hash is missing' }
+    if ($declaredBackupHash -cne $backupHash) { throw 'desktop-resume: prepared backup hash drifted' }
     $rehearsalPlanPath = [string](Get-ResumeOptional -Object $pending -Name 'rehearsalPlan')
     $rehearsalPlanSha = [string](Get-ResumeOptional -Object $pending -Name 'rehearsalPlanSha256')
     if ([string]::IsNullOrWhiteSpace($rehearsalPlanPath) -or -not (Test-Path -LiteralPath $rehearsalPlanPath -PathType Leaf)) {
@@ -240,7 +269,7 @@ try {
     }
     if ($rehearsalPlanSha -cne (Get-ResumeFileHash -Path $rehearsalPlanPath)) { throw 'desktop-resume: rehearsal plan hash drifted' }
     $plan = Read-ResumeJson -Path $rehearsalPlanPath
-    if ([string](Get-ResumeOptional -Object $plan -Name 'terminal') -cne 'committed') { throw 'desktop-resume: rehearsal plan is not committed' }
+    if ([string](Get-ResumeOptional -Object $plan -Name 'terminal') -notin @('committed', 'committed-degraded')) { throw 'desktop-resume: rehearsal plan is not committed' }
 
     if (-not (Test-Path -LiteralPath $AdapterPath -PathType Leaf)) { throw 'desktop-resume: adapter module is missing' }
     Import-Module -Name $AdapterPath -Force
@@ -267,7 +296,12 @@ try {
         if ([string](Get-ResumeOptional -Object $record -Name 'preparedBackupHash') -cne $backupHash) {
             Write-ResumeResult -Ok $false -Terminal 'attention' -Record $record -ErrorText 'desktop-resume: prepared backup hash drifted' -ReasonCode 'BACKUP_DRIFT'
         }
-        try { Assert-ResumeIdentity -Expected (Get-ResumeOptional -Object $record -Name 'currentLiveIdentity') -Actual $live -Context 'resume' }
+        $resumeExpectedIdentity = Get-ResumeOptional -Object $record -Name 'currentLiveIdentity'
+        if ([bool](Get-ResumeOptional -Object $record -Name 'preparationApplied')) {
+            $boundExpected = Get-ResumeOptional -Object $record -Name 'expectedLiveIdentity'
+            if ($null -ne $boundExpected) { $resumeExpectedIdentity = $boundExpected }
+        }
+        try { Assert-ResumeIdentity -Expected $resumeExpectedIdentity -Actual $live -Context 'resume' }
         catch {
             Write-ResumeResult -Ok $false -Terminal 'attention' -Record $record -ErrorText $_.Exception.Message -ReasonCode 'LIVE_IDENTITY_DRIFT'
         }
@@ -281,8 +315,12 @@ try {
         if (Test-Path -LiteralPath $script:recordPath -PathType Leaf) {
             throw 'desktop-resume: a durable record already exists; use -Resume'
         }
-        try { Assert-ResumeIdentity -Expected $pendingSource -Actual $live -Context 'begin' }
-        catch { throw "desktop-resume: live profile does not match the rehearsal source: $($_.Exception.Message)" }
+        if (-not (Test-ResumeIdentityMatch -Expected $pendingSource -Actual $live)) {
+            $allowPreparedIdentity = $preparationApplied -and (Test-ResumeIdentityMatch -Expected $expectedPreparationIdentity -Actual $live)
+            if (-not $allowPreparedIdentity) {
+                throw "desktop-resume: live profile does not match the rehearsal source or approved preparation identity"
+            }
+        }
         $record = [ordered]@{
             schemaVersion            = 1
             kind                     = 'desktop-resume-v1'
@@ -295,6 +333,8 @@ try {
             preparedBackupPath       = $backupPath
             preparedBackupHash       = $backupHash
             rehearsalSourceIdentity  = $pendingSource
+            expectedLiveIdentity     = $expectedPreparationIdentity
+            preparationApproval      = $preparationApproval
             currentLiveIdentity      = $live
             targetCoreVersion        = [string](Get-ResumeOptional -Object $pending -Name 'targetCoreVersion')
             preparationApplied       = $preparationApplied
@@ -363,7 +403,25 @@ try {
                     Set-ResumeTerminal -Record $record -Terminal 'attention' -ErrorText $text -ReasonCode 'HOST_RPC_FAILED'
                     Write-ResumeResult -Ok $false -Terminal 'attention' -Record $record -ErrorText $text -ReasonCode 'HOST_RPC_FAILED'
                 }
-                $null = Invoke-ResumeAdapter -Name 'RollbackCore' -Context ([ordered]@{ phase = 'baseline'; profile = $Profile })
+                $rollback = $null
+                $rollbackError = $null
+                try {
+                    $rollback = Invoke-ResumeAdapter -Name 'RollbackCore' -Context ([ordered]@{ phase = 'baseline'; profile = $Profile })
+                } catch {
+                    $rollbackError = $_.Exception.Message
+                }
+                $rollbackOk = ($null -ne $rollback -and [bool](Get-ResumeOptional -Object $rollback -Name 'ok'))
+                if (-not $rollbackOk) {
+                    $failureText = if ($rollbackError) {
+                        $rollbackError
+                    } else {
+                        [string](Get-ResumeOptional -Object $rollback -Name 'error')
+                    }
+                    if ([string]::IsNullOrWhiteSpace($failureText)) { $failureText = 'RollbackCore did not report success' }
+                    $text = "desktop-resume: baseline rollback failed: $failureText"
+                    Set-ResumeTerminal -Record $record -Terminal 'rollback-failed' -ErrorText $text -ReasonCode 'ROLLBACK_FAILED'
+                    Write-ResumeResult -Ok $false -Terminal 'rollback-failed' -Record $record -ErrorText $text -ReasonCode 'ROLLBACK_FAILED'
+                }
                 $enabled = @()
                 Set-ResumeTerminal -Record $record -Terminal 'rolled-back' -ErrorText 'desktop-resume: all-disabled baseline failed' -ReasonCode 'BASELINE_FAILED'
                 Write-ResumeResult -Ok $true -Terminal 'rolled-back' -Record $record -ErrorText '' -ReasonCode ''

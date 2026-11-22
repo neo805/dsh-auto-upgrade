@@ -9,6 +9,16 @@ description: Read-only update scan and upgrade judgment for DeepSeek Harness and
 不改 profile、不动 `cordis.patch.yml`。任何生产变更都要转到
 `dsh-auto-upgrade-apply`，且由人触发。
 
+## 策略修改：自然语言先出草案
+
+`policy.yml` 仍是唯一策略源。用户用自然语言提出改动时，由模型把它整理成完整的
+候选 policy 文本，再调用 `New-AutoUpgradePolicyDraft -CurrentText -ProposedText`
+得到校验结果与 diff；没有独立的自然语言 parser，也不由脚本猜测意图。必须把 diff
+交给用户审阅并取得明确确认后，才允许写入 `policy.yml`；用户审阅 diff 并明确确认之前
+草案不会落盘，脚本也不写入任何配置。
+核心审批、`newInstall: explicit` 等安全不变式由同一个 schema 校验，草案不通过就停在
+草案阶段。
+
 ## 0. 先认版本（不要跳过）
 
 四个「最新」不是同一个东西，混用会得出相反结论：
@@ -69,8 +79,9 @@ core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
 写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务的
 supervisor/live 路径要求绑定事务、promotion 宿主与最终 live 宿主的
-`live-activation-v1` 证据，只有 Transaction 提交后才可报告 committed。`-StagedActivation`
-仍是显式选项；默认 Switch 走单次 BootGate，不能单独冒充 AC-6/M2 的全禁用基线与分批启用闭环。
+`live-activation-v1` 证据，只有 Transaction 提交后才可报告 committed。Switch 不再提供
+`-StagedActivation` 参数（已物理删除），单次 BootGate 不能单独冒充 AC-6/M2 的全禁用基线与
+分批启用闭环；该闭环只由默认 Supervisor live 路径完成。
 
 ## 3. 逐目标过六道门
 

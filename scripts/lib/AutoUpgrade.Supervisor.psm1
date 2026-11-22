@@ -15,6 +15,10 @@ Set-StrictMode -Version Latest
 $script:SupervisorSchemaVersion = 1
 $script:SupervisorLeaseSeconds = 60
 $script:SupervisorProfileLeaseSeconds = 300
+# The process start time is the half of "who owns this lease" that a pid cannot forge.
+$script:SupervisorProcessStartedAt = try {
+    (Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o')
+} catch { $null }
 $script:SupervisorRequiredFields = @(
     'schemaVersion', 'txnId', 'profile', 'kind', 'revision', 'state', 'workerId',
     'heartbeat', 'fencingToken', 'attempt', 'committedEnabledBundles', 'failedBundles',
@@ -158,7 +162,7 @@ function Read-SupervisorJobFile {
     }
     # Optional delivery evidence is added by newer workers; older durable jobs must
     # remain readable and become writable once a worker records the evidence.
-    foreach ($field in @('candidateVersion', 'finalHost', 'interventionRequired')) {
+    foreach ($field in @('candidateVersion', 'finalHost', 'interventionRequired', 'workerStartedAt')) {
         if ($names -notcontains $field) {
             $null = $job | Add-Member -NotePropertyName $field -NotePropertyValue $null
             $names += $field
@@ -250,14 +254,29 @@ function Enter-SupervisorProfileLease {
             }
             if ($null -ne $owner) {
                 $ownerTxn = [string](Get-SupervisorOptional -Object $owner -Name 'txnId')
+                $ownerWorker = [string](Get-SupervisorOptional -Object $owner -Name 'workerId')
+                $ownerPid = [int](Get-SupervisorOptional -Object $owner -Name 'workerPid')
+                $ownerStartedAt = Get-SupervisorOptional -Object $owner -Name 'workerStartedAt'
                 $ownerUntil = $null
                 $leaseText = Get-SupervisorOptional -Object $owner -Name 'leaseUntil'
                 if (-not [string]::IsNullOrWhiteSpace([string]$leaseText)) {
                     $ownerUntil = ConvertTo-SupervisorUtcTime -Value $leaseText
                 }
                 $live = ($null -ne $ownerUntil -and $Now -lt $ownerUntil)
-                if ($live -and $ownerTxn -ne $TxnId) {
-                    throw "supervisor: profile '$Profile' is leased by transaction '$ownerTxn' until $($owner.leaseUntil)"
+                # A successor of the *same* transaction may take the profile over: the fencing
+                # token, not the lease text, is what stops a predecessor's late side effect.
+                # Invoke-AutoUpgradeSupervisorStep already refuses a live holder of the same
+                # worker id in another process, so only real succession reaches this point.
+                if ($ownerTxn -ne $TxnId) {
+                    if ($live) {
+                        throw "supervisor: profile '$Profile' is leased by transaction '$ownerTxn' until $($owner.leaseUntil)"
+                    }
+                    # An expired timestamp is a timeout, not proof of death. A live holder keeps
+                    # the profile even after its lease text expires, or two handlers race on the
+                    # same host.
+                    if (Test-SupervisorProcessIdentityAlive -OwnerPid $ownerPid -StartedAt $ownerStartedAt) {
+                        throw "supervisor: profile '$Profile' lease from transaction '$ownerTxn' expired at '$($owner.leaseUntil)' but its worker process $ownerPid is still running; a lease timeout cannot authorise a concurrent successor"
+                    }
                 }
             }
         }
@@ -268,6 +287,7 @@ function Enter-SupervisorProfileLease {
             workerId      = $WorkerId
             fencingToken  = $FencingToken
             workerPid     = $PID
+            workerStartedAt = $script:SupervisorProcessStartedAt
             acquiredAt    = (ConvertTo-SupervisorUtcText -Value $Now)
             leaseUntil    = (ConvertTo-SupervisorUtcText -Value $Now.AddSeconds($script:SupervisorProfileLeaseSeconds))
         }
@@ -312,6 +332,80 @@ function Assert-SupervisorOwnership {
     }
 }
 
+function Test-SupervisorProcessIdentityAlive {
+    <#
+    .SYNOPSIS  Decide whether a recorded pid is still the same live process.
+    .DESCRIPTION  A pid alone is not identity: Windows reuses pids. A recorded start
+                  time turns the pair into evidence. The current process is not a
+                  competitor for its own lease, so it reports false.
+    #>
+    param([int]$OwnerPid, [AllowNull()]$StartedAt)
+    if ($OwnerPid -le 0) { return $false }
+    if ($OwnerPid -eq $PID) { return $false }
+    try {
+        $process = Get-Process -Id $OwnerPid -ErrorAction Stop
+    } catch {
+        return $false
+    }
+    if (-not [string]::IsNullOrWhiteSpace([string]$StartedAt)) {
+        try {
+            if ($process.StartTime.ToUniversalTime().Ticks -ne (ConvertTo-SupervisorUtcTime -Value $StartedAt).Ticks) {
+                return $false
+            }
+        } catch {
+            return $false
+        }
+    }
+    return $true
+}
+
+function Test-SupervisorOwnerProcessAlive {
+    <#
+    .SYNOPSIS  Decide whether the reserved worker process still owns the job.
+    .DESCRIPTION  A lease is only a timeout, not proof that its holder died. A
+                  successor must not run side effects while the recorded worker
+                  process still exists. PID reuse is rejected by comparing the
+                  recorded process start time when one is available.
+    #>
+    param([object]$Job)
+    return Test-SupervisorProcessIdentityAlive `
+        -OwnerPid ([int](Get-SupervisorOptional -Object $Job -Name 'workerPid')) `
+        -StartedAt (Get-SupervisorOptional -Object $Job -Name 'workerStartedAt')
+}
+
+function Invoke-AutoUpgradeSupervisorAction {
+    <#
+    .SYNOPSIS  Run one externally visible adapter action under a fencing check.
+    .DESCRIPTION  The durable job must still name the caller and its fencing token
+                  before the action is invoked. Idempotency remains the adapter's
+                  contract: the same key is supplied on every recovery attempt so a
+                  repeated external effect can be deduplicated.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][string]$QueueRoot,
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [Parameter(Mandatory = $true)][string]$WorkerId,
+        [Parameter(Mandatory = $true)][long]$FencingToken,
+        [Parameter(Mandatory = $true)][string]$IdempotencyKey,
+        [Parameter(Mandatory = $true)][scriptblock]$Action
+    )
+    Assert-SupervisorIdentifier -Value $WorkerId -Label 'workerId'
+    Assert-SupervisorIdentifier -Value $IdempotencyKey -Label 'idempotencyKey'
+    $path = Get-SupervisorJobPath -QueueRoot $QueueRoot -TxnId $TxnId
+    $mutex = Enter-SupervisorMutex -Path $path
+    try {
+        if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
+            throw "supervisor: job '$TxnId' does not exist at '$path'"
+        }
+        $job = Read-SupervisorJobFile -Path $path
+        Assert-SupervisorOwnership -Job $job -WorkerId $WorkerId -FencingToken ([int]$FencingToken)
+    } finally {
+        Exit-SupervisorMutex -Mutex $mutex
+    }
+    return (& $Action)
+}
+
 function New-AutoUpgradeSupervisorJob {
     <#
     .SYNOPSIS  Create a durable supervisor job or return the identical existing record.
@@ -350,6 +444,7 @@ function New-AutoUpgradeSupervisorJob {
             state                = 'PENDING'
             workerId             = $null
             workerPid            = 0
+            workerStartedAt      = $null
             heartbeat            = (ConvertTo-SupervisorUtcText -Value $Now)
             leaseUntil           = $null
             fencingToken         = 0
@@ -408,18 +503,29 @@ function Invoke-AutoUpgradeSupervisorStep {
         $heartbeat = ConvertTo-SupervisorUtcTime -Value $job.heartbeat
         $leaseUntil = if ($job.leaseUntil) { ConvertTo-SupervisorUtcTime -Value $job.leaseUntil } else { $heartbeat }
         $sameWorker = ([string]$job.workerId -eq $WorkerId)
-        if (-not $sameWorker -and $Now -lt $leaseUntil) {
+        $previousPid = [int](Get-SupervisorOptional -Object $job -Name 'workerPid')
+        # Resuming in place is only safe for the same logical worker *in the same process*.
+        # A second process reusing the same worker id must not inherit the token and run a
+        # concurrent handler against the same profile.
+        $resumesInPlace = ($sameWorker -and $previousPid -eq $PID)
+        if (-not $resumesInPlace -and (Test-SupervisorOwnerProcessAlive -Job $job)) {
+            throw "supervisor: lease is held by live worker process $previousPid ('$($job.workerId)'); a lease timeout cannot authorise a concurrent successor"
+        }
+        if (-not $resumesInPlace -and -not $sameWorker -and $Now -lt $leaseUntil) {
             throw "supervisor: lease is held by worker '$($job.workerId)' until $($job.leaseUntil)"
         }
-        if ($sameWorker) {
+        if ($resumesInPlace) {
             $fencing = [int]$job.fencingToken
         } else {
+            # Any takeover (different worker, or the same id from a new process after the old
+            # one died) invalidates the predecessor's actions.
             $fencing = [int]$job.fencingToken + 1
             $job.fencingToken = $fencing
             $job.workerId = $WorkerId
         }
         $profile = [string]$job.profile
         $job.workerPid = $PID
+        try { $job.workerStartedAt = (Get-Process -Id $PID -ErrorAction Stop).StartTime.ToUniversalTime().ToString('o') } catch { $job.workerStartedAt = $null }
         $job.heartbeat = ConvertTo-SupervisorUtcText -Value $Now
         $job.leaseUntil = ConvertTo-SupervisorUtcText -Value $Now.AddSeconds($script:SupervisorLeaseSeconds)
         $job.attempt = [int]$job.attempt + 1
@@ -591,4 +697,4 @@ function Invoke-AutoUpgradeSupervisorStep {
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeSupervisorJob, Invoke-AutoUpgradeSupervisorStep
+Export-ModuleMember -Function New-AutoUpgradeSupervisorJob, Invoke-AutoUpgradeSupervisorStep, Invoke-AutoUpgradeSupervisorAction

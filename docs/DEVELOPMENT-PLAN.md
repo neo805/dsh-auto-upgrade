@@ -1,240 +1,205 @@
-# 开发计划（现行）
+# DSH Auto Upgrade — 开发计划
 
-> 当前执行基线：N8「完成链校正 → Desktop 续测 → 证据与局部效率」。本文只描述当前计划；
-> N1–N7 与旧版本的已完成事项属于历史记录，不再作为当前缺陷。
->
-> 当前施工版本为 `0.1.5-agent.4`，后续可由 agent
-> 按协作规范自由递增 agent 序号。出品人明确指示 push 时，第 3 位 +1、agent 重置为 0。
->
-> 施工进展：N8.0–N8.8 已实现并通过各自测试。N8.1 core 激活 89/89，既有 Transaction、
-> WebHostAdapter、Core、Supervisor recovery/live/process 回归全绿；N8.2 HostProbe 隔离失败
-> 零 root 调用；N8.3 DesktopSafety 66/66，N8.4 DesktopResume 111/111；N8.5 EvidenceDurability
-> 17/17，Scan 保持 closed-unverified 提醒且同毫秒 attestation 不再覆盖；N8.6 ToolOutcomeEvidence
-> 36/36，core Commit 只接受保留 A/B outcome 的 tool-ab-v2，v1 仅可历史读取；N8.7
-> Efficiency.Next 46/46，SemVer 每操作数单次解析、journal 流式读取、capture 线性扫描与拼接；
-> N8.8 Runner.Next 18/18，测试按文件独立捕获 stdout/stderr，超时杀进程树并继续后续文件。
-> N8.1 仍需在最终 Web 实机验收中证明 Supervisor 与 Transaction 的端到端终态一致；N8.4 的
-> Electron 适配器只在显式 opt-in 的真实续测中使用，仓库测试仅用 fake adapter。
+> 当前基线：`0.1.5-agent.6`（N10 目标版本，已施工）。
+> N9 已完成代码、测试、打包与 Web 影子验收；历史全量为 Node 38/38、`PASS: 87 test file(s)`。真实 Desktop、真实 scheduler、真实生产升级仍未执行。
+> 当前阶段：**N10.1–N10.6 已施工完成、先行测试转绿；N10.7 全量回归已通过（`PASS: 92 test file(s)`、Node 38/38）并完成隔离 Web 发布候选安装验证；N10.8 的 Web 优先 DSH 0.2.2-rc.5 实战待用户触发**。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
-## 1. 本轮审查结论
+## 当前阶段：N10 安全收口与 rc.5 实战
 
-### 1.1 必须先校正的技术路线
+### 审查结论
 
-1. **core 的“完成”目前有两个互相脱节的定义。** Supervisor 的 live job 可以先到
-   `committed`，而 Transaction 仍停在 `promoted`；反过来，Transaction 的 Commit 又没有消费
-   最终激活证据。补丁分别增强了局部状态，却没有形成一个闭合事务，这是本轮最重要的技术变形。
-2. **Host 隔离存在 fail-open 支路。** HostProbe 创建 scoped agent 失败后会回退 root inventory；
-   Supervisor 的 portable Host 描述不完整时也可能回退 ambient `dsh`。这些支路会把“探测不到”
-   变成“探测了另一个上下文”。
-3. **Desktop 预演没有严格隔离源 profile。** rehearsal 的 `node_modules` 是指回源目录的 junction，
-   source patch 又按旧 loader 文本替换；loader 或临时依赖写入可能越过 rehearsal 边界。
-4. **安全提醒与证据耐久性不足。** 后续干净 Scan 会清掉 CloseFailed 的未验证现场 ATTENTION；
-   同毫秒的两次 Postcheck attestation 会覆盖 raw/main 文件；ToolProbe 只保留分类结论，第三方
-   无法从原始 A/B 结果独立重算。
-5. **默认 core 激活没有完整执行需求中的全禁用 baseline 与分批提交。** 渐进启用已有独立状态机，
-   但没有成为真实 core Commit 的必要前置条件。
+1. **先修真实阻断，不做大扫除。** plugin 新写 tool-ab-v2 却在 Commit 要 tool-ab-v1，会在真实升级最后一步拒绝；Supervisor 同 ID/过期 lease 可双 owner，RollbackCore 丢失成功/失败结果，Resume 可遗留 owned host。这些比新增扫描维度更优先。
+2. **截弯取直只删已证明的旁路。** 物理删除 Switch 的旧 `-StagedActivation` 参数、helper 和 Postcheck 分支，删除 Scan 无调用的旧 npm dist-tag helper；保留 `Invoke-AutoUpgradeLiveStagedActivation` 这一现役算法及全部二次身份校验。
+3. **不引入第二套激活/事务路线。** N10 继续复用 Switch prepare/postcheck → Supervisor baseline→batch→final→evidence→Commit；M4 不塞进 core-only Supervisor，plugin/profile 也不复制 Core activation。
+4. **效率优化以计数和测量为准。** 保留流式 journal、SemVer 和有界 capture；现有 1MiB capture 微基准为 133.144/32.889/45.612ms，没有重写依据。Rollback AC-4 另做冷/热各 20 次 p50/p95/max，不在普通单测写负载敏感硬阈值。
+5. **真实 scheduler 是独立里程碑。** N9 的 fixed-id fake port 不能直接接 Host-generated id/CAS；N10 只补 handshake capture 错误等安全边界，不把 M4 生产接线伪装成已完成。
 
-### 1.2 不属于冗余、不得为“简化”而删除的代码
+### N10.0 基线、任务书与红灯冻结
 
-- 不得删除第二次 rename 前重读：Verify 后对同一冻结 candidate 再次做全树哈希，是冻结语义，
-  不是无效重复。
-- live / candidate / quarantine 三位置的 ownership 重读，是防身份漂移和 fail-closed 的安全门。
-- 原子 rename、revision/fencing/CAS、独立 evidence bundle、tool A/B 硬门，是已形成的主干。
-- detached Supervisor 必须跨 launcher 存活，不能直接套普通 Gate 的 JobObject kill-on-close 生命周期。
+- **技术路线：** 保存既有未提交 N9 工作，记录 Node/PowerShell 基线；为 N10.1–N10.7 每项建立先因目标行为缺失而红的测试，再允许施工者改生产代码。版本号、CHANGELOG 和发布序号在实际施工时递增。
+- **验收目标：** 新测试的失败原因可逐项映射到本计划；旧测试只有固化错误行为的断言被修改，其余兼容性和历史只读 fixture 保留。不得用删除测试、放宽断言或 skip 变绿。
 
-### 1.3 可以做、但必须有测量或行为计数支撑的优化
+### N10.1 插件证据协议与 live 证据真实性
 
-- journal 的 `ReadAllLines` 改为流式读取，保持 max seq、撕裂行、稀疏行与无 seq 的既有语义。
-- SemVer 在同一次 range 比较内复用已解析对象，不做全局缓存，不放宽严格解析。
-- capture 改为增量扫描 carry，避免每个 chunk 重拼并重拆近 1 MiB 的合法长行。
-- readiness 哈希、CLI JSON、retention parser 等进一步合并，等本轮之后按调用计数另开任务；
-  不做全量 ActionSpec 或测试框架重写。
+- **技术路线：** 统一 plugin/core 新写证据为 tool-ab-v2 + candidate-content-v2，Commit preflight 接受当前协议且仍要求 v6 activation/outcome；v1/v5 只在显式 legacy fixture 中只读，绝不降级转换。liveRpc.ok=false 在写 attestation 前失败，保持零 pair。
+- **验收目标：** plugin v2 能通过真实 Commit 前置校验；plugin 新写 v1 与 core 一样失败；liveRpc=false 返回失败且证据/响应文件均不创建。既有 foreign host、fresh validator 和 active/corrupt retention 测试不退化。
+- **先行测试：** `test/ps/N10PluginEvidenceClosure.Tests.ps1`、`test/ps/ActivationEvidence.Next.Tests.ps1`。
 
-## 2. N8 范围与非目标
+### N10.2 Supervisor owner、lease、rollback 与 owned-host 恢复
 
-**范围：** core 激活闭环、Host 隔离、Desktop 安全预演与 durable resume、证据耐久性、局部效率、
-测试进程治理与版本规则迁移。
+- **技术路线：** 只有 sameWorker 且 workerPid==当前 PID 才能按同 owner 续跑；同 ID 不同 PID 仍做活进程检查，死亡接管才 fencing+1。profile lease 绑定 txn+workerPid+startTime，时间过期不能覆盖活 PID。生产 RollbackCore wrapper 传播 adapter 结果，adapter false/throw 时零 rename，事务成功才 ok=true。新 WebHostAdapter 按 profile/home 和进程身份采用并停止旧 owned host，foreign 永不 kill。
+- **验收目标：** 活 owner 的 handler/adapter 零副作用；过期 lease 不授权并发；rollback 不再把成功报 `BASELINE_ROLLBACK_FAILED`；连续三个 adapter 模拟崩溃 Resume 后仅最后一个 owned host 存活。双 rename 前重读、quarantine=base、stale token 和 foreign-host 既有测试全部保留。
+- **先行测试：** `test/ps/N10SupervisorSafety.Tests.ps1`、`test/ps/N10WebHostRecovery.Tests.ps1`。
 
-**非目标：** 不做 UI；不直接 rename Desktop 的 app.asar；不让默认测试连接或重启生产 Electron；
-不做任意第三方应用的自更新；不做大爆炸重构；不在本轮自动 push 或启用自动升级通道。
+### N10.3 Desktop 含自身全禁用
 
-## 3. 开发任务与验收目标
+- **技术路线：** Prepare 不再跳过 `dsh-auto-upgrade`，删除 orchestratorStaysEnabled 的相反语义；恢复依赖已批准的包外 Resume、备份和 Preparation DTO。批次按稳定规则包含自身，不依赖“最后启用自身”来维持执行器生命。
+- **验收目标：** disable 集合包含自身，平台 base 仍保留；全部 enable 项仍分批且自身不丢失。真实 Prepare DTO 直接喂 file-backed fake Resume 时，baseline enabled-set 为空、后续批次包含自身并成功恢复；普通测试不启动 Electron/安装器。
+- **先行测试：** `test/ps/DesktopPrepare.Tests.ps1`、`test/ps/DesktopPreparationContract.Next.Tests.ps1`。
 
-### N8.0 版本规则与现行事实源
+### N10.4 Scan 三态、来源选择与在线 deadline
 
-**技术路线：** 以 `COLLABORATION.md` 为唯一版本规则源，施工时同步 package、CHANGELOG、README 与
-本文；历史 rc 条目、历史事务 fixture 和 DSH 宿主版本区间不批量改写。ROADMAP、TECHNICAL-DESIGN、
-SKILL 只保留当前真实能力，已完成事项移入历史说明。
+- **技术路线：** updateAvailable 用 true/false/null 区分有更新/无更新/未检查或不适用；npm 记录真实 npm-latest/pickedTag，git/file 等来源记 selectionPolicy=source-baseline、pickedTag=null，不能伪装 npm 查询。无 update declaration 进入 pending/human-review，而不是伪装无更新。删除旧 `Get-NpmDistTags`，只保留 Registry 总预算适配器；HTTP 查询用毫秒取消而非向上取整秒。
+- **验收目标：** 离线 npm 项为 null，已检查无更新为 false，git/file 不伪报 npm 结果，undeclared 进入 pending 且没有自动升级；1ms 查询不会被放大为 1 秒等待，fallback 仍受同一 deadline。显式 `0.2.2-rc.5` 满足当前 engines.dsh，不为一次实战扩默认 prerelease 通道。
+- **先行测试：** `test/ps/Scan.Tests.ps1`、`test/ps/HostCompatibility.Tests.ps1`、`test/ps/N10RegistryDeadline.Tests.ps1`、`test/ps/Efficiency.Next.Tests.ps1`。
 
-**验收：** 项目版本符合 `X.X.X-agent.X`；agent 序号可自由递增；只有出品人明确指示 push 才产生
-第三位 +1、agent=0 的发布版本；版本一致性测试通过，旧 rc 兼容 fixture 仍通过。
+### N10.5 自更新握手边界补强（不等于 M4 接线）
 
-### N8.1 core 激活闭环与 Host 身份绑定
+- **技术路线：** 复用独立 pwsh、30s 和 1MiB capture；在解析 JSON/exit code 前检查 captureError。真实 Contract 的结构化非零错误保留 reasonCode，不一律改报 CHILD_FAILED；只有 exit0、单 JSON、版本/action/ok/capabilities 全匹配才 canSwitch=true。
+- **验收目标：** 超限空白后附合法 JSON 仍失败；CONTRACT_VERSION_MISMATCH/CONTRACT_ACTION_INVALID 不错误归因；既有 mismatch/invalid/crash/timeout 不变。N10 不创建真实 schedule、不把 N+1 import 到 N、不宣称 Switch 自动化已接通。
+- **先行测试：** `test/ps/SelfUpdateHandshake.Next.Tests.ps1`、`test/fixtures/fake-contract-child.ps1`。
 
-**技术路线：** 新增不可变 `live-activation-v1` 证据，绑定 txnId、profile identity、candidate、
-promotion、Host 实例身份、最终 enabled/failed 集合和 live RPC 结果。Supervisor 在批次状态机完成后
-写入证据并推进 Transaction，Transaction Commit 只接受匹配证据；全部 committed/degraded 后才允许
-job=committed。删除无 txn 的 fixture 成功旁路，Host descriptor 不完整直接拒绝，不把 ambient 当恢复路径。
+### N10.6 物理删除退役 StagedActivation
 
-**验收：** 缺失、错 txn、错 candidate、错 Host 或篡改 enabled/failed 的证据全部在任何 Host 副作用前
-拒绝；合法 `live-activation-v1` 正控必须经真实 `Complete-Transaction` 提交成功，禁止用“全部拒绝”冒充闭环；
-Web 插件必须同时满足 enabled 与 fiberPhase=active 才算活跃；单批、多批、degraded、kill/resume、
-stale job revision 的终态一致，job 不再先于 Transaction 报成功。
+- **技术路线：** 删除 Switch 参数、早退、旧 overlay helper、调用及 Postcheck 分支，把 runbook 的“下一版删除”落实为代码事实。同步更新 `skills/dsh-auto-upgrade-apply/SKILL.md` 的现行说明，历史 N9 记录保留。保留名字相近但现役的 `Invoke-AutoUpgradeLiveStagedActivation` 和默认 Supervisor 路径。
+- **验收目标：** `-StagedActivation` 不再是接受的参数，旧 helper/分支无源码引用；默认 Core prepare→postcheck→Supervisor 与 evidence 硬门不变化，插件/Profile Switch 不经过 Core activation。
+- **先行测试：** `test/ps/N10ArchitectureContract.Tests.ps1`、`test/ps/DefaultPathContract.Next.Tests.ps1`。
 
-### N8.2 HostProbe 隔离失败 fail-closed
+### N10.7 全量回归与发布候选
 
-**技术路线：** scoped agent 创建或 inventory 不可用时立即返回结构化 invalid 结果并结束，不再进入
-root definitionCtx 的降级支路。错误只带可脱敏原因，transport 明确标记 invalid，不伪装成 legacy
-成功探测。
+- **技术路线：** 依次跑 Node、PowerShell、plugin_check、npm pack、隔离 Web 安装/哈希和既有 WebSession 验收；保存新文件清单和 tarball hash。沿用 rollback 的 physicalMs/healthMs/totalMs 字段，AC-4 的冷/热各 20 次独立采样留在 N14，不在本轮伪报性能达标。
+- **验收目标：** 标准测试全绿且无 skip；pack 包含全部新 runtime 文件；Web 实机仍遵守每版本 30 分钟开发预算；所有未完成实机项明确 not-run，不能写 PASS。本地 commit 可准备，push/tag 暂停等用户批准。
 
-**验收：** registry/definition 创建失败时 root inventory、tools/list 与 tools/call 的调用计数均为 0；
-正常 legacy、tool-ab-v1/v2 既有测试不回归。
+### N10.8 DSH 0.2.2-rc.5 / 第三方插件实战（用户触发）
 
-### N8.3 Desktop rehearsal 源隔离与激活语义
+- **技术路线：** 按 `docs/N10-PRODUCTION-EXERCISE.md` 执行。N10.7 全绿后，先只读 Online Scan；逐插件独立 candidate→Verify→Switch prepare/postcheck→Commit。Web Core 显式 `-Spec 0.2.2-rc.5`，必须 real boot→Supervisor→committed，`-NoBoot` 无效；取得 rc.5 候选后逐版阅读 rc.3→rc.4→rc.5 迁移指南。第三方插件逐台/逐项升级，失败独立回滚。
+- **验收目标：** 每个 live 升级有 txn、live target、终端状态、journal 和当前安装版本证据；失败不会阻止其他独立项。Desktop 仅在 Web 通过后由用户另行批准并点击应用更新，包外 Resume 含自身全禁用；本轮不借实战开放全局 prerelease 自动升级。
 
-**技术路线：** rehearsal 使用独立依赖副本或可证明不可写回源目录的隔离闭包，移除指向源
-`node_modules` 的 junction；源 profile 的身份清单在前后保持一致。插件活跃判定改为 enabled 且
-fiberPhase=active，prepare 在绑定 live 漂移或 RPC 基础设施失败时停止，不把基础设施异常归因给插件。
+## N10 之后的路线（先讨论技术方案，再各自测试先行）
 
-**验收：** source loader/node_modules 的任何写入都会在临时 fixture 中被测试发现；enabled=false、
-failed、inactive、空 phase 均不被误判；live 漂移与 RPC 失败零停用；准备指令不再同时要求全停又说
-不要全停；prepare 在写出 pending 前拒绝任何大于 5 的持久化批次。
-
-### N8.4 Desktop durable resume
-
-**技术路线：** 新增公开入口 `scripts/Invoke-AutoUpgradeDesktopResume.ps1` 并同步 `lib/index.js`
-的 `REQUIRED_SCRIPT_FILES`。在 rehearsal 已提交且 prepare 通过的前提下生成 `desktop-resume-v1`
-记录，绑定 pending plan、源 profile、版本、文件身份和批次；复用渐进启用的全禁用 baseline、
-pre-enabled 提交、分批启用、final failed 集合与 ATTENTION 语义，不另造一套轻量布尔状态。
-默认测试与验收只使用 fake Desktop adapter，真实 Electron 续测必须显式 opt-in。
-
-**验收：** 空 profile、pre-enabled、每批不超过 5、分批成功、单批失败、final 失败、kill/resume、
-版本/内容漂移、foreign host 都有确定终态；中断后从持久记录恢复而非重放副作用，任何失败不会误报整体成功。
-
-### N8.5 恢复提醒与 attestation 耐久性
-
-**技术路线：** Scan 复用 `Test-AutoUpgradeClosedUnverified`，从最新 aborted 事务派生持久 ATTENTION；
-没有人工核验与显式清除路径时，干净 Scan 不得自行宣告现场安全。attestation 的 raw/main 共用同一
-唯一 artifact id，复用现有确定性冲突后缀策略，保留两份绑定哈希。
-
-**验收：** CloseFailed 后连续 Scan 仍保持 closed-unverified ATTENTION，正常无事故 Scan 不受影响；
-相同冻结 Now 的两次写入产生两套 raw/main，第一份不被覆盖，第二份哈希与记录一致。
-
-### N8.6 Tool A/B 原始结果与可重算分类
-
-**技术路线：** 新增 `tool-ab-v2` evidence，保留经过脱敏和大小限制的最小原始 outcome，以及各自的
-ok、结构化失败、内容身份和 transport；报告生成与验证共用同一分类函数。传输错误与业务结果使用不同
-身份域，旧 `tool-ab-v1` 只作历史兼容，不再授权新的 core Commit。
-
-**验收：** 篡改 outcome 或 classification 会失效；相同 error 字符串不会把 transport 失败误判为
-pre-existing；候选成功、候选失败、两侧相同业务失败、A/B transport 异常均得到独立可重算的结论。
-
-### N8.7 有行为计数支撑的局部效率优化
-
-**技术路线：** journal 改用 `ReadLines` 流式扫描；SemVer 在一次比较调用内传已解析对象；capture 只扫描
-新增文本并保留最后一个不完整行。保持公开输出、1 MiB 上限、EOF、warning 与错误语义，不用耗时阈值
-制造脆弱测试。
-
-**验收：** 大 journal 不再为取 seq 或恢复列表而整文件物化；多 comparator range 不重复解析左右版本；
-不同 chunking 得到相同 capture，长行的拼接/扫描次数从随 chunk 数二次增长降为线性。既有 Core/Gates
-全套语义测试通过。
-
-### N8.8 测试进程治理与交付收口
-
-**技术路线：** `Run-All.ps1` 为每个测试进程设硬 timeout，记录 stdout/stderr，超时终止其进程树后继续
-其余文件，并汇总通过、失败、超时数。版本、文档与安装清单同步后，再按协作规范执行标准测试、Web
-安装与真实会话、Desktop disabled 安装；真实 Electron 验收单独授权。
-
-**验收：** 故意睡眠和派生子进程的测试 fixture 能在预算内被终止并留下 timeout 证据；正常文件继续执行。
-最终 Node 与 PowerShell 全套无未解释红项，报告明确区分 fake、真实 Web、真实 Desktop 的已验与未验范围。
-
-## 4. 先行测试索引
-
-| 测试 | 对应任务 | 红灯所证明的当前缺陷 |
+| 顺序 | 内容 | 建议与决断点 |
 |---|---|---|
-| `test/ps/ReleaseDiscipline.Tests.ps1` | N8.0 / N8.8 | 旧版本规则、旧计划与漂移文档 |
-| `test/ps/CoreActivation.Next.Tests.ps1` | N8.1 | 双终态、fixture 旁路、Host 与激活语义 |
-| `test/host-probe.next-stage.test.mjs` | N8.2 | scoped agent 创建失败后回退 root |
-| `test/ps/DesktopSafety.Next.Tests.ps1` | N8.3 | junction、phase、RPC 与准备指令 |
-| `test/ps/DesktopResume.Next.Tests.ps1` | N8.4 | 缺少可执行 durable resume |
-| `test/ps/EvidenceDurability.Next.Tests.ps1` | N8.5 | ATTENTION 被清除、attestation 覆盖 |
-| `test/ps/ToolOutcomeEvidence.Next.Tests.ps1` | N8.6 | outcome 丢失与 transport 误归因 |
-| `test/ps/Efficiency.Next.Tests.ps1` | N8.7 | ReadAllLines、重复解析、capture 重扫与 carry 重拼 |
-| `test/ps/Runner.Next.Tests.ps1` | N8.8 | 测试子进程无硬 timeout |
+| N11 | M4 Switch 硬门与真实 scheduler adapter | 在首次 rename 前从 candidateProfile 内调 N+1 Contract/Automation；任一失败零 SWITCHING、零 rename。先修 Host-generated id 与 stable logical key 分离、expectedUpdatedAt CAS、manualCommand 可重放，再接 loopback `/api/schedule/*`。真实 canary 需自然到期、重启持久性、CAS 清理和零误伤，不能用 `run` 代替。 |
+| N12 | Web 插件渐进激活 | 当前普通 Web 插件只有 Switch→Postcheck→Commit，core 的 Supervisor 和 Desktop Resume 不能冒充其回滚证据。若需求者要求第三方插件也有 baseline→≤5→final，应单立路线，不复制 core-only 代码。 |
+| N13 | capability / provenance / bounded approval | 按竞品裁决分别定义 schema、来源语义和时效；不能用“扫描无结果”表示安全，也不能把 approval 变成可无限重放的 token。 |
+| N14 | InstallNew 实战前收口与 AC-4 性能 | Confirm 前把 PolicyPath/InstallTimeoutMs/Boot/Probe 原样传 Verify；冷/热各 20 次覆盖 passed/failed/unknown/not-run 和超时，数据后再决定是否优化。 |
 
-本轮只提交测试与计划，不修改生产代码，不用生产实现把红灯消掉。施工时逐项先证明红灯有效，再实现到绿；
-若某个测试因 fixture 错误失败，先修 fixture，不把它记为功能缺陷证据。
+**当前建议：** N10 完成后即可由用户触发 Web 第三方插件和 Core rc.5 实战；涉及本插件自更新的实战必须等 N11，因为生产 handshake/automation 尚未接线。该取舍不需要推翻需求，只是把“能升级其他目标”和“能安全自更新”分开验收。
 
-## 5. 实施顺序与依赖
+## N9 历史施工状态（2026-11-17）
 
-1. N8.0 先统一规则；N8.1 是本轮主依赖，优先于任何 M4 自动化。
-2. N8.2、N8.3、N8.5、N8.6、N8.7 可在各自文件边界内并行，但不得共享未协调的模块改写。
-3. N8.4 依赖 N8.3 的隔离边界，并复用 N8.1 的激活证据语义。
-4. N8.8 最后收口；每一项合入前审查最终 diff，运行相关测试与完整套件。
-5. 任何真实 Host / Desktop 操作都不得由单元测试隐式触发。
+以下记录已交付，保留为历史基线；当前未完事项以顶部 N10 为准。
 
-## 6. 后续 ROADMAP 候选
+### 1. 审查结论与技术路线
 
-### N9-A：剩余安全正确性（建议优先于调度）
+### 1.1 需求对齐
 
-- 配置快照截断必须结构化标记并拒绝把尾部截断的配置当完整基线。
-- 普通 Gate 进程创建改为创建时即受 JobObject 约束，保留 detached Supervisor 的独立生命周期。
-- daemon 健康改为所有必需实例存活且 PID 绑定可验证身份；HOME/ambient 回退继续收敛。
-- 将 ToolProbe 归因扩展到依赖闭包与交互项，未分离的 interaction 明确标为 unknown，不猜单插件。
-- restore 与 switch 共用结构化执行结果，移除用 `expectedFailureCode=2` 猜 I/O 失败的补丁逻辑。
+- **M1 主链已交付，N9.1 已闭合恢复边界。** rollback 第二次 rename 前重读 quarantine，普通 Restore 用 `PERSISTENCE_FAILED` 保留基础设施失败语义；证据 writer/validator 已接受并校验 committed-degraded。
+- **M2 默认完成链已切换到 Supervisor。** 公开 runbook 的 Core 路径固定为 Switch prepare/postcheck → `Supervisor -Kind live -Start -Confirm`；旧 `-StagedActivation` 返回迁移错误，下一受控版本再删除。真实生产切换仍需人工执行。
+- **M3 Desktop Preparation DTO 已闭环。** Prepare 输出 backup.path/preparedBackupHash、schema v2、source/expected identity 与真实 terminal；Resume 接受 committed/committed-degraded 并校验审批身份。真实 Electron 完整事务未执行。
+- **M4 核心契约已交付，生产接线未完成。** N→N+1 handshake、全量 policy.yml、automation bootstrap/窗口幂等与失败清理已实现；目前由模块和薄入口提供，尚未嵌入 Switch/Supervisor 的切换流程。
+- **M5 显式新装已交付。** Verify 的 `-AddBundle` 仍是唯一 candidate 安装底座；InstallNew 只接受用户明确的精确包名，歧义或策略不允许即停。
 
-### N9-B：M4 自更新与值守
+### 1.2 需要截弯取直的地方
 
-- 补齐 N→N+1 自更新 handshake：旧版本退出前完成可恢复事务，新版本首会话读取记录并续测。
-- 值守会话的任务形态、频率与通知方式待 M4 核心实现后再裁定；若启用，必须复用既有 job
-  锁，不复制一条无 lease 的调度旁路，本轮不预设 06:00 或创建定时任务。
-- automation bootstrap 仍默认关闭，只有已批准来源、证据与回滚条件齐备才允许进入值守。
+1. **Switch/Supervisor 双语义 → 单一默认 live-activation 路径。** 旧 staged overlay 不再作为第二套生产路线；先给迁移错误，再按发布节奏删除。
+2. **Supervisor lease/CAS 当互斥 → owner identity + fencing + idempotency。** 存活 owner 排除第二 worker；死 owner 通过持久 intent 和幂等 adapter 恢复，不宣称跨进程崩溃的数学 exactly-once。
+3. **Desktop Prepare/Resume 布尔拼接 → 版本化 Preparation DTO。** 准备产物、备份证明、期望 identity 和恢复责任由同一对象承载。
+4. **配置 tail 当完整配置 → 有界完整结构化流。** 诊断 tail 与门输入分离；超出明确总预算必须 fail closed，不能简单放大 tail 常数。
+5. **串行 registry 请求 → 有总 deadline 的适配器。** 先解决 N×registry×timeout 的无界等待；有界并发待测量后决定。
+6. **重复安装路线 → 复用 Verify。** M5 只产生经过确认的 Verify 参数，安装仍只发生在 candidate。
 
-### N9-C：M5 新装与自然语言配置
+### 1.3 明确保留的安全设计
 
-- install-new 先完成离线闭包、来源证据与新 profile 首次启动验收。
-- 自然语言只生成 policy 草案并展示 diff，写入前校验 schema 与人工确认，不直接改生产策略。
+不得为了“消重”删除 promote 第二次 rename 前重读、live enabled-set 原子提交、foreign host/PID 检查、写后 fresh validator、retention 对 active/corrupt 的跳过、candidate 隔离、external-state watch 或 JobObject 清理。不得用 UI、service hook 或 engine hook 绕过既定边界。
 
-### N9-D：低风险性能与测试卫生
+## 2. 任务、技术路线与验收目标
 
-- 按测量决定 readiness 哈希复用、在线扫描有界并发、CLI JSON 单序列化与 retention parser 合并。
-- 补 reparse point 的直接 fixture；测试夹具只在重复被证明造成误判时抽取，不做全框架重写。
+### N9.0 基线、事实源与先行测试
 
-## 7. 出品人裁定记录（不阻塞 N8）
+- **技术路线：** 保存 Node/PowerShell 基线；将 ROADMAP、技术设计、默认 runbook 和发布契约统一到 N9。新增测试必须先因缺少目标行为而红，不能用修改断言来迁就旧缺陷。
+- **验收目标：** 计划中的每项施工任务均有独立测试文件；文档不再把已交付 N8 功能写成待办，也不把 M4/M5 伪写为已交付；真实 Electron、真实 scheduler 和真实生产升级均非默认测试。
+- **先行测试：** `test/ps/ReleaseDiscipline.Tests.ps1`、`test/contract.test.mjs`。
 
-1. **M4 与版本号：** 二者没有需求耦合；撤回此前把自动升级候选与特定 agent 序号绑定的前置建议。
-   M4 按项目需求与 ROADMAP 实现，版本号只负责标识构建及按协作规范递增，不决定 M4 是否实施
-   或其功能范围。
-2. **Desktop 自动化边界：** 当前先按“用户点击 Desktop 应用更新/重启、项目只管理插件恢复”施工，
-   不自动操作 Electron 安装器；最终是否自动操作安装器仍保留裁定未决，作为低优先级、低重要性、
-   低紧急程度的后续需求另行讨论。
-3. **值守会话策略：** 等 M4 实现后再议，当前保留裁定未决；不预设频率、通知方式或默认 06:00，
-   本轮不创建定时任务。
+### N9.1 事务恢复、终态证据与失败归因
 
-## 8. 施工前红灯基线（2026-11-16）
+- **技术路线：** rollback 在 live→discarded 后、quarantine→live 前重新读取；quarantine 必须等于 record 的 base manifest/ownership，discarded 只作为候选现场证据，不把已移动 live 树的 runtime-only 写入与冻结 candidate 比较。为 Restore 失败建立稳定 `reasonCode`，区分领域拒绝和意外持久化 I/O；证据 writer 接受真实 committed/committed-degraded，validator 校验 failedBundles 与终态一致；baseline 恢复返回 `ok=false` 时不得写成 rolled-back。
+- **验收目标：** foreign quarantine 在第二次 rename 前被拒绝且现场可恢复；注入 Save-Record I/O 返回 exit 1 + `PERSISTENCE_FAILED`；degraded 证据可写入并通过真实 validator，committed+非空 failedBundles 被拒绝；RollbackCore 失败进入 rollback-failed/attention 并保留错误。
+- **先行测试：** `test/ps/TransactionRecovery.Next.Tests.ps1`、`test/ps/ActivationEvidence.Next.Tests.ps1`、`test/ps/LiveActivationRollback.Next.Tests.ps1`、`test/ps/AdapterRollbackFailure.Next.Tests.ps1`。
 
-下表是功能尚未施工时的预期结果，不是验收通过记录。PowerShell 数字为“失败断言/总断言”，Node 为“失败测试/总测试”；
-施工不得通过删除断言、放宽身份绑定或 mock 被测路径来转绿。已有正控必须继续保持通过。
+### N9.2 Supervisor owner、fencing 与幂等恢复
 
-| 测试 | 施工前结果 | 目标缺陷 |
-| --- | ---: | --- |
-| `test/ps/CoreActivation.Next.Tests.ps1` | 56/90 | core 终态、Host 身份、Supervisor 旁路及 8 类 live 证据语义篡改；含合法证据与哈希正控 |
-| `test/ps/DesktopSafety.Next.Tests.ps1` | 41/59 | rehearsal 源隔离、严格 active、RPC 归因、Prepare 漂移与批次上限 |
-| `test/ps/DesktopResume.Next.Tests.ps1` | 13/14 | durable resume 入口与部署闭包尚未实现 |
-| `test/ps/EvidenceDurability.Next.Tests.ps1` | 9/17 | CloseFailed ATTENTION 被 scan 清除、attestation 同毫秒覆盖 |
-| `test/ps/ToolOutcomeEvidence.Next.Tests.ps1` | 17/25 | `tool-ab-v2` outcome 证据与 v1 授权边界 |
-| `test/ps/Efficiency.Next.Tests.ps1` | 12/46 | SemVer 重解析、journal 物化、capture 重扫与 carry 重拼 |
-| `test/ps/Runner.Next.Tests.ps1` | 13/18 | PowerShell 子测试超时、隔离输出与失败后继续执行 |
-| `test/ps/ReleaseDiscipline.Tests.ps1` | 3/55 | package 仍为最后的 rc 版本；文档与文件门禁已绿 |
-| 完整 Node 套件 | 1/37 | scoped agent 创建失败回退 root；其余 36 项通过 |
+- **技术路线：** job.json 增加 owner PID、process start time、worker identity 与单调 fencingToken；只有确认旧 owner 已死才允许接管；所有外部副作用经过统一的 fenced action，并以事务/阶段/动作生成稳定 idempotencyKey；checkpoint 先持久化 intent，再调用幂等 adapter。幂等 receipt 由 adapter 实现，Supervisor 不虚构跨进程 exactly-once。
+- **验收目标：** 即使 lease 数字过期，存活 A 仍排除 B，B 的 handler 和 adapter 均为零副作用；stale token 在 action 前拒绝；杀死已完成首次 fake action 的 A 后，B 用相同 key 恢复，外部效果仍只有一次；文档只承诺可证明的幂等恢复。
+- **先行测试：** `test/ps/SupervisorOwnership.Next.Tests.ps1`。
 
-本轮已单独复跑上述测试；既有 Core、Gates、Artifacts、CloseFailedOutcome、ToolProbe、DesktopPrepare 回归通过。
-完整 PowerShell 总套件曾在既有 `Mutation.Tests.ps1` 长时间无进展，已终止遗留测试进程；N8.8 完成超时治理后，
-施工必须重新运行完整套件，不能把目标文件的绿灯当作全套件验收。
+### N9.3 进程创建、daemon 身份与配置完整流
 
-## 9. 本轮完成定义
+- **技术路线：** Windows 以 suspended create 启动，创建即 AssignProcessToJobObject，再 resume，并输出可验证的顺序元数据；daemon 实例绑定 PID+startTime+executable，每个必需 bundle 至少一个健康实例；配置捕获区分完整结构化 stdout 与有界诊断 tail，完整流使用 StringBuilder/stream 和明确字符/字节预算，溢出给稳定错误。
+- **验收目标：** 立即派生子进程的父进程仍满足 assign-before-resume，子进程属于指定 Job；超过 262144 字符的合法配置首尾依赖均保留，超预算抛 `CONFIG_CAPTURE_TRUNCATED`；PID 重用/启动时间不符给 `DAEMON_IDENTITY_MISMATCH`，任一必需 daemon 缺失使整体失败。
+- **先行测试：** `test/ps/Gates.Next.Tests.ps1`、`test/ps/Sandbox.Next.Tests.ps1`。
 
-- 上述测试均已写入仓库工作树，施工前能复现与目标缺陷一致的红灯。
-- 审查结论、任务边界、验收标准与后续 ROADMAP 已写入现行文档，历史结论不再冒充当前状态。
-- 未修改生产实现、未触生产 Host、未 push、未创建 tag。
-- 移交施工后，以全部标准测试转绿、证据可复算、真实环境验收范围如实记录为最终验收依据。
+### N9.4 M2 默认 live-activation 路径收口
+
+- **技术路线：** 默认 runbook 明确 Switch prepare/postcheck 后进入 `Supervisor -Kind live -Start -Confirm`，由 baseline→batch→final→live evidence→Commit 完成；普通 Core 仍要求人工 approve；旧 `-StagedActivation` 在 N9 先变成带迁移命令的错误，下一受控版本再物理删除，不允许静默走无 evidence 的 overlay。
+- **验收目标：** 默认技能不再引导 `Switch -Commit` 或旧 staged flag；全部禁用/最多 5 个一批由默认完成链执行；协议能力声明使用现行 live-activation-v1，不虚构 tool-ab-v2；既有 Switch prepare 与 evidence 硬门保持。
+- **先行测试：** `test/ps/DefaultPathContract.Next.Tests.ps1`，并回归既有 LiveActivation/CommitReadiness/ProfileActivation 测试。
+
+### N9.5 M3 Desktop Preparation DTO 与恢复一致性
+
+- **技术路线：** 引入版本化 preparation DTO，Prepare 写入 backup.path、preparedBackupHash、source/expected identity、terminal 和 preparationApproval；Resume 只消费该 DTO，接受 committed 与 committed-degraded；准备造成的 identity 变化必须精确匹配用户批准的 expectedLiveIdentity，其他漂移仍拒绝；baseline 恢复失败不得返回成功。Desktop 自身不豁免全禁用，仍由包外 Resume 与备份证明承担恢复。
+- **验收目标：** 真实 Prepare 输出不经测试补字段即可直接交给 Resume；degraded 与 committed 走同一契约；只有带 approvedBy/approvedAt/expectedLiveIdentity 的准备变更可通过，任意漂移失败；包含 Desktop 自身的全禁用基线必须真实执行；全程 file-backed fake adapter，无真实 Electron 或安装器。
+- **先行测试：** `test/ps/DesktopPreparationContract.Next.Tests.ps1`，并回归 DesktopSafety/DesktopResume.Next。
+
+### N9.6 单一 policy.yml、策略草案与人工确认
+
+- **技术路线：** 扩展 Core 配置 parser，纳入 schedule/mode/scope/budget/retention/pins/excludes，缺省值与需求一致；core 永远 approve，newInstall 永远 explicit；拒绝非法 cron/timezone、零/负预算和未知字段；新增纯函数 PolicyDraft，只比较 CurrentText/ProposedText，输出 diff 和待确认配置，不直接写文件。
+- **验收目标：** 缺省为每日 18:05 轻扫描、每周一 03:05 深扫、Asia/Shanghai、dedicated；core:auto 与 newInstall:auto fail closed；合法草案 requiresConfirmation=true 且 policy.yml 未被触碰；自然语言只由模型生成草案，用户确认后才落盘，不新增第二配置源或自然语言 parser 服务。
+- **先行测试：** `test/ps/PolicySchema.Next.Tests.ps1`、`test/ps/PolicyDraft.Next.Tests.ps1`。
+
+### N9.7 M4 自更新 handshake 与 automation bootstrap
+
+- **技术路线：** 新增独立 Contract 入口，显式解析 `--contract-version 1 --action handshake`，输出单 JSON、能力和结构化参数错误；N 只以有超时/输出上限的子进程调用 N+1，不导入其业务模块；新增 Automation 模块与薄入口，通过注入 Scheduler port 计划 light/deep 两任务，以 state.json 保存 policySnapshot、owned task identity 和 windowAnchors；默认只 DryRun，Confirm 才写。
+- **验收目标：** mismatch/invalid/crash/timeout 分别稳定归因且 canSwitch=false；首建两个 `new_once` 任务，重复 bootstrap 不重复，窗口按 windowKey+kind 幂等；scheduler 或 state 持久化失败给 `AUTOMATION_REBUILD_FAILED`、canSwitch=false、人工命令，并清理本次已创建任务；测试绝不创建真实计划任务。
+- **交付边界：** 本轮交付的是 Contract/SelfUpdate/Automation 模块与薄入口；“Switch 前硬门/切换后 attention”尚未嵌入 Switch/Supervisor 生产调用链。真实 scheduler 未运行，因此 M4 只能报告为核心契约已交付、生产接线未完成。
+- **先行测试：** `test/ps/SelfUpdateHandshake.Next.Tests.ps1`、`test/ps/AutomationBootstrap.Next.Tests.ps1`、`test/fixtures/fake-contract-child.ps1`。
+
+### N9.8 M5 显式新装，复用 candidate 管线
+
+- **技术路线：** InstallNew 只把用户明确给出的精确包名/版本转换为 Verify Plugin+Spec+AddBundle 参数；无明确包名、多个候选或策略非 explicit 即停；薄入口只调用既有 Verify，不直接运行 npm/pnpm，不修改 live。
+- **验收目标：** `@scope/demo@1.2.3` 形成确定计划且 changed=false；缺名给 `INSTALL_EXPLICIT_NAME_REQUIRED`，歧义给 `INSTALL_NAME_AMBIGUOUS`，禁用给 `INSTALL_POLICY_DISABLED`；后续仍走同一 candidate install、boot、probe、证据和人工 Switch。
+- **先行测试：** `test/ps/InstallNew.Next.Tests.ps1`、`test/contract.test.mjs`。
+
+### N9.9 Scan 总在线预算、发布清单与交付
+
+- **技术路线：** 抽取 Registry 适配器，注入 querier/clock，以单调 deadline 限制全扫描；每请求只使用剩余预算，保留 npmjs→npmmirror、稳定输入顺序、去重缓存和 registry-unavailable；将 Contract/Automation/InstallNew 三个入口及 Registry/Policy/SelfUpdate/Automation/InstallNew 五个模块加入 REQUIRED_SCRIPT_FILES。
+- **验收目标：** 逻辑时钟下预算耗尽后不再发起后续 I/O，未查询项明确 `REGISTRY_BUDGET_EXHAUSTED`，重复包只查一次；npm pack 包含八个新文件，审查后的 entryCount=53；Node、全部 PowerShell、plugin_check、pack dry-run 和获批的 Web 影子验收通过后才可请求推送。
+- **先行测试：** `test/ps/ScanOnlineBudget.Next.Tests.ps1`、`test/contract.test.mjs`、既有部署/回滚测试。
+
+## 3. 本阶段不做与后续候选
+
+- 不做 UI，不注册 service/engine hook，不自动更新 Electron 安装器，不默认运行真实 Desktop/scheduler。
+- 不把 self 当作 Core；self 指本插件，Core 仍 approve。
+- 不在没有测量时重写 Core/Transaction/Evidence 大文件，不为缩短文件而合并安全门。
+- 后续测量候选：同次评估内 evidence/hash 复用、CLI OutputPath 的重复 JSON 序列化、retention parser 复用、registry 有界并发、直接 reparse fixture、固定路径部署 rename 窗口。它们不属于 N9 承诺范围，须另行测量、列测试再施工。
+
+## 4. 实施顺序与完成定义
+
+1. N9.0 → N9.1/N9.2/N9.3：先阻止错误提交、双 owner 和进程树逃逸。
+2. N9.4/N9.5：统一 Web 默认路径与 Desktop DTO，不再叠加兼容补丁。
+3. N9.6 → N9.7/N9.8：在单一 policy 上实现 M4/M5。
+4. N9.9：预算、打包、全回归和获批实机验收。
+
+每个任务按“红灯证据 → 最小生产实现 → 聚焦绿 → 全量回归 → 文档/证据更新”完成。不得为通过测试删除故障注入、放宽安全断言或把缺失功能测试改成静态存在性检查。最终报告须列出仍需人工决定的事项、未做的真实验收和回滚位置。
+
+**当前实施结果：** N9.0–N9.9 均已施工。恢复/进程/证据三条安全边界已闭合；M2 默认 runbook、M3 DTO 已收口；M4 的契约层、M5 的显式新装、Scan 总预算已交付。M4 生产接线、真实 Desktop、真实 scheduler 和真实生产升级仍明确未做，不属于本轮已完成项。
+
+## 5. 已批准的需求决断
+
+以下四项已由项目需求者于 2026-11-17 明确批准，均为 N9 施工约束，不再作为开放问题：
+
+1. **Desktop 自身不豁免“含自身全禁用”。** 继续使用包外 Resume 与备份证明完成包含 Desktop 自身的全禁用验收；不得为绕过全禁用而增加自身例外。
+2. **真实值守任务默认仅 DryRun，只有用户明确 Confirm 才创建。** schedule 默认值可以交付，但升级或 bootstrap 不得静默创建真实任务。
+3. **automation 重建失败作为 self-update Switch 前硬门。** 若切换后才发生失败，则进入 attention，保留人工命令与回滚证据；不得静默成功，也不得擅自新增自动回滚语义。
+4. **旧 `-StagedActivation` 在 N9 先给迁移错误，下一受控版本再物理删除。** N9 不并行维护两套 live 路径。
+
+## 6. 施工结果与测试证据
+
+- 施工前基线：旧 PowerShell 套件 `PASS: 72 test file(s)`；Node 38 项中 3 项按预期红（新入口/发布清单尚未实现）。红灯记录保留在 git 历史，不再代表当前状态。
+- 当前行为测试：15 个 N9 专项文件全部转绿；Node 38/38；`ReleaseDiscipline.Tests.ps1` 75 项断言通过。关键计数包括 TransactionRecovery 9、ActivationEvidence 6、LiveActivationRollback 8、AdapterRollbackFailure 19、SupervisorOwnership 13、Gates.Next 10、Sandbox.Next 6、DesktopPreparation 13、PolicySchema 31、PolicyDraft 11、SelfUpdateHandshake 24、AutomationBootstrap 27、InstallNew 17、ScanOnlineBudget 21。
+- 回归修复：Efficiency 的旧 fixture 与完整捕获字段兼容；Transaction rollback 第二边界只校验 quarantine=base，discarded 作为证据；WebHostLifecycle 的旧 rolled-back 断言按 rollback-failed 契约更新。三者均保留故障注入，未删除安全断言。
+- 打包与安装：`npm pack` 得到 `entryCount=53`，包含 3 个新入口和 5 个新模块；`plugin_check` 未报告本项目问题，但宿主同时报告 3 个既有的 `dsh-excel-chat` 依赖区间过旧问题（coreprobe/desktop/web），与 N9 包无关。
+- Web 影子：隔离 profile `webaccept-n9` 从 N9 tarball 安装 `0.1.5-agent.4`；真实 DSH Web gateway 会话的 skill catalog 含 `dsh-auto-upgrade`，安装 SKILL.md 与 workspace 源哈希一致；未安装、升级或修改真实 profile。
+- 首次完整 PowerShell 套件的 3 个失败均已修复；修复后在最终代码上重跑完整套件，结果为 `PASS: 87 test file(s)`。最终 tarball 重新打包为 53 entries，并在隔离 `webaccept-n9` 中强制安装；安装副本的 SKILL.md 哈希与工作区一致，最终包可启动 Web 影子并返回 HTTP 200。
+- 未做的真实验收：真实 Desktop Electron 完整事务、真实 scheduler 创建/重建、真实生产升级。真实宿主测试仍只能显式 opt-in。

@@ -1,0 +1,95 @@
+# N10 施工交接
+
+## 1. 当前状态
+
+- N10.1–N10.6 的生产实现已完成，先行测试全部转绿；N10.7 全量回归已通过（`PASS: 92 test file(s)`，退出码 0；Node `node --test "test/*.test.mjs"` 38/38），发布候选已打包并在隔离 Web profile 完成安装与只读扫描验证。**尚未升级任何真实 profile，尚未 push/tag。**
+- 发布候选事实：`dsh-auto-upgrade@0.1.5-agent.6`，`npm pack` 53 个条目，tarball `dsh-auto-upgrade-0.1.5-agent.6.tgz`，SHA-256 `A5CD65961967896CD2EA12156D739B0F8FA701B4EE8A2C40CFDE56D1378DE0B9`；隔离安装后 `Invoke-AutoUpgradeScan.ps1` 跑通（status=completed，gatesOk=true，耗时 1113 ms），报告把该插件记为 file 来源、现值 `0.1.5-agent.6`、结论 hold，未伪报 npm-latest。
+- 已知测试夹具调整（非放宽安全边界）：`New-TestToolAbEvidence` 默认产出 tool-ab-v2/v6 并保留 `-LegacyV1`；`HostIdentity` 的 profile 形态夹具（无 target 描述符）按生产规则显式使用 `-LegacyV1`，避免“Commit 要 v1、证据是 v2”的自造矛盾。
+- `test/ps/N10RegistryDeadline.Tests.ps1` 去抖：原断言要求 1 ms 预算下“请求已到达 loopback”，在机器负载下会偶发失败（客户端可能在发出请求前就被取消），第二次全量回归即因此 1/9 红。改为两段式——先以 5000 ms 预算打一次真实回环请求，证明生产 HTTP 通路确实到达并解析出 `1.2.3`；再用 1 ms 预算断言 `REGISTRY_BUDGET_EXHAUSTED`、`selectedRegistry=null`、attempts=1、未记录成功，回环子进程延迟提高到 600 ms（大于预算、仍小于旧的整秒下限）。旧实现（整秒取整）在此夹具下依旧会接受 600 ms 响应而失败，判别力未削弱；连续 3 次运行 10/10 通过。
+- 一次施工事故与恢复（须记录，勿静默）：隔离安装首次误用 `$home` 变量（PowerShell 只读自动变量），导致 `DSH_HOME` 落成 `C:\Users\KEI.NEO`，把 tarball 装进了旧目录 `C:\Users\KEI.NEO\profiles\web`。已用 `dsh plugin --profile web remove dsh-auto-upgrade` 还原该 profile 的 `package.json`（依赖段清空、bundles 回到 base+web-app）；残留的 `node_modules/` 与 `.plugin-manager/` 在 workspace 之外，被 Shadow Auditor 拦截无法自动删除，需人工清理。真实生产 home `C:\Users\KEI.NEO\.dsh` 未被触碰。
+- 版本已递增为 `0.1.5-agent.6`（`package.json`、README、TECHNICAL-DESIGN、ROADMAP、CHANGELOG 同步）。
+- HEAD 基线为 `df57fc6`，branch=master。工作树在本轮开始前已有大量 N9 修改和未跟踪文件；本轮又增加 N10 文档/测试/实现。**禁止 reset、clean、stash 或覆盖既有工作。**
+- 权威任务书是 `docs/DEVELOPMENT-PLAN.md`；竞品裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`；实战手册见 `docs/N10-PRODUCTION-EXERCISE.md`；长期顺序见 `ROADMAP.md`。
+
+## 2. 施工原则
+
+1. 先让当前红灯因生产实现而转绿，不得删除断言、放宽安全边界或把旧行为改回测试预期。
+2. 保持 N9 原子事务边界：两次 rename 前重读、quarantine=base 重证、profile/core 两资源域、job/profile/foreign-host 三边界、fresh validator、active/corrupt retention 跳过、external-state watch 与 JobObject 清理。
+3. 不顺手重写 Registry、hash、bounded capture 或 Transaction 主链。没有测量证据不做“大扫除”。
+4. 普通测试不访问真实生产 scheduler、不安装插件、不升级 DSH；真实 Desktop/生产实战必须用户另行触发。
+5. 每完成一项运行对应测试；最后跑全量，不接受用单个绿灯代替全量回归。
+
+## 3. 红灯清单与施工结果
+
+下表“原红灯”是 N10 冻结时的失败数，现已全部转绿；“落地要点”记录施工实际改动，便于复审。
+
+| 测试 | 原红灯 | 施工结果 | 落地要点 |
+|---|---:|---|---|
+| `test/ps/N10PluginEvidenceClosure.Tests.ps1` | 3/10 | 10 PASS | 新增 `Test-AutoUpgradeToolAbV2Required`，Evidence/Transaction 两处共用同一判定；plugin 新写 v1 被拒且零证据，legacy v1 只读 |
+| `test/ps/ActivationEvidence.Next.Tests.ps1` | 2/8 | 8 PASS | liveRpc.ok=false 在写 raw/main 前抛错，零 pair |
+| `test/ps/N10SupervisorSafety.Tests.ps1` | 8/25 | 25 PASS | 同 ID 新进程必须查活；lease 记 workerPid+workerStartedAt，过期不等于死亡；RollbackCore 传播 adapter/事务结果 |
+| `test/ps/N10WebHostRecovery.Tests.ps1` | 10/22 | 22 PASS | Resume 前按 dshHome+profile 回收遗留 owned host，foreign 永不 kill |
+| `test/ps/DesktopPrepare.Tests.ps1` | 2 项 | PASS | disable/enable 集合均含 `dsh-auto-upgrade` |
+| `test/ps/DesktopPreparationContract.Next.Tests.ps1` | 2/17 | 17 PASS | DTO 恒 `orchestratorStaysEnabled=false`，file-backed Resume 证明自身参与全禁用/分批 |
+| `test/ps/Scan.Tests.ps1` | 11/94 | 94 PASS | updateAvailable 三态；git/file 为 source-baseline/pickedTag=null；undeclared 进 pending |
+| `test/ps/HostCompatibility.Tests.ps1` | 2/227 | 227 PASS | 已检查同版本=false，registry failure=null；registry 夹具改用注入 `-RegistryQuerier` |
+| `test/ps/N10RegistryDeadline.Tests.ps1` | 4/9 | 9 PASS | HttpClient+毫秒 CancellationToken，1ms 预算不再被放大为 1s |
+| `test/ps/SelfUpdateHandshake.Next.Tests.ps1` | 3/30 | 30 PASS | captureError 先于 exit/JSON 判定；真实 Contract 结构化 reasonCode 不再压平 |
+| `test/ps/N10ArchitectureContract.Tests.ps1` | 7/18 | 18 PASS | 退役 StagedActivation 物理删除，现役 live 路径保留，Scan 只走 Registry |
+
+配套回归（均为施工后实跑）：`test/ps/WebHostLifecycle.Tests.ps1` 42 PASS（baseline 回滚后新增 restart+probe，`BASELINE_ROLLBACK_UNVERIFIED` 才判 attention）、`test/ps/LiveActivation.Tests.ps1` 35 PASS、`test/ps/CliContract.Tests.ps1` 174 PASS、Node 38/38 PASS。
+
+共享测试夹具 `test/ps/ToolEvidenceFixture.ps1` 的 `New-TestToolAbEvidence` 现默认产出 tool-ab-v2（新增 `-LegacyV1` 保留旧只读路径）；因此 `Evidence`/`Workflow` 中“新写证据为 v1/v5”的断言改为 v2/v6——这是跟随协议升级，不是放宽断言。
+
+## 4. 推荐施工顺序
+
+### A. N10.1 证据协议闭合
+
+- `scripts/lib/AutoUpgrade.Evidence.psm1`：新写 plugin 与 core 同样只接受 tool-ab-v2；v1/v5 仅历史显式只读，不能自动降级转换。
+- `scripts/lib/AutoUpgrade.Transaction.psm1:2139-2145`：plugin Commit 的 requiredSuite 改为 tool-ab-v2，candidate-content-v2 不放宽。
+- `scripts/lib/AutoUpgrade.Evidence.psm1:1116-1195`：liveRpc.ok=false 在写 raw/main 前失败并给明确原因。
+
+### B. N10.2 Supervisor 与 owned-host 生命周期
+
+- `scripts/lib/AutoUpgrade.Supervisor.psm1`：sameWorker 只有 workerPid 等于当前 PID 才可续跑；其他 PID 先查活，活则拒，死亡接管才 fencingToken+1。profile lease 到期也先查 ownerPid/startTime。
+- `scripts/Invoke-AutoUpgradeSupervisor.ps1:211-215`：RollbackCore 先检查 adapter ok，false/throw 不调用文件回滚；adapter+事务成功返回 ok=true，让 LiveActivation 正确判定恢复。
+- `scripts/lib/AutoUpgrade.WebHostAdapter.psm1`：StartHost 前按 registry 的 profile/home+PID+startTime+commandLine 恢复并清理旧 owned host；无法确认身份 fail closed，foreign 永不 kill。
+
+### C. N10.3 Desktop 含自身全禁用
+
+- `scripts/Invoke-AutoUpgradeDesktopPrepare.ps1`：删除 dsh-auto-upgrade 豁免和 orchestratorStaysEnabled 语义；Prepare 的 disable 集合、分批恢复集合、operator 文案一致。
+- 复用既有包外 Resume，不新增 UI，不把 Web/core 证据外推为 Desktop 实机证据。
+
+### D. N10.4 Scan 与 Registry
+
+- `scripts/Invoke-AutoUpgradeScan.ps1`：updateAvailable=true/false/null；undeclared decision=pending 并进入 pending；npm 离线 pickedTag=null，git/file 等 selectionPolicy=source-baseline、pickedTag=null。
+- 删除只被旧测试引用的 Get-NpmDistTags/TagCache，生产只走 Registry。HostCompatibility 已迁移到真实 `Invoke-AutoUpgradeRegistryScan`，不要恢复旧 helper 来凑绿。
+- Registry HTTP 使用剩余毫秒取消，不在每次 fallback 重新获得整秒；总预算语义保持，未查询与查询失败均不伪装无更新。
+
+### E. N10.5 握手边界
+
+- `scripts/lib/AutoUpgrade.SelfUpdate.psm1`：在解析 JSON/exit code 前检查 captureError；超限即 canSwitch=false。
+- 真实 Contract 非零但输出结构化错误时保留 CONTRACT_VERSION_MISMATCH/CONTRACT_ACTION_INVALID 等 reasonCode；只有 exit0+完整握手校验才成功。
+- N10 仍不接 Switch 自动化，不 import N+1，不创建真实 schedule。
+
+### F. N10.6 物理删除退役路径
+
+- 删除 Switch 的 `-StagedActivation`、旧 overlay helper、相关 Postcheck/证据分支；同步 `skills/dsh-auto-upgrade-apply/SKILL.md` 的现行退役说明。
+- 保留 `Invoke-AutoUpgradeLiveStagedActivation` 及 Supervisor 的 baseline→≤5 batch→final、health/attestation/Commit/rollback 全链；名称相似不代表同一路径。
+
+## 5. 验收命令
+
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/Run-All.ps1
+```
+
+当前测试清单为 Node 38 项、PowerShell 92 个 `*.Tests.ps1` 文件；施工后不得靠删除/改名测试减少分母。全量红灯阶段不宣称整仓通过。
+
+随后按 `docs/COLLABORATION.md` 完成 plugin_check、53-entry tarball/内容 hash、隔离 Web 安装和实机验收。真实 Electron、真实 scheduler、生产升级都不由施工代理自行触发。
+
+全绿后做一次代码 diff 审查，确认没有把测试改成旧行为，也没有误删 N9 安全边界。可本地 commit；push/tag 必须再次取得用户明确批准。
+
+## 6. 实战启动条件
+
+N10 全绿、发布候选和 Web 验收完成后，由用户触发 `docs/N10-PRODUCTION-EXERCISE.md`：先只读 Online Scan，再 Web 第三方插件，再显式 `0.2.2-rc.5` 的 Web Core。Desktop 另行批准；本插件自更新必须等 N11 的 M4 生产接线完成。

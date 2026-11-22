@@ -2,251 +2,155 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-agent.4`（N8 完成链校正：core 激活现在只认一份 `live-activation-v1` 证据，绑定事务、profile、候选、promotion 宿主、最终 live 宿主与启用/失败集合，缺少它 Commit 必拒；Supervisor live handler 在副作用前校验身份，且只有 Transaction 提交后才报告 committed。HostProbe 在要求隔离却无法创建 scoped agent 时 fail closed；Desktop 预演不再经 junction 写回源，持久化重启续测已实现；CloseFailed 提醒不再被后续干净扫描清除；工具 A/B 证据保留最小 outcome 可独立重算；journal/capture 热路径改为线性；测试 runner 对每个文件限时并隔离捕获。Desktop 本体升级仍由用户点击应用更新完成。历史包 `0.1.5-rc.2` 补齐预演加载器解析、真实会话冒烟与续测协议，`0.1.5-rc.3` 补齐候选宿主私有 daemon 沙箱；DSH 基线 `0.2.2-rc.2`，测试影子 `web` 已完成真实本体切换与 `@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级） · [变更日志](CHANGELOG.md) · [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) · [路线图](ROADMAP.md)
+**版本：** `0.1.5-agent.6` · [变更日志](CHANGELOG.md) ·
+[需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) ·
+[路线图](ROADMAP.md) · [协作规范](docs/COLLABORATION.md)
 
-> **环境约定：** 本机 `web` 是开发 auto-upgrade 的测试影子 profile；DSH Desktop 才是生产 profile。针对 `web` 的测试与切换不会触碰 Desktop 的 Electron 托管运行时。
+`dsh-auto-upgrade` 是一个 DSH（DeepSeek Harness）bundle：扫描已安装 profile 的更新，
+在隔离 home 中验证候选，最后用**两次目录 rename** 完成切换。回滚是反向 rename，
+不需要网络，也不需要重装。
 
-一个 DSH（DeepSeek Harness）bundle：扫描你已安装的 profile 有没有更新，把更新装进
-隔离的 home 里建候选、过闸门，最后用**两次目录 rename** 完成切换——回滚不需要网络、
-也不需要重装。
-
-> **开发中。** 当前是 `0.1.x`：只读扫描、插件与 DSH 本体候选流水线、可逆切换，以及真实的
-> 测试影子 `web` 的 DSH `0.2.2-rc.2 → 0.2.2-rc.3` 切换今天就能用。v0.3 的 policy、持久 supervisor、
-> live activation 编排与失败分层模块已实现并有单元测试；宿主内 probe 已能创建 scoped agent
-> 并真实执行工具，A/B 证据已绑定 promoted core candidate 的 Postcheck 与 Commit。
-> N8.1 已把最终 live activation 证据与 Transaction/job 终态统一，N8.3/N8.4 覆盖 Desktop
-> 隔离与持久化重启续测。当前包为 `0.1.5-agent.4`，agent 后缀已是唯一在用的项目版本通道。
-> 下表是诚实的现状，不是愿景。
+> **当前状态。** N9 的安全与所有权收口已交付：回滚会重新校验来源边界，degraded
+> live activation 会如实记录终态，Supervisor 保持单 owner，daemon 身份绑定进程启动
+> 时间与可执行文件，大配置不再被截断，Desktop prepare/resume 共用同一 DTO，
+> policy、显式新装与自更新契约都有测试覆盖。
+>
+> **交付边界。** M4 的自更新 handshake 与 automation bootstrap 目前是模块与入口契约，
+> 尚未接入 Switch/Supervisor 生产链。Desktop 应用更新始终由用户点击 Electron 完成；
+> N9 没有执行真实 Desktop 事务、真实计划任务或真实生产升级。
 
 ## 今天能做什么
 
 | 能力 | 状态 |
 |---|---|
-| 只读扫描：逐 profile 依赖清点、来源分类（npm / file / link / git）、engine + peer 闸门、快照、报告、根目录入口文件 | ✅ |
-| 候选构建（隔离 home，自带 `node_modules`）、门禁前后结构复验、全流 YAML 形状 dump 闸门、带 token 的隔离启动探针、单调整门 deadline、有界流式 capture 与安装超时 | ✅ |
-| DSH 本体候选验证（global-npm `packageRoot`）：精确版本安装到隔离 prefix、Node 要求读取候选自身 `engines.node`、嵌套闭包/reparse 检查、完整 profile 克隆、候选 shim；任何已部署 bundle 被 skip 即硬失败 | ✅ 已在测试影子 web 实测 0.2.2-rc.3 |
-| 覆盖整个候选 profile（含 `node_modules`）的内容指纹，以及事务/证据身份与当前 Home 路径绑定 | ✅ |
-| 切换（两次 rename）、回滚（反向 rename）、提交；每次 rename 前重新证明 base/候选/quarantine 身份，补偿只恢复已证明的原版 | ✅ |
-| transaction manifest：一个外层 Home 仅一个非终态事务；所有 live-touching 动作在写盘/rename 前核验所有权 | ✅ |
-| 切换后复验：`-Postcheck` 启动 live 宿主、要求 `pluginInventory/list` RPC 应答与 `tool-ab-v2` suite v6 工具证据，并写出绑定持久 attempt、单一宿主 descriptor 的机器 attestation；升级 Commit 必须有匹配的 passed 证据，boot-only v3/v4 不能提交升级 | ✅ |
-| 逐动作 readiness：`Get-AutoUpgradeReadiness` 对 9 个标准动作返回封闭的 `ready / deny / model-required` envelope；表外动作、不支持 schema、缺失事实或求值异常均不 ready | ✅ |
-| 回滚后复验：Restore、Switch Rollback 与自动回滚把恢复后的原版作为 `scene=live-base` 探活，返回物理/健康/总耗时；健康失败时写 ATTENTION，不宣称生产可用 | ✅ |
-| Committed 后回退：以新 txnId / `kind=revert` 建反向事务，不改写旧 committed 历史，失败可恢复当前版本 | ✅ |
-| DSH 本体经同一两次 rename 事务切换/回退：只移动 `packageRoot`，全局 shim 不动；提升后按 promotion 身份比对宿主；进程闸拒绝替换正在被 live 宿主执行的 `packageRoot` | ✅ 测试影子 web 已切换 0.2.2-rc.3 |
-| 多 profile core 影响域：除 target、Desktop 和配置跳过外，所有共用 profile 都复制状态、挂载依赖；每个 profile 先过 bundle 层 dump 与 merged `--dump-config` 配置门，声明 `dsh-web-app` 的再追加 boot；headless-only 标为 config-only。任一失败阻断提升，报告记录排除原因 | ✅ 已代码化，跳过项显式 |
-| 候选 bundle 隔离：`-IsolateBundles` 只禁用可隔离的插件 bundle，保留 base/web-app 运行时，每批最多 5 个启用，失败拆到单个 bundle，只把崩溃 bundle 的 entry 持久化为 `disabled: true` | ✅ 候选 Verify |
-| Switch staged activation：`-StagedActivation` 仅对 core 事务，在两次 rename 后重复“全禁用 → 分批启用 → final”，probe 证据写入 `shadow/<txn>/staged/`，失败走 rollback | ✅ opt-in；默认完成链已绑定最终 live 证据 |
-| 持久 supervisor：`AutoUpgrade.Supervisor.psm1` 与 `Invoke-AutoUpgradeSupervisor.ps1` 以 `queue/<txnId>/job.json` 保存不可变意图、revision、lease/fencing、heartbeat，终态幂等重放，未确认 intent 显式进入 ATTENTION 对账 | ✅ 模块/CLI 已测；`live` handler 消费 promoted core 事务，scan/verify handler 仍未接线 |
-| Live activation 与失败分层：`AutoUpgrade.LiveActivation.psm1` 先停受管宿主（停机不可证即冻结），再提交启用集，随后启动并探针；baseline 回滚 core，batch 隔离失败插件，final 回撤到已验证子集，foreign host 永不 kill | ✅ 注入回调编排、隔离真实 Web adapter，并由 Transaction Commit 消费同一份 live activation 证据 |
-| 工具级 A/B 矩阵：`AutoUpgrade.ToolProbe.psm1` 用同一 plan/scene 比较，分类 regression / official absorption / pre-existing / warning / invalid evidence；写出 `tool-ab-v2` suite v6，保留最小 outcome 供 validator 重算全部结论，并作为 Verify/Promote/Postcheck/Commit 硬门禁 | ✅ 模块 + fixture CLI 已测；真实 A/B 已在 promoted core candidate 上执行 |
-| 失效即拒绝：DryRun 与真实动作共享所有权判定；无效 Home 返回单行 JSON；预期领域失败 exit 2，未知 I/O exit 1；锁忙返回 `status=locked` | ✅ |
-| 执行器部署：源/目标文件树 hash 自校验、镜像同步、受控替换到 `$DSH_HOME/auto-upgrade/scripts/`；部署返回结构化 readiness，失败时向模型给出 `EXECUTOR_NOT_READY / model-required`；源树无效或 stamp 发布失败时保留/恢复最后一份可用执行器树与 stamp | ✅ |
-| 有界证据保留：每 profile 5 份快照、30 组完整报告（scan / verify / revert）与 30 份扫描基线；快照 staging 后一次发布，按嵌入的 UTC 时间排序，非法/半成品证据保留并计数，单边报告保持不动；attestation 按解析后的 txnId 归属，孤儿随事务清理；活动/损坏事务时暂停清理 | ✅ |
-| 功能探针矩阵（工具级 A/B 对照现役） | ✅ 真实宿主 transport，已绑定 promoted-candidate Postcheck 与 Commit |
-| 双端编排：先在 Web 验证，再准备 Desktop | ✅ 预演/准备已交付，重启续测由 CAS 与批次隔离持久化 |
-| 自更新链 + 定时值守会话（自动化任务） | ⏳ 计划中（M4） |
-| 从零安装新插件；自然语言改配置 | ⏳ 计划中（M5） |
-
-早期版本已在 Web 上做过两次真实升级的端到端实测（`clearai-dsh` 0.5.5 → 0.5.6、
-`@changfenhuang/dsh-genui` 0.13.0 → 0.14.0，一次一个）。本版本完成了测试影子 `web` 的
-DSH 本体 `0.2.2-rc.2 → 0.2.2-rc.3` 真实切换，随后又完成
-`@changfenhuang/dsh-genui` 0.14.0 → 0.16.0 升级，均含 `tool-ab-v1` A/B 证据、
-Postcheck 与 Commit。`dsh-tool-ocr` 0.1.3 被 boot 闸门拒绝（它 import 了 0.2.2 已移除的
-`installSettingsSection`），候选已 abort，live 保留 0.1.1——这是闸门按预期工作，不是缺陷。
-`dsh-auto-upgrade-0.1.5-agent.4.tgz` 是守护隔离修复包：提交前候选宿主使用私有 XDG/TEMP 沙箱，闸门对生产守护状态做前后指纹并在变化时以 `EXTERNAL_STATE_TOUCHED` 失败，根依赖主版本回退阻断提升，新装插件会被加入候选 bundle 列表。`dsh-auto-upgrade-0.1.5-rc.2.tgz` 是就绪覆盖度修复包（含两个 Desktop 执行器、预演协议、加载器静态解析、会话冒烟与测试）；`0.1.5-rc.1` 是首个 Desktop 准备/续测 tarball，已被取代；`dsh-auto-upgrade-0.1.4-rc.3.tgz` 是 live 路径收口 tarball（含真实宿主进程树归属与 journal 推导 profile 路径两处修复）；`0.1.4-rc.2` 是 Web 验收代码的文档定稿包，`0.1.4-rc.1` 是验收构建；
-rc.5 的安装与 Web BootGate 证据记录在交接报告中，而不写回包内文档，避免
-tarball 内文档指向旧构建。上述本体与插件升级均由模型投递的 DSH Web 会话执行，
-会话报告与事务证据保留供人工过目；Desktop 尚未执行真实事务。
-当前代码树由 **完整 PowerShell 套件（72 个文件）+ 37 个 Node 测试**覆盖；每个 PowerShell
-文件都有超时、独立 stdout/stderr 捕获与进程树清理。新增覆盖包括 live activation 证据绑定、
-HostProbe 隔离 fail-closed、Desktop 源隔离与持久化续测、CloseFailed 提醒持久化、可重算的
-工具 A/B outcome、线性 journal/capture 路径与有界 runner；并保留既有的恢复、证据、脱敏、
-保留、候选漂移与部署测试。Desktop 尚未执行真实事务。
+| 只读扫描：逐 profile 依赖清点、来源分类、engine/peer 检查、快照、报告、有界在线查询预算 | ✅ |
+| 插件候选：隔离 home、精确 Spec 安装、完整 profile 克隆、结构复验、dump 与带 token 的 boot 闸门 | ✅ |
+| 本体候选：global-npm `packageRoot`、隔离 prefix 精确安装、候选自身 `engines.node`、闭包/reparse 检查、候选 shim | ✅ |
+| 事务：两次 rename 切换与回滚、持久恢复意图、每个边界前重验身份、只补偿到已证明的原版 | ✅ |
+| Supervisor：每个队列一个非终态 job、owner 进程身份、lease/fencing、heartbeat、终态幂等重放 | ✅ |
+| Live activation：停机并证明宿主已停、分批启用、隔离失败、保留最终宿主、写出 Commit 消费的 `live-activation-v1` 证据 | ✅ |
+| Desktop：带备份哈希的 prepare、版本化 preparation DTO、重启后 durable resume；Electron 更新仍由用户点击 | ✅ prepare/resume |
+| Policy：单一 `policy.yml` 的 schedule/mode/scope/budget/rollout/retention schema；自然语言修改只产出纯草案与 diff，不直接写盘 | ✅ |
+| 显式新装：必须由用户给出包名与 Spec，歧义即拒，复用 Verify 的 `-AddBundle`，不直接调用 npm/pnpm | ✅ |
+| 自更新契约：N 以子进程调用 N+1，带 `--contract-version`，校验 JSON handshake，不导入候选模块 | ✅ 仅契约层 |
+| Automation bootstrap：默认 DryRun；显式 Confirm 且注入 scheduler port；任务所有权与窗口 claim 幂等 | ✅ 仅契约层 |
+| 证据与 readiness：有界保留、可重算的工具 A/B outcome、封闭 readiness envelope、结构化 CLI 失败 | ✅ |
 
 ## 前置条件
 
 - Windows 10/11 + PowerShell 7。
-- 一个你想维护的 DSH profile（开发与实测覆盖 `0.2.1-rc.2`、`0.2.2-rc.2` 与 `0.2.2-rc.3`；
-  测试影子 `web` 已切到 `0.2.2-rc.3`；`engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`）。
-- `PATH` 上有 `pnpm`——插件候选构建会往隔离 profile 里装依赖。
-- 本体候选还需要满足候选自身 `engines.node` 的 Node，以及能跟解析出的 node 配套使用的 `npm`。
-- 目标版本没进过本地 store 时需要网络。
+- 一个你想维护的 DSH profile。
+- `pnpm` 在 `PATH` 上，用于插件候选构建。
+- 本体候选需要满足候选自身 `engines.node` 的 Node，以及能配套使用的 `npm`。
+- 目标版本未缓存时需要网络或已热的包缓存。
+
+bundle 的 `engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`，无运行时依赖。
 
 ## 快速上手
 
 ```powershell
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
-dsh plugin --profile web add <path-to>\dsh-auto-upgrade-0.1.5-agent.4.tgz
+dsh plugin --profile web add <path-to>\dsh-auto-upgrade-<version>.tgz
 
-# 2) 技能目录里出现两个技能；扫描只读
+# 2) 扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
-# 3) 在隔离 home 里建候选并过闸门（生产不动）
+# 3) 在隔离 home 中构建并过闸门
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
-  -Profile web -Plugin clearai-dsh -Spec 0.6.0
+  -Profile web -Plugin <plugin-name> -Spec <exact-version>
+```
 
-# 4) 停宿主 → 预演 → 切换并写出 Postcheck attestation
+**本体**事务的默认完成链由 Supervisor 承担；单独执行 `Switch -Commit` 不是本体完成链：
+
+```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
-# 若切换时没有带 -Postcheck，可在 promoted 状态单独复验：
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Postcheck
-# 随后按平时方式启动宿主并确认服务正常
 
-# 5) 只有 passed 的健康证据存在时才能提交；或退回
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 `
+  -QueueRoot $env:DSH_HOME/auto-upgrade -TxnId <id> -Kind live -Profile <profile> -Start -Confirm
+```
+
+只有 `committed` 或显式隔离后的 `committed-degraded` 才算完成；`attention`、
+`rolled-back`、`failed` 都按失败报告。
+
+**插件**事务在 Verify 与 Postcheck 之后，由用户显式执行：
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Confirm -Postcheck
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id>
-
-# 6) Committed 后想回退：创建独立反向事务，再走 DryRun/Confirm/Postcheck/Commit
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeRevert.ps1 -TxnId <committed-id> -Confirm
 ```
 
-工具级 A/B 可用相对 fixture（`<FixtureRoot>/<scene>/<fixture>.json`，含 `tools` 与 `results`）
-在不调用模型的情况下生成报告；fixture 名拒绝目录穿越/绝对路径，`-FailOnVeto` 时回归以退出码 2
-失败。真实宿主路径由 `lib/host-probe.js` 创建 scoped agent 后执行工具，测试影子已用两个隔离
-`web` 宿主跑通 `markitdown`；fixture 入口仍作为确定性后备：
-
-```powershell
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeToolProbe.ps1 `
-  -PlanPath .\tool-plan.json -FixtureRoot .\tool-fixtures -OutPath .\tool-report.json -FailOnVeto
-```
-
-DSH 本体候选走同一条流水线，只需 `-TargetType Core`；当前只接受已证明的 global-npm
-`packageRoot` 闭包。在生产 profile 的 bundle 兼容前，请只在**隔离** prefix/home 中演练：
-
-```powershell
-$prefix = "$env:TEMP\au-core-runtime"
-$home   = "$env:TEMP\au-core-home"
-# 先把 0.2.2-rc.2 装进 $prefix，并建一个包含待测 bundle 的一次性 profile
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -Profile <canary-profile> -TargetType Core `
-  -Plugin '@deepseek-ai/dsh' -Spec 0.2.2-rc.3
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Confirm -Postcheck
-pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -DshHome $home `
-  -DshCommand "$prefix\dsh.cmd" -TxnId <core-txn> -Commit
-```
-
-本体验证器会拒绝任何跳过已部署 bundle 的候选。本机影子 `web` profile 在更早的切换前已停用
-`dsh-lit-search`、`dsh-secret-scrub`、`dsh-agent-teams-concourse`；这些包仍作为依赖保留，
-扫描会把它们标为 `not-deployed`，而不再误报运行时冲突。停用 `dsh-secret-scrub` 是影子
-环境的明确取舍，不是通用建议。
-
-切换**不会**替你停宿主：运行中的 DSH 握着文件句柄，先停它。`-Postcheck` 会在新的
-现役 profile 上临时启动宿主、探活后杀掉整棵进程树，并写出与 txn/live 身份绑定的机器
-attestation；随后仍需按平时方式启动宿主（本机用 `$DSH_HOME\DSH-Hidden-Launcher.vbs`）。
-Postcheck 失败会自动回滚；**没有 passed attestation 时 Commit 会拒绝**。切换过程中任何
-一步失败都会补偿回原状态，全程不删除——被换下的目录移进 `quarantine/`。回滚完成后，
-Restore / `-Rollback` 还会对恢复后的原版运行 `live-base` 探针；原版不健康时入口保持
-`ATTENTION`，不会把“目录已恢复”写成“生产可用”。探针会保存并恢复
-`settings.yaml` / `compatibility.json`，不把临时启动的运行期写入留在回滚现场。`dsh` 不在
-`PATH` 时给 Restore 传 `-DshCommand`。
-
-Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`：它以旧 committed 事务为来源创建
-新的 `kind=revert` 事务，不改写旧历史；当前新版会留在新事务的 quarantine 中作为 redo
-来源。该入口仍只属于人工 apply 技能，模型不能自行调用。
+切换不会替你停宿主；运行中的 DSH 握着文件句柄，先停正确的宿主。恢复使用
+`Restore-AutoUpgrade.ps1`；Committed 后回退使用 `Invoke-AutoUpgradeRevert.ps1`
+创建独立反向事务。
 
 ## 它怎么组成
 
-| 层 | 干什么 | 为什么在这一层 |
-|---|---|---|
-| **bundle** | 一条 `insert` 行 + 轻量技能注册器与执行器部署 | 像普通插件一样装、启、停、删干净 |
-| **skill** | 判定：兼容、安全、重叠、本地 fork；另有一个仅人工的执行闸门 | 每版都要重写的知识 |
-| **脚本** | 扫描、快照、闸门、提升、回滚 | 确定性、离线、零 token |
+| 层 | 职责 |
+|---|---|
+| **bundle** | 一条 `insert` 行、技能注册与执行器部署；像普通插件一样可装、可停、可删干净 |
+| **skill** | 判定：兼容、安全、重叠、本地 fork；另有一个仅人工的执行闸门 |
+| **脚本** | 确定性的扫描、快照、闸门、提升、回滚与证据 |
 
-注册器**不 import 任何 `@deepseek-ai/*`**，只通过 `inject: ["skills"]` 拿注册表。这是
-刻意的：帮忙的工具不能成为升级当天被版本闸门拒载的那一个。
+注册器不 import 任何 `@deepseek-ai/*`，只通过 `inject: ["skills"]` 拿注册表。帮忙的
+工具不能成为升级当天被版本闸门拒载的那一个。
 
-## 闸门到底看什么
+## 闸门与安全
 
-- `dsh --profile <p> --dump-default-config`：只合成 bundle 层，用户 patch 层坏了也挡
-  不住它。非零退出即失败；退出 0 还必须在**完整输出流**上产出非空、顶层为 YAML 序列的
-  内容，不能只验保留的尾部。`patch: entry … not found` 警告在全文计数，不会被忽略。
-- 每一条 `engines.dsh` 与 `@deepseek-ai/dsh-*` peer，都拿宿主实际发货的版本来比对。
-  **磁盘上找不到的 peer 记为「不可解析」而不是失败**——客户端包被编进 Web 客户端，
-  不存在不等于被移除。
-- 在 `--port 0` 上做隔离启动：用启动行打印的**完整 URL**（含一次性 token）在内存中探活；
-  带 token 时要求 HTTP 200 且出现 `__DSH_BOOT__`，无 token 的降级探针才保留 `401` 存活
-  语义。证据 URL 不保留 query token。日志增量读取、内存有界，整门有时间上限和清理预算。
-  `live-candidate` Postcheck 使用 `boot-web-v1` 宿主 RPC，并叠加 `tool-ab-v2` suite v6
-  工具证据；`live-base` 保持 v3（需要宿主 RPC 时为 v4）。legacy `tool-ab-v1` 仅保留只读
-  历史兼容，不能授权新的 core Commit；boot-only v3/v4 同样不能提交升级。
-- 每份 Verify 报告与事务都记录规范化的宿主身份摘要。Promote、Postcheck、Commit 会拒绝
-  不同宿主，因此“第二台宿主静默 skip 目标、但 HTTP 200”不足以授权提交。本体事务还会
-  分别记录验证时的 base 宿主与提升后的 promotion 宿主。
-- 事务记录 `targetKind=profile|core`。profile 的路径与指纹不变；core 路径指向 global-npm
-  的 `packageRoot`，其小型 manifest/ownership 向量避免每次身份检查都重算 12 万文件闭包。
-- 门禁前后各做一次候选形状复验；boot 期间改写 exact 目标或删除声明依赖的候选不能进入
-  verified/promote。
-- **没有声明 = `unknown/no-declaration`，不是缺陷**：记录在案但保持 hold。坏 range、
-  peer 无法解析、宿主版本未知同样是 `unknown`，但各有 kind 并进入待决队列，不再被
-  “无风险”文案掩盖。
-- `-NoBoot` 只用于排练：产生 `rehearsed`，永远不可提升；真实候选必须同时具备 dump +
-  boot 证据和写完的报告。
-- failed 事务若无法证明 live 仍是原 base，普通 Restore 会拒绝触碰生产。人工核验后可运行
-  `Restore-AutoUpgrade.ps1 -CloseFailed`，只把事务收敛为 `aborted`，不修改 live。
-  CLI 的 `changed` 表示所有已持久化变化（record/attestation/entry 等），不只代表生产
-  rename 是否发生。
-
-## 安全与降级
-
-- 扫描不改动 `$DSH_HOME/auto-upgrade/` 之外的任何东西（外加一个入口文件）。
-- 切换把现役 profile 移进 `quarantine/<txn>/original` 而不是删掉，并在第一次 rename
-  之前落恢复意图；回滚同样先落 `rolling-back` 意图和稳定 `discarded` 路径，双向崩溃
-  都可重放。
-- DryRun 不能与 `-Rollback/-Commit` 组合；每次只接受一个动作，冲突在加锁和写盘之前拒绝。
-- 一个外层 `$DSH_HOME` 同时只允许一个非终态事务；旧事务不能在新 owner 存在时继续 Commit/Rollback。
-- `Commit` 必须核验与当前 txn / live 身份、suite 和哈希匹配的 passed Postcheck attestation；
-  回滚还必须先有当前 `live-base` 健康决定，入口才可描述生产已恢复。
-- 候选与现役必须在同一卷上，切换才是原子的。
-- 注册器把执行器部署在包外，自更新时不会把「正在升级自己的那个东西」删掉。
-- **永不提供 UI**：所有配置都在会话里对模型说。
+- 配置闸门读取**完整** stdout 流，要求顶层 YAML 序列非空；超过捕获预算即 fail closed。
+  有界诊断 tail 绝不作为闸门输入。
+- 受管子进程以 suspended 方式创建，先 Assign 到 Job Object，再 Resume；子进程无法在
+  `CreateProcess` 与 Assign 之间逃逸。
+- 候选与现役必须在同一卷上。每次 rename 前重新证明 base/candidate/quarantine 所有权；
+  补偿只恢复已证明的原版。
+- Commit 必须有与当前事务、live 身份、suite 和文件哈希匹配的 passed attestation。
+  degraded 激活必须写 `committed-degraded` 且 failed bundle 集合一致。
+- Postcheck 启动 live 宿主，要求 `pluginInventory/list` 应答，并记录 `tool-ab-v2` suite
+  工具证据；boot-only 证据不能授权升级。
+- 活 owner 存在时，Supervisor lease 不能授权第二个 worker；陈旧 fencing token 在 adapter
+  产生任何副作用之前被拒绝。
+- Desktop prepare 与 resume 共用同一 preparation schema 和备份哈希。未获明确批准的
+  live patch 身份变化会在任何 mutation 之前以 `LIVE_IDENTITY_DRIFT` 拒绝。
+- 扫描不改动 `$DSH_HOME/auto-upgrade/` 之外的任何东西（外加一个入口文件）。证据保留
+  有界，活动或损坏事务期间暂停清理。
+- **永久不做 UI**：所有配置都在会话里对模型说。
 
 ## 已知边界
 
-- 插件一次只处理一个。DSH 本体升级已在测试影子 `web` 实测：`0.2.2-rc.2 → 0.2.2-rc.3`
-  切换，随后 `@changfenhuang/dsh-genui` 0.16.0 已在新 core 上提交；`dsh-tool-ocr` 0.1.3
-  被 boot 闸门拒绝并 abort。分批启用、失败隔离与子集降级已由
-  `FailurePolicy` / `LiveActivationClosure` 覆盖，默认切换路径仍是单次 boot。Desktop
-  应用更新与共享 Home 的混合版本运行仍不在范围内（M3）。
-- 本体提升只接受已证明的 global-npm `packageRoot` 闭包；portable-runtime/Desktop 形态在
-  闭包被证明前一律 fail-closed。Commit 在提升前使用 Verify 的 base 宿主身份，提升后使用
-  记录的 promotion 宿主身份；revert 没有 promotion 身份，由 Postcheck 绑定。
-- Postcheck 是 `boot-web-v1` 宿主 RPC 健康证据加 `tool-ab-v2` suite v6 工具证据：升级 Commit
-  要求 A/B 矩阵的 `sceneB` 指向本事务候选，因此 boot-only v3/v4 不能提交升级。它仍不等于
-  正常宿主完整功能或 Desktop 健康；回滚后的 `live-base` 也受同一限制。报告记录物理/健康/
-  总耗时，但把有界进程清理计入后，不硬性承诺 AC-4 的 10 秒目标。
-- Committed 后 Revert 依赖旧事务的 quarantine 仍存在且 live 未被后续事务接管；不会用 snapshot replay。
-- 功能回归由绑定事务候选的工具级 A/B 矩阵证明：宿主内 probe 启动真实 `dsh web`、创建
-  scoped agent、执行计划内工具后销毁；协议在第一次执行前选定，失败后绝不换协议重试。
-  无法证明的矩阵记为 invalid evidence，不是通过。
-- 仅支持 Windows；候选构建需要 `pnpm`，冷 store 时需要网络。
-- Verify 必须显式给出 `Plugin` 与 `Spec`；移动 dist-tag 与没有精确目标的 `SkipInstall`
-  不能成为可提升候选。
+- 插件一次处理一个；本体升级复用同一条事务管线。
+- 本体提升只接受已证明的 global-npm `packageRoot`；portable-runtime 与 Desktop 形态在
+  闭包可证明前一律 fail closed。
+- Postcheck 是宿主健康 + 工具 A/B，不等于完整功能或 Desktop 健康；报告记录物理/健康/
+  总耗时，但在有界清理后不硬性承诺 AC 的 10 秒目标。
+- Committed 后 Revert 依赖旧事务 quarantine 仍存在且 live 未被后续事务接管；不会用
+  snapshot replay。
+- M4 自更新与 automation 在接入生产 Switch 前仅属契约层；没有用户明确 Confirm，不创建
+  真实计划任务。
+- Desktop 应用更新始终由用户点击 Electron 完成；N9 验证了 prepare、resume 与 fake
+  adapter 契约，没有执行真实端到端 Desktop 事务。
+- 仅支持 Windows。候选构建需要 `pnpm`，冷 store 时需要网络。
 - 尚未发布到 npm：从 tarball 安装。
 
-## 作者与维护声明
+## 开发
 
-- **按版本区间的作者**
-  - `0.1.0` – `0.1.1-rc.3`：**DeepSeek-V4.1-Flash-1017**（AI 模型，通过 DeepSeek Harness 编码）。
-  - `0.1.1-rc.4` – 至今：**moonshotai-kimi-k3.1-pro**（规划与审查）、
-    **deepseek-v4.1-flash-1017**（执行与测试）。
-- **出品人 / 仓库管理员**：KEI.NEO（@neo805）—— 人类出品人，对本仓库内容负责。
-- **维护范围**：这是出品人的个人业余（Vibe Coding）项目。公开仅为分享，
-  **不对项目本身承诺任何源于外部需求的维护与更新**。
-- **协作政策**：本仓库**不开启 Issues，不接受 Pull Requests**。欢迎在 MIT 许可下 fork
-  后自由演进。
-- **免责**：软件按“现状”提供，无任何明示或默示担保（详见 LICENSE）。生产环境使用前
-  请自行评估。
+```powershell
+node --test "test/*.test.mjs"
+pwsh -File test/ps/Run-All.ps1
+```
+
+`Run-All.ps1` 为每个 PowerShell 测试文件提供超时、独立 stdout/stderr 捕获与进程树清理。
+真实 Electron、真实 scheduler 与生产 profile 切换仅显式 opt-in。
+
+协作、验证与发布规范见 [docs/COLLABORATION.md](docs/COLLABORATION.md)；产品需求与设计
+见 [docs/REQUIREMENTS.html](docs/REQUIREMENTS.html)、
+[docs/DEVELOPMENT-PLAN.md](docs/DEVELOPMENT-PLAN.md)、
+[docs/TECHNICAL-DESIGN.md](docs/TECHNICAL-DESIGN.md)。
 
 ## 致谢与许可
 
-MIT。候选事务的词汇（staged / quarantined / promoted / rolled back）沿用
+MIT。候选事务词汇（staged / quarantined / promoted / rolled back）沿用
 [@linxin666/dsh-doctor](https://github.com/zhu1090093659/dsh-web)（BSD-3-Clause），
-本项目用 PowerShell 重新实现；技能注册器的形态沿用官方
+本项目用 PowerShell 重新实现；技能注册器形态沿用官方
 `@deepseek-ai/dsh-skill-badge`（MIT）；`dsh-plugin-guide`、`dsh-plugin-check` 与
 `awesome-dsh-plugin-feed` 分别作为判定知识、注册表检查与更新源的参考。
-
-
-
-
-

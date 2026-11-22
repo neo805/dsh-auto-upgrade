@@ -1838,6 +1838,19 @@ function Get-AutoUpgradeRecoveryPlan {
     return [pscustomobject]@{ action = 'close-aborted'; reason = 'nothing was promoted, no candidate remains, and live is the verified base' }
 }
 
+function Save-RollbackRecord {
+    # Persistence failures are infrastructure failures, not a domain refusal to roll back.
+    # Attach a stable reason so the CLI catch does not have to infer it from message text.
+    param([Parameter(Mandatory = $true)]$Record)
+    try {
+        Save-Record -Record $Record
+    } catch {
+        $exception = [System.InvalidOperationException]::new("rollback state persistence failed: $($_.Exception.Message)")
+        $exception.Data['reasonCode'] = 'PERSISTENCE_FAILED'
+        throw $exception
+    }
+}
+
 function Invoke-RollbackTransaction {
     <#
     .SYNOPSIS  Undo a promotion, or discard a candidate that never went live.
@@ -1866,7 +1879,7 @@ function Invoke-RollbackTransaction {
                     Where-Object { -not [string]::IsNullOrWhiteSpace($_) }) -join '; '
         }
         Set-AutoUpgradeClosedUnverifiedOutcome -Record $Record
-        Save-Record -Record $Record
+        Save-RollbackRecord -Record $Record
         Add-JournalEntry -Path $JournalPath -Phase 'aborted' -Target $Record.txnId -Op 'rollback.close-failed' -Ok $false -Detail @{ reason = $plan.reason }
         return
     }
@@ -1882,14 +1895,14 @@ function Invoke-RollbackTransaction {
             }
             $Record.phase = 'aborted'
             Add-Step -Record $Record -Name 'abort'
-            Save-Record -Record $Record
+            Save-RollbackRecord -Record $Record
             Add-JournalEntry -Path $JournalPath -Phase 'aborted' -Target $Record.txnId -Op 'abort.discard' -Ok $true
             return
         }
         'close-aborted' {
             $Record.phase = 'aborted'
             Add-Step -Record $Record -Name 'abort'
-            Save-Record -Record $Record
+            Save-RollbackRecord -Record $Record
             Add-JournalEntry -Path $JournalPath -Phase 'aborted' -Target $Record.txnId -Op 'abort.no-candidate' -Ok $true
             return
         }
@@ -1900,13 +1913,13 @@ function Invoke-RollbackTransaction {
                 # of misclassifying the restored production path as "never displaced".
                 $Record.phase = 'rolling-back'
                 Add-Step -Record $Record -Name 'rollback-restore-intent'
-                Save-Record -Record $Record
+                Save-RollbackRecord -Record $Record
                 Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.restore-intent' -Ok $true
             }
             Move-Directory -From $Record.quarantinePath -To $Record.livePath
             $Record.phase = 'rolled-back'
             Add-Step -Record $Record -Name 'rollback-restore-original'
-            Save-Record -Record $Record
+            Save-RollbackRecord -Record $Record
             Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'rollback.restore-original' -Ok $true
             return
         }
@@ -1922,20 +1935,37 @@ function Invoke-RollbackTransaction {
                     $Record.discardedPath = $discarded
                 }
                 Add-Step -Record $Record -Name 'rollback-intent' -Fields @{ discarded = $discarded }
-                Save-Record -Record $Record
+                Save-RollbackRecord -Record $Record
                 Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.intent' -Ok $true -Detail @{ discarded = $discarded }
             } else {
                 # Older records may carry only a legacy timestamped discard path. Pin the
                 # path we are actually about to use so recovery does not have to guess.
                 if ($Record -is [System.Collections.IDictionary] -and -not $Record.Contains('discardedPath')) {
                     $Record['discardedPath'] = $discarded
-                    Save-Record -Record $Record
+                    Save-RollbackRecord -Record $Record
                 }
             }
 
             Move-Directory -From $Record.livePath -To $discarded
 
             try {
+                # The planner proved these identities before touching live. Re-read the
+                # quarantine after the first rename: another writer may have replaced it
+                # with foreign content in that window. Never promote bytes that this
+                # transaction did not itself quarantine. The discarded directory is the
+                # live tree we just moved and may since contain runtime-only writes; it is
+                # evidence, not a source, so it is deliberately not compared to the frozen
+                # candidate fingerprint here.
+                $targetKind = Get-AutoUpgradeRecordTargetKind -Record $Record
+                $baseFp = [string](Get-RecordField -Record $Record -Name 'baseManifestFingerprint')
+                $baseOwnershipFp = [string](Get-RecordField -Record $Record -Name 'baseOwnershipFingerprint')
+                $quarantineIdentity = Get-AutoUpgradeArtifactIdentitySnapshot -Path $Record.quarantinePath -TargetKind $targetKind
+                if ([string]::IsNullOrWhiteSpace($baseFp) -or
+                    [string]::IsNullOrWhiteSpace($baseOwnershipFp) -or
+                    [string]$quarantineIdentity.manifest -cne $baseFp -or
+                    [string]$quarantineIdentity.ownership -cne $baseOwnershipFp) {
+                    throw 'rollback identity recheck failed before the second rename; live, quarantine and discarded evidence were left for review'
+                }
                 Move-Directory -From $Record.quarantinePath -To $Record.livePath
             } catch {
                 $originalError = $_.Exception.Message
@@ -1959,7 +1989,7 @@ function Invoke-RollbackTransaction {
                 }
                 $persistenceError = $null
                 try {
-                    Save-Record -Record $Record
+                    Save-RollbackRecord -Record $Record
                     Add-JournalEntry -Path $JournalPath -Phase 'failed' -Target $Record.txnId -Op 'rollback.failed' -Ok $false -Detail @{ error = $Record.error }
                 } catch {
                     $persistenceError = $_.Exception.Message
@@ -1975,10 +2005,11 @@ function Invoke-RollbackTransaction {
             Add-Step -Record $Record -Name 'rollback-discard' -Fields @{ discarded = $discarded }
             Add-Step -Record $Record -Name 'rollback-restore'
             try {
-                Save-Record -Record $Record
+                Save-RollbackRecord -Record $Record
                 Add-JournalEntry -Path $JournalPath -Phase 'rolling-back' -Target $Record.txnId -Op 'rollback.discard' -Ok $true
                 Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'rollback.restore' -Ok $true
             } catch {
+                if ($null -ne $_.Exception.Data['reasonCode']) { throw }
                 throw "rollback restored production but state persistence failed: $($_.Exception.Message)"
             }
             return
@@ -1989,7 +2020,7 @@ function Invoke-RollbackTransaction {
             $Record.phase = 'rolled-back'
             $Record.error = $null
             Add-Step -Record $Record -Name 'rollback-close-interrupted'
-            Save-Record -Record $Record
+            Save-RollbackRecord -Record $Record
             Add-JournalEntry -Path $JournalPath -Phase 'rolled-back' -Target $Record.txnId -Op 'rollback.close-interrupted' -Ok $true
             return
         }
@@ -2025,7 +2056,9 @@ function Get-AutoUpgradeToolAbCommitProblems {
         return $problems.ToArray()
     }
     try {
-        $requireV2 = (Get-AutoUpgradeRecordTargetKind -Record $Record) -eq 'core'
+        $requireV2 = Test-AutoUpgradeToolAbV2Required `
+            -TargetKind ([string](Get-RecordField -Record $Record -Name 'targetKind')) `
+            -Target (Get-RecordField -Record $Record -Name 'target')
         $safe = ConvertTo-ToolProbeEvidence -Report $tool -RequireV2:$requireV2
     } catch {
         $problems.Add("verification report tool A/B matrix is invalid: $($_.Exception.Message)")
@@ -2106,7 +2139,12 @@ function Get-AutoUpgradeCommitPreflight {
                 foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
             } else {
                 $latestSuite = [string](Get-RecordField -Record $health.reference -Name 'suiteId')
-                $requiredSuite = if ($targetKind -eq 'core') { 'tool-ab-v2' } else { 'tool-ab-v1' }
+                $requiredSuite = if (Test-AutoUpgradeToolAbV2Required -TargetKind $targetKind `
+                        -Target (Get-RecordField -Record $Record -Name 'target')) {
+                    'tool-ab-v2'
+                } else {
+                    'tool-ab-v1'
+                }
                 if ($latestSuite -cne $requiredSuite) {
                     $evidenceOk = $false
                     $problem = "commit requires $requiredSuite pre-change A/B evidence; latest live-candidate attestation is '$latestSuite'"

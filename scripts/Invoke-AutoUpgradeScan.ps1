@@ -26,6 +26,17 @@
     Maximum time for each bundle-layer dump gate. A timeout is evidence in the report,
     not an unbounded wait.
 
+.PARAMETER OnlineBudgetMs
+    Overall wall-clock budget for the single bounded registry lookup pass. A package
+    that cannot be queried inside the remaining budget is reported as unavailable,
+    never as a fake success.
+
+.PARAMETER RegistryQuerier
+    Automation seam for the dist-tag transport, with the same signature the bounded
+    Registry adapter injects (`Registry`, `Uri`, `TimeoutMs`). Omitted, the scan uses a
+    millisecond-bounded HTTP GET; supplied, no network is touched, which is how tests
+    and offline replays exercise the rest of the online path.
+
 .EXAMPLE
     pwsh -File Invoke-AutoUpgradeScan.ps1 -Profiles web
 #>
@@ -37,6 +48,8 @@ param(
     [switch]$NoSnapshot,
     [string]$DshCommand,
     [ValidateRange(100, 600000)][int]$DumpTimeoutMs = 30000,
+    [ValidateRange(100, 600000)][int]$OnlineBudgetMs = 60000,
+    [scriptblock]$RegistryQuerier,
     [string]$OutputPath
 )
 
@@ -45,8 +58,8 @@ Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1')
 Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Gates.psm1')
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.Registry.psm1')
 
-$script:TagCache = @{}
 
 function Write-ScanResult {
     param([Parameter(Mandatory = $true)]$Value, [int]$Code = 0)
@@ -55,51 +68,43 @@ function Write-ScanResult {
     exit $result.Code
 }
 
-function Get-NpmDistTags {
-    param([Parameter(Mandatory = $true)][string]$Package)
 
-    if ($script:TagCache.ContainsKey($Package)) {
-        $cached = $script:TagCache[$Package]
-        return [pscustomobject]@{
-            tags             = $cached.tags
-            selectedRegistry = $cached.selectedRegistry
-            attempts         = @()
-            cacheHit         = $true
-        }
-    }
-    $encoded = $Package -replace '/', '%2F'
-    $registries = @(
-        @{ name = 'npmjs'; uri = "https://registry.npmjs.org/-/package/$encoded/dist-tags" },
-        @{ name = 'npmmirror'; uri = "https://registry.npmmirror.com/-/package/$encoded/dist-tags" }
+function Invoke-AutoUpgradeDistTagQuery {
+    param(
+        [Parameter(Mandatory = $true)][string]$Registry,
+        [Parameter(Mandatory = $true)][string]$Uri,
+        [Parameter(Mandatory = $true)][int]$TimeoutMs
     )
-    $attempts = [System.Collections.Generic.List[object]]::new()
-    foreach ($registry in $registries) {
-        $tags = $null
-        $ok = $false
-        try {
-            $tags = Invoke-RestMethod -Uri $registry.uri -TimeoutSec 8 -ErrorAction Stop
-            $ok = $null -ne $tags
-        } catch {
-            $tags = $null
-            $ok = $false
+
+    if ($TimeoutMs -lt 1) { throw "registry '$Registry' has no remaining query budget" }
+
+    # Invoke-RestMethod only accepts whole seconds, so a 1 ms remaining budget became a
+    # 1000 ms request that could succeed long after the global deadline. A cancellable
+    # HttpClient keeps the request bounded by the caller's millisecond budget, and a
+    # cancelled request is reported as a failed attempt, never as a tag answer.
+    $handler = [System.Net.Http.SocketsHttpHandler]::new()
+    $client = [System.Net.Http.HttpClient]::new($handler)
+    $client.Timeout = [System.Threading.Timeout]::InfiniteTimeSpan
+    $cts = [System.Threading.CancellationTokenSource]::new([TimeSpan]::FromMilliseconds($TimeoutMs))
+    try {
+        $response = $client.GetAsync($Uri, [System.Net.Http.HttpCompletionOption]::ResponseContentRead, $cts.Token).GetAwaiter().GetResult()
+        $body = $response.Content.ReadAsStringAsync($cts.Token).GetAwaiter().GetResult()
+        if (-not $response.IsSuccessStatusCode) {
+            throw "registry '$Registry' returned HTTP $([int]$response.StatusCode)"
         }
-        $attempts.Add([pscustomobject]@{ registry = [string]$registry.name; ok = $ok })
-        if ($ok) {
-            $selected = [pscustomobject]@{
-                tags             = $tags
-                selectedRegistry = [string]$registry.name
-                attempts         = @($attempts)
-                cacheHit         = $false
-            }
-            $script:TagCache[$Package] = $selected
-            return $selected
+        return ($body | ConvertFrom-Json -ErrorAction Stop)
+    } catch {
+        $cancelled = $false
+        $probe = $_.Exception
+        for ($depth = 0; $null -ne $probe -and $depth -lt 8; $depth++) {
+            if ($probe -is [System.OperationCanceledException]) { $cancelled = $true; break }
+            $probe = $probe.InnerException
         }
-    }
-    return [pscustomobject]@{
-        tags             = $null
-        selectedRegistry = $null
-        attempts         = @($attempts)
-        cacheHit         = $false
+        if ($cancelled) { throw "registry '$Registry' query exceeded its ${TimeoutMs} ms budget" }
+        throw
+    } finally {
+        $cts.Dispose()
+        $client.Dispose()
     }
 }
 
@@ -235,6 +240,39 @@ try {
     $scanned = 0
     $gatesOk = $true
 
+    # Read each profile's dependency list once, then perform exactly one bounded
+    # registry pass for every online package. This is what makes OnlineBudgetMs a
+    # global budget instead of a per-package timeout multiplied by package count.
+    $depsByProfile = @{}
+    $onlinePackages = [System.Collections.Generic.List[string]]::new()
+    if ($Online) { [void]$onlinePackages.Add('@deepseek-ai/dsh') }
+    foreach ($profileName in $profileList) {
+        $manifestPath = Join-Path $resolvedHome (Join-Path (Join-Path 'profiles' $profileName) 'package.json')
+        if (-not (Test-Path -LiteralPath $manifestPath)) { continue }
+        $profileDeps = @(Get-ProfileDependencies -DshHome $resolvedHome -Profile $profileName -Installation $dshInstallation)
+        $depsByProfile[$profileName] = $profileDeps
+        if (-not $Online) { continue }
+        foreach ($dep in $profileDeps) {
+            if ($dep.kind -ne 'npm' -or -not $dep.installed) { continue }
+            $depName = [string]$dep.name
+            if (-not $onlinePackages.Contains($depName)) { [void]$onlinePackages.Add($depName) }
+        }
+    }
+
+    $onlineRegistry = @{}
+    if ($Online -and $onlinePackages.Count -gt 0) {
+        $querier = if ($null -ne $RegistryQuerier) {
+            $RegistryQuerier
+        } else {
+            { param($RegistryName, $TargetUri, $TimeoutMs) Invoke-AutoUpgradeDistTagQuery -Registry $RegistryName -Uri $TargetUri -TimeoutMs $TimeoutMs }
+        }
+        $registryResults = @(Invoke-AutoUpgradeRegistryScan -Packages @($onlinePackages) -BudgetMs $OnlineBudgetMs `
+                -NowUtc { [DateTimeOffset]::UtcNow } -RegistryQuerier $querier)
+        foreach ($registryResult in $registryResults) {
+            $onlineRegistry[[string]$registryResult.package] = $registryResult
+        }
+    }
+
     foreach ($profileName in $profileList) {
         $profileDir = Join-Path $resolvedHome (Join-Path 'profiles' $profileName)
         $manifestPath = Join-Path $profileDir 'package.json'
@@ -244,7 +282,7 @@ try {
         $gateResult = Invoke-DumpGate -DshCommand $DshCommand -Profile $profileName -DshHome $resolvedHome -TimeoutMs $DumpTimeoutMs
         $gate = ConvertTo-GateEvidence -Gate $gateResult
         if (-not $gate.ok) { $gatesOk = $false }
-        $deps = @(Get-ProfileDependencies -DshHome $resolvedHome -Profile $profileName -Installation $dshInstallation)
+        $deps = @($depsByProfile[$profileName])
         $enriched = [System.Collections.Generic.List[object]]::new()
         $hostUnknownSeen = $false
 
@@ -254,16 +292,20 @@ try {
         foreach ($dep in $deps) {
             $compat = Test-PluginCompatibility -Dependency $dep -DshVersion $dsh.version
             $latest = $null
-            $updateAvailable = $false
+            # Unknown, not false: an unqueried registry or a non-registry source proves
+            # nothing about updates, so neither "update available" nor "up to date" applies.
+            $updateAvailable = $null
+            $pickedTag = $null
             $registryUnavailable = $false
 
             if ($Online -and $dep.kind -eq 'npm' -and $dep.installed) {
-                $tagsResult = Get-NpmDistTags -Package $dep.name
-                $tags = $tagsResult.tags
-                if ($null -eq $tags) {
+                $tagsResult = if ($onlineRegistry.ContainsKey([string]$dep.name)) { $onlineRegistry[[string]$dep.name] } else { $null }
+                $tags = if ($null -ne $tagsResult) { $tagsResult.tags } else { $null }
+                if ($null -eq $tags -or [bool]$tagsResult.registryUnavailable) {
                     $registryUnavailable = $true
                 } elseif ($tags.PSObject.Properties.Name -contains 'latest') {
                     $latest = [string]$tags.latest
+                    $pickedTag = 'latest'
                     if ($null -ne (ConvertTo-SemVer -Version $latest) -and $null -ne (ConvertTo-SemVer -Version $dep.installed)) {
                         $updateAvailable = (Compare-SemVer -Left $dep.installed -Right $latest) -lt 0
                     }
@@ -299,10 +341,12 @@ try {
             $evidenceReason = if ($evidenceStatus -eq 'conflict') { 'evidence-conflict' } else { $null }
             $unknownKind = if ($compat.PSObject.Properties.Name -contains 'unknownKind') { $compat.unknownKind } else { $null }
             $decision = switch ($compat.gate) {
-                'ok' { if ($updateAvailable) { 'upgrade-available' } else { 'hold' } }
+                'ok' { if ($updateAvailable -eq $true) { 'upgrade-available' } else { 'hold' } }
                 'version-mismatch' { 'pending' }
                 'broken' { 'pending' }
-                'unknown' { if ($unknownKind -eq 'no-declaration') { 'hold' } else { 'pending' } }
+                # A missing declaration is not "no update": nobody has yet said whether this
+                # range admits the running core, so it stays in the human-review queue.
+                'unknown' { 'pending' }
                 default { 'hold' }
             }
             if ($hostStatus -eq 'not-deployed') {
@@ -322,8 +366,10 @@ try {
                 engines         = $dep.engines
                 latest          = $latest
                 updateAvailable = $updateAvailable
-                selectionPolicy = 'npm-latest'
-                pickedTag       = 'latest'
+                # npm specs are resolved by the npm 'latest' dist-tag; git/file/tarball specs
+                # carry their own source identity, so claiming an npm policy would be a lie.
+                selectionPolicy = if ($dep.kind -eq 'npm') { 'npm-latest' } else { 'source-baseline' }
+                pickedTag       = $pickedTag
                 gate            = $compat.gate
                 unknownKind     = $unknownKind
                 reasons         = @($compat.reasons)
@@ -365,12 +411,14 @@ try {
                         reasonKind = $compat.gate
                         options    = @('等上游适配后重试', '开版本豁免并进候选实测（需证据）', '保持现状')
                     })
-            } elseif ($compat.gate -eq 'unknown' -and ($unknownKind -ne 'no-declaration' -or $hostStatus -eq 'skipped')) {
+            } elseif ($compat.gate -eq 'unknown') {
                 if ($unknownKind -eq 'host-unknown') {
                     $hostUnknownSeen = $true
                 } else {
                     $options = if ($hostStatus -eq 'skipped') {
                         @('按宿主跳过证据人工确认声明面', '保持现状，不做自动升级判定')
+                    } elseif ($unknownKind -eq 'no-declaration') {
+                        @('按源码/锁文件补齐兼容声明后再判定', '进候选实测（需证据）', '保持现状')
                     } elseif ($unknownKind -eq 'invalid-range') {
                         @('修正/确认兼容声明后再判定', '进候选实测（需证据）', '保持现状')
                     } else {
@@ -437,8 +485,8 @@ try {
 
     # Core update check (only when online; never on by default).
     if ($Online) {
-        $coreRegistry = Get-NpmDistTags -Package '@deepseek-ai/dsh'
-        $coreTags = $coreRegistry.tags
+        $coreRegistry = $onlineRegistry['@deepseek-ai/dsh']
+        $coreTags = if ($null -ne $coreRegistry) { $coreRegistry.tags } else { $null }
         $coreLatest = if ($null -ne $coreTags) { Get-HighestTagVersion -Tags $coreTags } else { $null }
         if ($null -eq $coreTags) {
             $pending.Add([ordered]@{
@@ -542,7 +590,7 @@ try {
         generatedAt        = $now
         mode               = 'scan'
         dsh                = [ordered]@{ version = $dsh.version; source = $dsh.source }
-        tooling            = [ordered]@{ git = $gitAvailable; online = [bool]$Online }
+        tooling            = [ordered]@{ git = $gitAvailable; online = [bool]$Online; onlineBudgetMs = if ($Online) { $OnlineBudgetMs } else { $null } }
         profiles           = $profilesResult
         pending            = @($pending)
         evidenceRoot       = '$DSH_HOME/auto-upgrade'

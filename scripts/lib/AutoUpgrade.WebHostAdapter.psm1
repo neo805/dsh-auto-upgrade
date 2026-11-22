@@ -208,6 +208,49 @@ function Test-WebHostAdapterOwnedHostProcess {
     return $false
 }
 
+function Stop-WebHostAdapterStaleOwnedHosts {
+    <#
+    .SYNOPSIS  Stop rollout-owned hosts left behind by an earlier adapter instance.
+    .DESCRIPTION  A worker can die between StartHost and StopHost. The registry is the durable
+                  record of such hosts, so a resumed worker must reclaim them before starting its
+                  own: otherwise every resume leaves another listener on the same profile. Only an
+                  entry whose pid, command line and start time still match is killed; anything else
+                  is dropped from the registry by the stop path without being touched.
+                  The supervisor profile lease guarantees that no second transaction is running a
+                  handler for this profile, so a live rollout-owned host here is a leftover.
+    #>
+    param([Parameter(Mandatory = $true)][string]$DshHome, [Parameter(Mandatory = $true)][string]$Profile)
+    $fullHome = [System.IO.Path]::GetFullPath($DshHome)
+    $targets = @(Read-WebHostAdapterOwnedHosts | Where-Object {
+            $entryHome = [string](Get-WebHostAdapterOptional -Object $_ -Name 'dshHome')
+            $entryProfile = [string](Get-WebHostAdapterOptional -Object $_ -Name 'profile')
+            if ([string]::IsNullOrWhiteSpace($entryHome) -or [string]::IsNullOrWhiteSpace($entryProfile)) { return $false }
+            if ($entryProfile -cne $Profile) { return $false }
+            $homeMatches = try {
+                [string]::Equals([System.IO.Path]::GetFullPath($entryHome), $fullHome, [System.StringComparison]::OrdinalIgnoreCase)
+            } catch { $false }
+            return ($homeMatches -and (Test-WebHostAdapterOwnedHostEntryLive -Entry $_))
+        })
+    $stopped = [System.Collections.Generic.List[object]]::new()
+    foreach ($entry in $targets) {
+        $processId = [int](Get-WebHostAdapterOptional -Object $entry -Name 'pid')
+        if ($processId -le 0 -or $processId -eq $PID) { continue }
+        try {
+            $process = Get-Process -Id $processId -ErrorAction Stop
+        } catch {
+            Remove-WebHostAdapterOwnedHost -ProcessId $processId
+            continue
+        }
+        $result = Stop-WebHostAdapterProcess -Process $process
+        $stopped.Add([pscustomobject]@{
+                pid   = $processId
+                ok    = [bool](Get-WebHostAdapterOptional -Object $result -Name 'ok')
+                error = [string](Get-WebHostAdapterOptional -Object $result -Name 'error')
+            })
+    }
+    return @($stopped)
+}
+
 function New-AutoUpgradeWebHostAdapter {
     <#
     .SYNOPSIS  Build the six callbacks consumed by Invoke-AutoUpgradeLiveStagedActivation.
@@ -252,6 +295,12 @@ function New-AutoUpgradeWebHostAdapter {
         if ([bool]$stopped.ok) {
             $state.Process = $null
             $state.Url = $null
+            # A previous worker of this profile may have died with its host still running.
+            foreach ($stale in @(AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterStaleOwnedHosts -DshHome $dshHomeFull -Profile $Profile)) {
+                if (-not [bool]$stale.ok) {
+                    return [pscustomobject]@{ ok = $false; pid = [int]$stale.pid; error = "leftover rollout host $($stale.pid) could not be stopped: $($stale.error)" }
+                }
+            }
         }
         return $stopped
     }.GetNewClosure()
@@ -273,6 +322,13 @@ function New-AutoUpgradeWebHostAdapter {
         if (-not [bool]$previousStop.ok) { return [pscustomobject]@{ ok = $false; pid = 0; error = [string]$previousStop.error } }
         $state.Process = $null
         $state.Url = $null
+        # A resumed worker starts with no in-memory process, but the registry still names the
+        # host its predecessor started. Reclaim those before listening on this profile again.
+        foreach ($stale in @(AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterStaleOwnedHosts -DshHome $dshHomeFull -Profile $Profile)) {
+            if (-not [bool]$stale.ok) {
+                return [pscustomobject]@{ ok = $false; pid = 0; error = "leftover rollout host $($stale.pid) could not be stopped: $($stale.error)" }
+            }
+        }
         Remove-Item -LiteralPath $state.Stdout, $state.Stderr -Force -ErrorAction SilentlyContinue
         $previousHome = $env:DSH_HOME
         $previousProfile = $env:DSH_PROFILE
@@ -380,11 +436,40 @@ function New-AutoUpgradeWebHostAdapter {
 
     $rollbackCore = {
         param($Context)
-        $null = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
-        $state.Process = $null
-        $state.Url = $null
+        $problems = [System.Collections.Generic.List[string]]::new()
+        $stopResult = $null
+        try {
+            $stopResult = AutoUpgrade.WebHostAdapter\Stop-WebHostAdapterProcess -Process $state.Process
+        } catch {
+            $problems.Add("stop failed: $($_.Exception.Message)")
+        }
+        $stopOk = AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $stopResult -Name 'ok'
+        if ($null -ne $stopResult -and ($null -eq $stopOk -or -not [bool]$stopOk)) {
+            $stopError = [string](AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $stopResult -Name 'error')
+            $problems.Add($(if ($stopError) { $stopError } else { 'stop did not report success' }))
+        }
+        if ($problems.Count -eq 0) {
+            $state.Process = $null
+            $state.Url = $null
+        }
         if ($state.HasPrevious) {
-            $null = AutoUpgrade.ProfileActivation\Restore-AutoUpgradeProfileActivationPatch -ProfilePath $targetProfile -PreviousText $state.PreviousText
+            try {
+                $restoreResult = AutoUpgrade.ProfileActivation\Restore-AutoUpgradeProfileActivationPatch -ProfilePath $targetProfile -PreviousText $state.PreviousText
+                if ($restoreResult -is [bool]) {
+                    if (-not $restoreResult) { $problems.Add('profile activation restore did not report success') }
+                } else {
+                    $restoreOk = AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $restoreResult -Name 'ok'
+                    if ($null -ne $restoreResult -and ($null -eq $restoreOk -or -not [bool]$restoreOk)) {
+                        $restoreError = [string](AutoUpgrade.WebHostAdapter\Get-WebHostAdapterOptional -Object $restoreResult -Name 'error')
+                        $problems.Add($(if ($restoreError) { $restoreError } else { 'profile activation restore did not report success' }))
+                    }
+                }
+            } catch {
+                $problems.Add("profile activation restore failed: $($_.Exception.Message)")
+            }
+        }
+        if ($problems.Count -gt 0) {
+            return [pscustomobject]@{ ok = $false; error = ($problems -join '; ') }
         }
         return [pscustomobject]@{ ok = $true }
     }.GetNewClosure()
@@ -429,4 +514,4 @@ function New-AutoUpgradeWebHostAdapter {
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree
+Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Stop-WebHostAdapterStaleOwnedHosts, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree

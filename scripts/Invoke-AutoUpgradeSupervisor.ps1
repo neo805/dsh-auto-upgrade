@@ -210,8 +210,53 @@ function Invoke-SupervisorWorker {
                 $journalPath = Join-Path (Split-Path -Parent (Split-Path -Parent ([string]$record.recordPath))) 'journal.jsonl'
                 $rollback = {
                     param($RollbackContext)
-                    $null = & $adapter.RollbackCore $RollbackContext
-                    Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+                    # A host that could not be rolled back must not reach the transaction: the
+                    # file-level rename would then hide the surviving host behind a "rolled back"
+                    # record. Each failure is returned, not thrown, so the caller keeps the
+                    # structured reason instead of a generic handler error.
+                    function Read-RollbackOk {
+                        param($Value)
+                        if ($null -eq $Value) { return $false }
+                        if ($Value -is [System.Collections.IDictionary]) {
+                            return ($Value.Contains('ok') -and [bool]$Value['ok'])
+                        }
+                        $property = $Value.PSObject.Properties['ok']
+                        return ($null -ne $property -and [bool]$property.Value)
+                    }
+                    function Read-RollbackError {
+                        param($Value)
+                        if ($null -eq $Value) { return '' }
+                        if ($Value -is [System.Collections.IDictionary]) {
+                            if ($Value.Contains('error')) { return [string]$Value['error'] }
+                            return ''
+                        }
+                        $property = $Value.PSObject.Properties['error']
+                        if ($null -ne $property) { return [string]$property.Value }
+                        return ''
+                    }
+                    $adapterResult = $null
+                    try {
+                        $adapterResult = & $adapter.RollbackCore $RollbackContext
+                    } catch {
+                        return [pscustomobject]@{
+                            ok = $false; stage = 'adapter'
+                            error = "host rollback failed: $($_.Exception.Message)"
+                        }
+                    }
+                    if (-not (Read-RollbackOk -Value $adapterResult)) {
+                        $detail = Read-RollbackError -Value $adapterResult
+                        if ([string]::IsNullOrWhiteSpace($detail)) { $detail = 'host rollback did not report success' }
+                        return [pscustomobject]@{ ok = $false; stage = 'adapter'; error = "host rollback failed: $detail" }
+                    }
+                    try {
+                        Invoke-RollbackTransaction -Record $record -JournalPath $journalPath
+                    } catch {
+                        return [pscustomobject]@{
+                            ok = $false; stage = 'transaction'
+                            error = "transaction rollback failed: $($_.Exception.Message)"
+                        }
+                    }
+                    [pscustomobject]@{ ok = $true; stage = 'complete' }
                 }.GetNewClosure()
                 $result = Invoke-AutoUpgradeLiveStagedActivation -ConfigText $configText -Bundles $bundles -BatchSize ([int]$policy.rollout.batchSize) `
                     -CommitEnabledSet $adapter.CommitEnabledSet -StopHost $adapter.StopHost -StartHost $adapter.StartHost `
