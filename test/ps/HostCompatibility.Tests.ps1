@@ -437,28 +437,27 @@ try {
     $parseErrors = $null
     $scanAst = [Management.Automation.Language.Parser]::ParseFile($scanScript, [ref]$tokens, [ref]$parseErrors)
     Assert-Equal 0 @($parseErrors).Count 'registry-ast: Scan script parses'
-    foreach ($functionName in @('Get-NpmDistTags', 'Get-HighestTagVersion')) {
-        $functionAst = $scanAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq $functionName }, $true)
-        Assert-True ($null -ne $functionAst) "registry-ast: $functionName exists"
-        if ($null -ne $functionAst) { . ([scriptblock]::Create($functionAst.Extent.Text)) }
-    }
+    $highestTagAst = $scanAst.Find({ param($node) $node -is [Management.Automation.Language.FunctionDefinitionAst] -and $node.Name -eq 'Get-HighestTagVersion' }, $true)
+    Assert-True ($null -ne $highestTagAst) 'registry-ast: Get-HighestTagVersion exists'
+    if ($null -ne $highestTagAst) { . ([scriptblock]::Create($highestTagAst.Extent.Text)) }
+    Import-Module (Join-Path $root 'scripts\lib\AutoUpgrade.Registry.psm1') -Force
     $script:RegistryCalls = [System.Collections.Generic.List[string]]::new()
     $script:RegistryHandler = $null
-    function Invoke-RestMethod {
-        [CmdletBinding()]
-        param([string]$Uri, [int]$TimeoutSec)
-        $script:RegistryCalls.Add($Uri)
+    $querier = {
+        param($Registry, $Uri, $TimeoutMs)
+        $script:RegistryCalls.Add([string]$Uri)
         return & $script:RegistryHandler $Uri
     }
+    $now = { [DateTimeOffset]'2026-11-23T00:00:00Z' }
 
-    $script:TagCache = @{}
     $script:RegistryCalls.Clear()
     $script:RegistryHandler = {
         param($Uri)
         if (([uri]$Uri).Host -eq 'registry.npmjs.org') { throw 'fixture npmjs unavailable' }
         return [pscustomobject]@{ latest = '1.2.3'; next = '2.0.0-beta.1' }
     }
-    $registry = Get-NpmDistTags -Package 'demo-plugin'
+    $registryRows = @(Invoke-AutoUpgradeRegistryScan -Packages @('demo-plugin', 'demo-plugin') -BudgetMs 10000 -NowUtc $now -RegistryQuerier $querier)
+    $registry = $registryRows[0]
     Assert-Equal 'npmmirror' $registry.selectedRegistry 'registry-fallback: mirror selected after npmjs failure'
     Assert-Equal 2 (Get-ItemCount $registry.attempts) 'registry-fallback: both attempts recorded'
     $attempt0 = Get-ItemAt $registry.attempts
@@ -469,26 +468,23 @@ try {
     Assert-Truthy $attempt1.ok 'registry-fallback: mirror success recorded'
     Assert-Equal '1.2.3' $registry.tags.latest 'registry-fallback: mirror tags returned'
     Assert-Equal 2 $script:RegistryCalls.Count 'registry-fallback: exactly two HTTP calls'
-    $registryCached = Get-NpmDistTags -Package 'demo-plugin'
-    Assert-Truthy $registryCached.cacheHit 'registry-cache: successful result is cached'
+    Assert-Truthy $registryRows[1].cacheHit 'registry-cache: successful result is cached within the bounded scan'
     Assert-Equal 2 $script:RegistryCalls.Count 'registry-cache: cache hit performs no HTTP call'
 
-    $script:TagCache = @{}
     $script:RegistryCalls.Clear()
     $script:RegistryHandler = {
         param($Uri)
         if (([uri]$Uri).Host -ne 'registry.npmjs.org') { throw 'mirror must not be called after primary success' }
         return [pscustomobject]@{ latest = '1.2.3'; next = '2.0.0-beta.1' }
     }
-    $primary = Get-NpmDistTags -Package 'demo-plugin'
+    $primary = @(Invoke-AutoUpgradeRegistryScan -Packages @('demo-plugin') -BudgetMs 10000 -NowUtc $now -RegistryQuerier $querier)[0]
     Assert-Equal 'npmjs' $primary.selectedRegistry 'registry-primary: npmjs success needs no mirror'
     Assert-Equal 1 (Get-ItemCount $primary.attempts) 'registry-primary: one attempt'
     Assert-Equal 1 $script:RegistryCalls.Count 'registry-primary: one HTTP call'
 
-    $script:TagCache = @{}
     $script:RegistryCalls.Clear()
     $script:RegistryHandler = { param($Uri) throw 'fixture registry unavailable' }
-    $unavailable = Get-NpmDistTags -Package 'demo-plugin'
+    $unavailable = @(Invoke-AutoUpgradeRegistryScan -Packages @('demo-plugin') -BudgetMs 10000 -NowUtc $now -RegistryQuerier $querier)[0]
     Assert-Equal $null $unavailable.tags 'registry-unavailable: all failures return no tags'
     Assert-Equal 2 (Get-ItemCount $unavailable.attempts) 'registry-unavailable: both failed attempts recorded'
     Assert-Equal 2 $script:RegistryCalls.Count 'registry-unavailable: both registries called'
@@ -497,8 +493,8 @@ try {
         if (([uri]$Uri).Host -eq 'registry.npmjs.org') { throw 'fixture npmjs still unavailable' }
         return [pscustomobject]@{ latest = '1.2.3'; next = '2.0.0-beta.1' }
     }
-    $recovered = Get-NpmDistTags -Package 'demo-plugin'
-    Assert-True (-not $recovered.cacheHit) 'registry-retry: failure was not cached'
+    $recovered = @(Invoke-AutoUpgradeRegistryScan -Packages @('demo-plugin') -BudgetMs 10000 -NowUtc $now -RegistryQuerier $querier)[0]
+    Assert-True (-not $recovered.cacheHit) 'registry-retry: a new bounded scan does not reuse an earlier failure'
     Assert-Equal 4 $script:RegistryCalls.Count 'registry-retry: recovery retries both registries'
     Assert-Equal '1.2.3' $recovered.tags.latest 'registry-retry: recovered mirror result returned'
     Assert-Equal 2 (Get-ItemCount $recovered.attempts) 'registry-retry: fresh attempts are recorded'
@@ -524,15 +520,18 @@ try {
     @'
 param([string]$ScanPath, [string]$HomeDir, [string]$DshCommand, [string]$Scenario, [string]$CallLog)
 $ErrorActionPreference = 'Stop'
-function Invoke-RestMethod {
-    [CmdletBinding()]
-    param([string]$Uri, [int]$TimeoutSec)
-    Add-Content -LiteralPath $CallLog -Value $Uri -Encoding utf8
+# The production transport is a millisecond-bounded HttpClient, so the old
+# `function Invoke-RestMethod` shim can no longer intercept it. Inject the fake at the
+# documented RegistryQuerier seam instead: same call log, same assertions, no network.
+$fakeQuerier = {
+    param($Registry, $Uri, $TimeoutMs)
+    Add-Content -LiteralPath $CallLog -Value "$Uri|$TimeoutMs" -Encoding utf8
     $hostName = ([uri]$Uri).Host
     if ($Scenario -eq 'all-fail') { throw "fixture $hostName unavailable" }
     if ($hostName -eq 'registry.npmjs.org') { throw 'fixture npmjs unavailable' }
     if ($hostName -ne 'registry.npmmirror.com') { throw "unexpected registry $hostName" }
     if ($Uri -match 'demo-plugin') {
+        if ($Scenario -eq 'no-update') { return [pscustomobject]@{ latest = '1.0.0'; next = '1.0.0' } }
         return [pscustomobject]@{ latest = '1.1.0'; next = '2.0.0-beta.1' }
     }
     if ($Scenario -eq 'prerelease-only') {
@@ -540,7 +539,7 @@ function Invoke-RestMethod {
     }
     return [pscustomobject]@{ latest = '0.2.3'; next = '0.4.0-beta.1'; rc = '0.3.0-rc.1' }
 }
-& $ScanPath -DshHome $HomeDir -Profiles demo -Online -NoSnapshot -DshCommand $DshCommand -DumpTimeoutMs 5000
+& $ScanPath -DshHome $HomeDir -Profiles demo -Online -NoSnapshot -DshCommand $DshCommand -DumpTimeoutMs 5000 -RegistryQuerier $fakeQuerier
 '@ | Set-Content -LiteralPath $registryDriver -Encoding utf8
 
     function Invoke-OnlineRegistryScenario {
@@ -578,6 +577,13 @@ function Invoke-RestMethod {
     Assert-Equal '1.1.0' $plugin.latest 'online-highest-tag: plugin still uses npm latest'
     Assert-Equal 'npm-latest' $plugin.selectionPolicy 'online-highest-tag: plugin policy differs explicitly from core'
     Assert-Equal 'latest' $plugin.pickedTag 'online-highest-tag: plugin picked tag is auditable'
+    Assert-Equal $true $plugin.updateAvailable 'N10: a checked newer latest is explicitly updateAvailable=true'
+
+    $onlineNoUpdate = Invoke-OnlineRegistryScenario 'no-update'
+    Assert-Equal 0 $onlineNoUpdate.Run.code 'N10: a checked current plugin completes normally'
+    $currentPlugin = Find-Dependency $onlineNoUpdate.Report 'demo-plugin'
+    Assert-Equal $false $currentPlugin.updateAvailable 'N10: a checked same-version latest is explicitly updateAvailable=false'
+    Assert-Equal 'latest' $currentPlugin.pickedTag 'N10: a checked no-update result still records the picked tag'
 
     $onlineFailure = Invoke-OnlineRegistryScenario 'all-fail'
     Assert-Equal 0 $onlineFailure.Run.code 'online-unavailable: scan completes with unavailable registry evidence'
@@ -588,6 +594,9 @@ function Invoke-RestMethod {
     Assert-Equal 'registry-unavailable' $failedCore.reasonKind 'online-unavailable: stable failure reasonKind'
     $failedPlugin = @($onlineFailure.Report.pending | Where-Object { $_.item -eq 'demo-plugin' -and $_.reasonKind -eq 'registry-unavailable' })[0]
     Assert-True ($null -ne $failedPlugin) 'online-unavailable: plugin registry failure also enters pending'
+    $failedDependency = Find-Dependency $onlineFailure.Report 'demo-plugin'
+    Assert-True ($null -eq $failedDependency.updateAvailable) 'N10: a failed registry check is updateAvailable=null, not false'
+    Assert-True ($null -eq $failedDependency.pickedTag) 'N10: a failed registry check cannot claim a picked tag'
 
     $onlinePrerelease = Invoke-OnlineRegistryScenario 'prerelease-only'
     Assert-Equal 0 $onlinePrerelease.Run.code 'online-prerelease-only: scan completes with prerelease-only core tags'

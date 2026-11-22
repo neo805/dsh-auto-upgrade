@@ -147,8 +147,12 @@ function New-AttestedHostScenario {
         New-Item -ItemType Directory -Force -Path $live, $candidate | Out-Null
         Set-Content -LiteralPath (Join-Path $live 'package.json') -Value '{"name":"base","version":"1.0.0"}' -Encoding utf8
         Set-Content -LiteralPath (Join-Path $candidate 'package.json') -Value '{"name":"candidate","version":"1.1.0"}' -Encoding utf8
+        # This fixture is a profile-shaped transaction with no target descriptor, so the
+        # production rule requires the legacy tool-ab-v1 suite; a v2 probe here would make
+        # Commit demand v1 while the attestation reports v2. Plugin/core shapes are covered
+        # by the N10 evidence suites.
         $toolEvidence = New-TestToolAbEvidence -DshHome $DshHome -LivePath $live -CandidatePath $candidate `
-            -Name "host-$Name" -HostIdentity ([string]$HostDescriptor.executable)
+            -Name "host-$Name" -HostIdentity ([string]$HostDescriptor.executable) -LegacyV1
     }
     $record = New-PromotedHostRecord -Name $Name -DshHome $DshHome -ToolEvidence $toolEvidence
     $reference = Write-HostAttestation -Record $record -DshHome $DshHome `
@@ -323,7 +327,8 @@ try {
             'evidence-normal: writer refuses v3 candidate evidence without an attempt binding'
         $normalReady = Get-AutoUpgradeReadiness -Action COMMIT -DshHome $normalHome -Record $normal.Record `
             -HostDescriptor $descriptorA -ApplyAuthorized $true
-        Assert-Equal 'ready' ([string]$normalReady.decision) 'evidence-normal: readiness accepts the attested host'
+        Assert-Equal 'ready' ([string]$normalReady.decision) `
+            "evidence-normal: readiness accepts the attested host (reason $([string]$normalReady.reasonCode), missing $(@($normalReady.missingEvidence) -join ','))"
         $foreignReady = Get-AutoUpgradeReadiness -Action COMMIT -DshHome $normalHome -Record $normal.Record `
             -HostDescriptor $descriptorB -ApplyAuthorized $true
         Assert-True ([string]$foreignReady.decision -ne 'ready') 'evidence-normal: readiness rejects a different current host'

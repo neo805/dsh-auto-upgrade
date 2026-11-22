@@ -67,31 +67,24 @@ try {
         $env:DSH_HOME = $oldDshHome
     }
 
-    # Staged activation is an execution mode, not a fifth action. It is only meaningful
-    # with -Postcheck and must be refused before any transaction lookup.
-    $stagedConflict = Invoke-Script @($scripts.switch.Path, '-DshHome', $tmp, '-TxnId', 'T-MISSING', '-Commit', '-StagedActivation')
-    Assert-Equal 3 $stagedConflict.code 'cli-staged: Commit plus StagedActivation is refused'
-    $stagedConflictJson = $stagedConflict.json | ConvertFrom-Json
-    Assert-Equal 'invalid-arguments' ([string]$stagedConflictJson.status) 'cli-staged: conflict is structured'
-    Assert-Match ([string]$stagedConflictJson.error) 'StagedActivation' 'cli-staged: error names the rejected option'
-    $stagedConfirm = Invoke-Script @($scripts.switch.Path, '-DshHome', $tmp, '-TxnId', 'T-MISSING', '-Confirm', '-StagedActivation')
-    Assert-Equal 3 $stagedConfirm.code 'cli-staged: Confirm without Postcheck is refused'
-    $stagedConfirmJson = $stagedConfirm.json | ConvertFrom-Json
-    Assert-Equal 'invalid-arguments' ([string]$stagedConfirmJson.status) 'cli-staged: Confirm rejection is structured'
-    Assert-Match ([string]$stagedConfirmJson.error) 'requires -Postcheck' 'cli-staged: Confirm rejection explains the requirement'
-    $stagedPostcheck = Invoke-Script @($scripts.switch.Path, '-DshHome', $tmp, '-TxnId', 'T-MISSING', '-Postcheck', '-StagedActivation')
-    Assert-Equal 1 $stagedPostcheck.code 'cli-staged: Postcheck plus StagedActivation reaches transaction lookup'
-
-    $profileTxDir = Join-Path $tmp 'auto-upgrade\tx'
-    New-Item -ItemType Directory -Force -Path $profileTxDir | Out-Null
-    Set-Content -LiteralPath (Join-Path $profileTxDir 'T-PROFILE.json') -Encoding utf8 -Value (@{
-            txnId = 'T-PROFILE'; profile = 'demo'; phase = 'promoted'; targetKind = 'profile'
-        } | ConvertTo-Json)
-    $stagedProfile = Invoke-Script @($scripts.switch.Path, '-DshHome', $tmp, '-TxnId', 'T-PROFILE', '-Postcheck', '-StagedActivation')
-    Assert-Equal 3 $stagedProfile.code 'cli-staged: profile transaction is refused before mutation'
-    $stagedProfileJson = $stagedProfile.json | ConvertFrom-Json
-    Assert-Equal 'invalid-arguments' ([string]$stagedProfileJson.status) 'cli-staged: profile rejection is structured'
-    Assert-Match ([string]$stagedProfileJson.error) 'core transactions' 'cli-staged: profile rejection explains core-only scope'
+    # N10.6: the retired overlay flag is no longer an accepted parameter, so every spelling
+    # fails at parameter binding before any lookup, lock or mutation. The test asserts the
+    # fail-closed shape (non-zero exit, no structured success, untouched home) instead of the
+    # old retirement envelope, which no longer exists.
+    foreach ($stagedArgs in @(
+            @('-Commit', '-StagedActivation'),
+            @('-Confirm', '-StagedActivation'),
+            @('-Postcheck', '-StagedActivation')
+        )) {
+        $stagedHome = Join-Path $tmp ("staged-$([guid]::NewGuid().ToString('N'))")
+        New-Item -ItemType Directory -Force -Path $stagedHome | Out-Null
+        Set-Content -LiteralPath (Join-Path $stagedHome 'sentinel.txt') -Value 'do-not-touch' -Encoding utf8
+        $staged = Invoke-Script (@($scripts.switch.Path, '-DshHome', $stagedHome, '-TxnId', 'T-MISSING') + $stagedArgs)
+        Assert-True ($staged.code -ne 0) "cli-staged: $($stagedArgs -join ' ') is not accepted"
+        Assert-Match ([string]$staged.text) 'StagedActivation' 'cli-staged: binding names the removed parameter'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $stagedHome 'auto-upgrade'))) "cli-staged: $($stagedArgs -join ' ') mutates nothing"
+        Assert-Equal 'do-not-touch' (Get-Content -LiteralPath (Join-Path $stagedHome 'sentinel.txt') -Raw).Trim() 'cli-staged: home files are untouched'
+    }
 
     # ------------------------------------------------------------ unreadable transaction is an unexpected fault
     $corruptHome = Join-Path $tmp 'corrupt-home'

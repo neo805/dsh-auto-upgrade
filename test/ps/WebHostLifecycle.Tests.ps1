@@ -245,7 +245,13 @@ try {
         'rollback: verified transaction journal binds the base bytes in quarantinePath'
     $rollbackJob = Invoke-ControlledCandidateJob -Name 'ROLLBACK' -Transaction $rollbackTransaction -ProfilePath $rollbackFixture.profilePath
     if ($null -ne $rollbackJob) {
-        Assert-Equal 'rolled-back' $rollbackJob.state 'rollback: baseline probe failure rolls back'
+        # N9.1: a baseline whose post-rollback probe still fails must never be reported
+        # as a successful rollback. The bytes may be restored, but the terminal state
+        # requires attention (or the more specific rollback-failed).
+        Assert-True (@('rollback-failed', 'attention') -contains [string]$rollbackJob.state) `
+            "rollback: failed baseline probe is not a successful rollback (state=$($rollbackJob.state))"
+        Assert-True (-not [string]::IsNullOrWhiteSpace([string]$rollbackJob.error)) `
+            'rollback: failed baseline probe retains an operator-facing error'
     }
     $rollbackVersion = (Get-Content -LiteralPath (Join-Path $rollbackCurrent 'package.json') -Raw | ConvertFrom-Json).version
     Assert-Equal '1.0.0-previous' $rollbackVersion 'rollback: journal-bound base core is restored, not only cordis.patch.yml'

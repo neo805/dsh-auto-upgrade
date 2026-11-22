@@ -34,7 +34,14 @@ test("every skill directory ships a SKILL.md with matching frontmatter name", as
 
 test("mutation boundary: only verify installs, and only into the candidate", async () => {
   const dir = `${pkgRoot}/scripts`;
-  for (const file of ["Invoke-AutoUpgradeScan.ps1", "Invoke-AutoUpgradeSwitch.ps1", "Restore-AutoUpgrade.ps1"]) {
+  for (const file of [
+    "Invoke-AutoUpgradeScan.ps1",
+    "Invoke-AutoUpgradeSwitch.ps1",
+    "Restore-AutoUpgrade.ps1",
+    "Invoke-AutoUpgradeContract.ps1",
+    "Invoke-AutoUpgradeAutomation.ps1",
+    "Invoke-AutoUpgradeInstallNew.ps1",
+  ]) {
     const text = await readFile(`${dir}/${file}`, "utf8");
     assert.doesNotMatch(text, /--ignore-scripts/, `${file} must not run a package install`);
     assert.doesNotMatch(text, /\b(?:pnpm|npm)\s+(?:install|add|i)\b/i, `${file} must not run a package install`);
@@ -42,6 +49,22 @@ test("mutation boundary: only verify installs, and only into the candidate", asy
   const verify = await readFile(`${dir}/Invoke-AutoUpgradeVerify.ps1`, "utf8");
   assert.match(verify, /\$candidateProfile/, "verify must keep the install rooted at the candidate profile");
   assert.match(verify, /'install',\s*'--ignore-scripts',\s*'--prefer-offline'/, "verify owns the candidate install");
+});
+
+test("N9 executor manifest publishes the contract, automation, policy and bounded registry surface", async () => {
+  const index = await readFile(`${pkgRoot}/lib/index.js`, "utf8");
+  for (const required of [
+    "Invoke-AutoUpgradeContract.ps1",
+    "Invoke-AutoUpgradeAutomation.ps1",
+    "Invoke-AutoUpgradeInstallNew.ps1",
+    "lib/AutoUpgrade.Registry.psm1",
+    "lib/AutoUpgrade.Policy.psm1",
+    "lib/AutoUpgrade.SelfUpdate.psm1",
+    "lib/AutoUpgrade.Automation.psm1",
+    "lib/AutoUpgrade.InstallNew.psm1",
+  ]) {
+    assert.ok(index.includes(`"${required}"`), `REQUIRED_SCRIPT_FILES is missing ${required}`);
+  }
 });
 
 test("packed artifact contains the runtime surface and no test/debug files", async () => {
@@ -70,6 +93,14 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     "scripts/Invoke-AutoUpgradeDesktopRehearse.ps1",
     "scripts/Invoke-AutoUpgradeDesktopPrepare.ps1",
     "scripts/Invoke-AutoUpgradeDesktopResume.ps1",
+    "scripts/Invoke-AutoUpgradeContract.ps1",
+    "scripts/Invoke-AutoUpgradeAutomation.ps1",
+    "scripts/Invoke-AutoUpgradeInstallNew.ps1",
+    "scripts/lib/AutoUpgrade.Registry.psm1",
+    "scripts/lib/AutoUpgrade.Policy.psm1",
+    "scripts/lib/AutoUpgrade.SelfUpdate.psm1",
+    "scripts/lib/AutoUpgrade.Automation.psm1",
+    "scripts/lib/AutoUpgrade.InstallNew.psm1",
     "lib/host-probe.js",
     "scripts/lib/AutoUpgrade.Core.psm1",
     "scripts/lib/AutoUpgrade.DependencyDrift.psm1",
@@ -98,6 +129,6 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
     assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
   }
-  assert.equal(pack.entryCount, 45, "packaged file count changed; update the reviewed baseline deliberately");
+  assert.equal(pack.entryCount, 53, "N9 adds eight reviewed executor files; any further package change needs explicit review");
 });
 

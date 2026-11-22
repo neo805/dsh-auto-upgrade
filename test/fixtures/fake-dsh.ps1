@@ -104,6 +104,14 @@ function Send-FakeBootResponse {
 }
 
 if ($Rest -contains '--dump-config' -and $Rest -notcontains '--dump-default-config') {
+    if ($env:FAKE_CONFIG_ENTRY_COUNT) {
+        $count = [int]$env:FAKE_CONFIG_ENTRY_COUNT
+        for ($index = 1; $index -le $count; $index++) {
+            Write-Output ("- id: entry-$index")
+            Write-Output ("  name: 'bundle-$index'")
+        }
+        exit 0
+    }
     if ($env:FAKE_CONFIG_TEXT) { Write-Output $env:FAKE_CONFIG_TEXT; exit 0 }
     Write-Output '- id: fake-row'
     Write-Output "  name: 'fake-bundle'"
@@ -175,8 +183,16 @@ if ($Rest -contains '--port') {
         if (-not [string]::IsNullOrWhiteSpace($stateHome) -and -not $env:FAKE_DAEMON_NO_INSTANCE) {
             $instances = Join-Path $stateHome (Join-Path $env:FAKE_DAEMON_BUNDLE 'instances')
             New-Item -ItemType Directory -Force -Path $instances | Out-Null
+            $proc = Get-Process -Id $PID
             Set-Content -LiteralPath (Join-Path $instances ("$PID.json")) -Encoding utf8 `
-                -Value ([ordered]@{ instanceId = "$PID"; pid = $PID; port = 0; lane = 'dsh' } | ConvertTo-Json -Compress)
+                -Value ([ordered]@{
+                    instanceId          = "$PID"
+                    pid                 = $PID
+                    port                = 0
+                    lane                = 'dsh'
+                    processStartTimeUtc = $proc.StartTime.ToUniversalTime().ToString('o')
+                    executable          = [string]$proc.Path
+                } | ConvertTo-Json -Compress)
         }
     }
     if ($env:FAKE_DAEMON_TOUCH) {

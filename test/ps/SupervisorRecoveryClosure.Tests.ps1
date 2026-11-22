@@ -141,7 +141,8 @@ try {
     Assert-Match $unknownJob.error '(?i)unknown|outcome|not-a-contract' 'unknown outcome: durable error describes the contract violation'
 
     # Controlled two-process lease race. A remains inside its old handler after its lease
-    # expires; B must take over, and A's late success must fail the fencing-token CAS.
+    # expires; a lease timeout alone must not admit B while A's process is still alive.
+    # The stale-token CAS itself is covered in-process by SupervisorQueue.Tests.ps1.
     $leaseRoot = Join-Path $tmp 'lease-queue'
     $leaseControl = Join-Path $tmp 'lease-control'
     New-Item -ItemType Directory -Force -Path $leaseRoot, $leaseControl | Out-Null
@@ -177,16 +178,16 @@ $null = Invoke-AutoUpgradeSupervisorStep -QueueRoot $QueueRoot -TxnId 'TXN-LEASE
         } catch {
             $leaseBError = $_.Exception.Message
         }
-        Assert-True ([string]::IsNullOrEmpty($leaseBError)) "lease: expired owner does not block takeover (error: $leaseBError)"
-        Assert-True (Test-Path -LiteralPath (Join-Path $leaseControl 'b-entered')) 'lease: owner B executed after lease expiry'
+        Assert-Match ([string]$leaseBError) '(?i)live worker process|lease|owner' 'lease: expired lease does not admit B while owner process A is alive'
+        Assert-True (-not (Test-Path -LiteralPath (Join-Path $leaseControl 'b-entered'))) 'lease: rejected owner B never executes its handler'
     } finally {
         Set-Content -LiteralPath (Join-Path $leaseControl 'release-a') -Value 'release'
         Wait-ClosureProcess -Process $leaseA -TimeoutMs 35000
     }
     $leaseJob = Read-ClosureJob -QueueRoot $leaseRoot -TxnId 'TXN-LEASE'
-    Assert-Equal 'owner-B' $leaseJob.workerId 'fencing: late owner A cannot overwrite the current worker'
-    Assert-Equal 'owner-B' $leaseJob.checkpoint 'fencing: late owner A result is rejected by expected-token/revision CAS'
-    Assert-Equal $false $leaseJob.terminal 'fencing: late owner A cannot turn B continuation into SUCCEEDED'
+    Assert-Equal 'owner-A' $leaseJob.workerId 'live owner: the surviving owner keeps the reservation'
+    Assert-Equal 'late-owner-A' $leaseJob.checkpoint 'live owner: A completes its own handler after the contender is refused'
+    Assert-Equal $true $leaseJob.terminal 'live owner: A reaches its terminal result without a concurrent successor'
 
     # Distinct transaction ids sharing one profile still share one real profile/core/host.
     # While A is inside its handler, B may wait or reject, but must never enter concurrently.

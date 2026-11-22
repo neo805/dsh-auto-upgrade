@@ -2,12 +2,19 @@
 # Dot-source after TestHarness.ps1 and AutoUpgrade.Core.psm1.
 
 function New-TestToolAbEvidence {
+    <#
+    .SYNOPSIS  Write a deterministic pre-change tool A/B report for a transaction.
+    .DESCRIPTION  Current production mints tool-ab-v2 for core and for every transaction that
+                  names a plugin, so the shared fixture defaults to v2. -LegacyV1 stays available
+                  for the read-only legacy paths that must keep accepting old receipts.
+    #>
     param(
         [Parameter(Mandatory = $true)][string]$DshHome,
         [Parameter(Mandatory = $true)][string]$LivePath,
         [Parameter(Mandatory = $true)][string]$CandidatePath,
         [Parameter(Mandatory = $true)][string]$Name,
-        [string]$HostIdentity = 'fixture-host'
+        [string]$HostIdentity = 'fixture-host',
+        [switch]$LegacyV1
     )
     $safeName = [regex]::Replace($Name, '[^A-Za-z0-9_.-]', '-')
     $path = Join-Path $DshHome "auto-upgrade\fixtures\$safeName-tool-ab.json"
@@ -17,26 +24,57 @@ function New-TestToolAbEvidence {
     $hostB = Get-ShortHash -Text "B|$HostIdentity" -Length 64
     $sceneA = [ordered]@{ hostIdentity = $hostA; candidateHash = $hashA }
     $sceneB = [ordered]@{ hostIdentity = $hostB; candidateHash = $hashB }
-    $report = [ordered]@{
-        schemaVersion = 1
-        kind = 'tool-ab-v1'
-        completed = $true
-        transport = 'deterministic-pre-change-fixture'
-        sceneA = $sceneA
-        sceneB = $sceneB
-        durationWarningMs = 1000
-        officialAbsorptionMap = [ordered]@{}
-        summary = [ordered]@{
-            total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
-            preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
+    $arguments = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
+    if ($LegacyV1) {
+        $report = [ordered]@{
+            schemaVersion = 1
+            kind = 'tool-ab-v1'
+            completed = $true
+            transport = 'deterministic-pre-change-fixture'
+            sceneA = $sceneA
+            sceneB = $sceneB
+            durationWarningMs = 1000
+            officialAbsorptionMap = [ordered]@{}
+            summary = [ordered]@{
+                total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
+                preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
+            }
+            probes = @([ordered]@{
+                    id = 'pre-change-smoke'; tool = 'alpha'; classification = 'pass'; veto = $false
+                    warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
+                    sceneA = $sceneA; sceneB = $sceneB
+                    arguments = $arguments
+                    request = $arguments
+                })
         }
-        probes = @([ordered]@{
-                id = 'pre-change-smoke'; tool = 'alpha'; classification = 'pass'; veto = $false
-                warningReasons = @(); fixture = 'safe.txt'; durationMsA = 1; durationMsB = 1
-                sceneA = $sceneA; sceneB = $sceneB
-                arguments = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
-                request = [ordered]@{ fixture = 'safe.txt'; mode = 'original' }
-            })
+    } else {
+        # v2 freezes recomputable A/B outcomes instead of the claim, so the report must be
+        # internally consistent: equal shapes, equal durations, and a derived 'pass'.
+        $report = [ordered]@{
+            schemaVersion = 2
+            kind = 'tool-ab-v2'
+            completed = $true
+            transport = 'deterministic-pre-change-fixture'
+            sceneA = $sceneA
+            sceneB = $sceneB
+            durationWarningMs = 1000
+            officialAbsorptionMap = [ordered]@{}
+            summary = [ordered]@{
+                total = 1; passed = $true; veto = $false; regressions = 0; warnings = 0
+                preExisting = 0; officialAbsorptions = 0; invalidEvidence = 0
+            }
+            probes = @([ordered]@{
+                    id = 'pre-change-smoke'; tool = 'alpha'; classification = 'pass'; veto = $false
+                    warningReasons = @(); fixture = 'safe.txt'
+                    sceneA = $sceneA; sceneB = $sceneB
+                    arguments = $arguments
+                    request = $arguments
+                    outcomes = [ordered]@{
+                        A = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                        B = [ordered]@{ ok = $true; error = $null; resultShape = '{value=String}'; durationMs = 1 }
+                    }
+                })
+        }
     }
     Write-TextAtomic -Path $path -Text ((ConvertTo-CanonicalJson -Value $report) + "`n")
     return [pscustomobject]@{
@@ -72,22 +110,24 @@ function Test-TestVerificationToolBinding {
     }
     if ($null -eq $probeValue -or $probeValue -is [string]) { return $false }
     if ([string]$hashValue -cne $ToolEvidence.Hash) { return $false }
-    return [string]$probeValue.kind -ceq 'tool-ab-v1' -and
+    return [string]$probeValue.kind -ceq [string]$ToolEvidence.Report.kind -and
         [string]$probeValue.sceneA.candidateHash -ceq $ToolEvidence.HashA -and
         [string]$probeValue.sceneB.candidateHash -ceq $ToolEvidence.HashB
 }
 
 function Assert-TestPostcheckToolEvidence {
-    param([string[]]$Arguments, $Run, [string]$Name)
+    param([string[]]$Arguments, $Run, [string]$Name, $ToolEvidence)
     if ($Run.code -ne 0 -or $Arguments -notcontains '-Postcheck') { return }
     $homeDir = Get-TestArgumentValue -Arguments $Arguments -Name '-DshHome'
     $txnId = Get-TestArgumentValue -Arguments $Arguments -Name '-TxnId'
     if ([string]::IsNullOrWhiteSpace($homeDir) -or [string]::IsNullOrWhiteSpace($txnId)) { return }
+    $expectedSuite = if ($null -ne $ToolEvidence) { [string]$ToolEvidence.Report.kind } else { 'tool-ab-v2' }
+    $expectedVersion = if ($expectedSuite -ceq 'tool-ab-v2') { 6 } else { 5 }
     $record = Read-TransactionRecord -Path (Join-Path $homeDir "auto-upgrade\tx\$txnId.json")
     $reference = @($record.attestations | Where-Object { [string]$_.scene -eq 'live-candidate' })[-1]
-    Assert-Equal 'tool-ab-v1' ([string]$reference.suiteId) "NEXT-STAGE: $Name persists tool-ab-v1 instead of boot-only evidence"
+    Assert-Equal $expectedSuite ([string]$reference.suiteId) "NEXT-STAGE: $Name persists $expectedSuite instead of boot-only evidence"
     $document = Get-JsonFile -Path $reference.path
-    Assert-Equal 5 ([int]$document.probeSuite.version) "NEXT-STAGE: $Name uses postcheck suite v5"
+    Assert-Equal $expectedVersion ([int]$document.probeSuite.version) "NEXT-STAGE: $Name uses postcheck suite v$expectedVersion"
 }
 
 function Invoke-ToolEvidenceScript {
@@ -139,6 +179,6 @@ function Invoke-ToolEvidenceScript {
                 "NEXT-STAGE: $Name binds the exact pre-change A/B report during Verify"
         }
     }
-    Assert-TestPostcheckToolEvidence -Arguments $Arguments -Run $run -Name $Name
+    Assert-TestPostcheckToolEvidence -Arguments $Arguments -Run $run -Name $Name -ToolEvidence $ToolEvidence
     return $run
 }

@@ -165,11 +165,11 @@ try {
     Assert-Equal 'postcheck' $att.type 'evidence: attestation type is postcheck'
     Assert-Equal 'passed' $att.status 'evidence: attestation status is passed'
     Assert-Equal 'live-candidate' $att.scene 'evidence: attestation scene is live-candidate'
-    Assert-Equal 'tool-ab-v1' $att.suiteId 'NEXT-STAGE: acceptance attestation suite is tool-ab-v1, not boot-only'
+    Assert-Equal 'tool-ab-v2' $att.suiteId 'NEXT-STAGE: acceptance attestation suite is tool-ab-v2, not boot-only'
     Assert-True (Test-Path -LiteralPath $att.path) 'evidence: attestation file exists'
     Assert-Equal (Get-FileHashHex -Path $att.path) $att.sha256 'evidence: attestation hash matches the file'
     $attDoc = Get-JsonFile -Path $att.path
-    Assert-Equal 5 ([int]$attDoc.probeSuite.version) 'NEXT-STAGE: new acceptance attestation uses tool-A/B-aware suite v5'
+    Assert-Equal 6 ([int]$attDoc.probeSuite.version) 'NEXT-STAGE: new acceptance attestation uses tool-A/B-aware suite v6'
     Assert-Equal 'passed' ([string]$attDoc.result.hostProbeStatus) 'evidence: attestation binds the host RPC probe'
     Assert-Equal $pj.txnId ([string]$attDoc.txnId) 'evidence: attestation is bound to the transaction'
     Assert-Equal 'demo' ([string]$attDoc.profile) 'evidence: attestation is bound to the profile'

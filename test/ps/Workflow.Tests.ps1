@@ -562,7 +562,7 @@ try {
         Assert-True ([bool]$pj12.changed) 'postcheck-entry: persisted attestation is reported as changed'
         $record12 = Read-TransactionRecord -Path (Join-Path $fixtureHome "auto-upgrade\tx\$($vj12.txnId).json")
         $reference12 = @($record12.attestations | Where-Object { [string]$_.scene -eq 'live-candidate' })[-1]
-        Assert-Equal 'tool-ab-v1' ([string]$reference12.suiteId) 'NEXT-STAGE: postcheck-entry persists tool-ab-v1 before reporting the entry error'
+        Assert-Equal 'tool-ab-v2' ([string]$reference12.suiteId) 'NEXT-STAGE: postcheck-entry persists tool-ab-v2 before reporting the entry error'
         Assert-Match $pj12.next 'Restore-AutoUpgrade\.ps1' 'postcheck-entry: recovery guidance is preserved'
 
         $closeHome = Join-Path $tmp 'close-failed-home'

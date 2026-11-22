@@ -1,5 +1,5 @@
 # ASCII-only. Verifies the Desktop prepare manifest: rehearsal-plan consumption, full
-# pre-upgrade disable set (orchestrator stays enabled), enable batches, backups with hashes,
+# pre-upgrade disable set (including the orchestrator), enable batches, backups with hashes,
 # reminder output and fail-closed inputs. It never calls the Electron plugin manager.
 $ErrorActionPreference = 'Stop'
 Set-StrictMode -Version Latest
@@ -80,12 +80,13 @@ Assert-Equal '0.2.2-rc.3' $pending.targetCoreVersion 'manifest carries the targe
 $disableNames = @($pending.disable | ForEach-Object { $_.name })
 Assert-True ($disableNames -contains 'alpha-plugin') 'enabled bundles are disabled before the upgrade'
 Assert-True ($disableNames -contains 'incompat-plugin') 'incompatible bundle is disabled'
-Assert-True (-not ($disableNames -contains 'dsh-auto-upgrade')) 'orchestrator stays enabled for the resume session'
+Assert-True ($disableNames -contains 'dsh-auto-upgrade') 'N10: the orchestrator is included in the full pre-upgrade disable set'
+Assert-True (-not [bool]$pending.orchestratorStaysEnabled) 'N10: the DTO cannot claim that the orchestrator stays enabled'
 Assert-True (-not ($disableNames -contains '@deepseek-ai/dsh-base')) 'platform keep-list is never disabled'
 Assert-Equal 2 @($pending.enableBatches).Count 'batches sized by BatchSize'
 $flatten = @($pending.enableBatches | ForEach-Object { $_.bundles })
 Assert-Equal 3 $flatten.Count 'all rehearsed enable bundles appear in batches'
-Assert-Equal 'dsh-auto-upgrade' $flatten[-1] 'orchestrator is enabled last'
+Assert-True ($flatten -contains 'dsh-auto-upgrade') 'N10: the orchestrator has an external-resume restore batch without relying on a special lifetime exemption'
 Assert-Equal 'auto-upgrade-skill' $pending.entryIds.'dsh-auto-upgrade' 'entry ids are mapped from the rehearsal dump'
 Assert-Equal '1.0.0' $pending.pluginVersions.'alpha-plugin' 'manifest pins the rehearsed plugin versions'
 Assert-Equal '0.1.5-rc.1' $pending.pluginVersions.'dsh-auto-upgrade' 'manifest pins the orchestrator version'

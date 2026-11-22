@@ -25,10 +25,10 @@ $fixtureHome = Join-Path $tmp 'home'
 $profileDir = Join-Path $fixtureHome 'profiles\demo'
 $recordedHome = Join-Path $tmp 'dump-home.txt'
 New-Item -ItemType Directory -Force -Path $profileDir | Out-Null
-$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable","range-plugin":">=1.0.0 <2.0.0 || >=3.0.0","secret-spec":"git+https://example.invalid/private.git?sessionToken=dummy-scan-session"}}'
+$manifest = '{"name":"demo","dependencies":{"bad-range":"1.0.0","undeclared":"1.0.0","missing-peer":"1.0.0","custom-tag":"stable","range-plugin":">=1.0.0 <2.0.0 || >=3.0.0","git-plugin":"git+https://example.invalid/repo.git#v1.0.0","file-plugin":"file:./local-plugin","secret-spec":"git+https://example.invalid/private.git?sessionToken=dummy-scan-session"}}'
 Set-Content -Path (Join-Path $profileDir 'package.json') -Value $manifest -Encoding utf8
 Set-Content -Path (Join-Path $profileDir 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
-foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag', 'range-plugin')) {
+foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag', 'range-plugin', 'git-plugin', 'file-plugin')) {
     $pkgDir = Join-Path $profileDir "node_modules\$pkg"
     New-Item -ItemType Directory -Force -Path $pkgDir | Out-Null
     $packageJson = if ($pkg -eq 'bad-range') {
@@ -38,7 +38,7 @@ foreach ($pkg in @('bad-range', 'undeclared', 'missing-peer', 'custom-tag', 'ran
     } elseif ($pkg -eq 'range-plugin') {
         '{"name":"range-plugin","version":"1.5.0"}'
     } else {
-        '{"name":"undeclared","version":"1.0.0"}'
+        @{ name = $pkg; version = '1.0.0' } | ConvertTo-Json -Compress
     }
     Set-Content -Path (Join-Path $pkgDir 'package.json') -Value $packageJson -Encoding utf8
 }
@@ -82,12 +82,23 @@ try {
     Assert-Equal 'invalid-range' $badRange.unknownKind 'scan: malformed range is classified as invalid-range'
     Assert-Equal 'pending' $badRange.decision 'scan: malformed range needs evidence'
     Assert-Equal 'no-declaration' $undeclared.unknownKind 'scan: missing declaration is classified separately'
-    Assert-Equal 'hold' $undeclared.decision 'scan: undeclared stays hold'
+    Assert-Equal 'pending' $undeclared.decision 'N10: undeclared stays pending for human review instead of masquerading as no update'
+    Assert-True ($null -eq $undeclared.updateAvailable) 'N10: undeclared update availability is unknown, not false'
+    $unchecked = $deps | Where-Object { $_.name -eq 'range-plugin' }
+    Assert-True ($null -eq $unchecked.updateAvailable) 'N10: an offline npm update check is null, not a proven absence of updates'
+    Assert-True ($null -eq $unchecked.pickedTag) 'N10: no tag is claimed when the registry was not queried'
+    Assert-Equal 'npm-latest' $unchecked.selectionPolicy 'N10: the intended npm selection policy remains auditable while unchecked'
+    foreach ($sourceName in @('git-plugin', 'file-plugin')) {
+        $sourceDependency = $deps | Where-Object { $_.name -eq $sourceName }
+        Assert-True ($null -eq $sourceDependency.updateAvailable) "N10: $sourceName has no registry update verdict"
+        Assert-True ($null -eq $sourceDependency.pickedTag) "N10: $sourceName cannot claim an npm pickedTag"
+        Assert-Equal 'source-baseline' $sourceDependency.selectionPolicy "N10: $sourceName names source identity, not npm-latest"
+    }
     Assert-Equal 'peer-unresolved' $missingPeer.unknownKind 'scan: missing peer is classified as peer-unresolved'
     Assert-Equal 'pending' $missingPeer.decision 'scan: unresolved peer needs evidence'
     Assert-True (@($report.pending | Where-Object { $_.reasonKind -eq 'invalid-range' }).Count -eq 1) 'scan: invalid range enters pending'
     Assert-True (@($report.pending | Where-Object { $_.reasonKind -eq 'peer-unresolved' }).Count -eq 1) 'scan: unresolved peer enters pending'
-    Assert-True (@($report.pending | Where-Object { $_.item -like '*undeclared' }).Count -eq 0) 'scan: undeclared alone is not queued'
+    Assert-True (@($report.pending | Where-Object { $_.item -like '*undeclared' }).Count -eq 1) 'N10: undeclared alone is queued for human review'
     Assert-True (Test-Path -LiteralPath $recordedHome) 'scan: dump gate recorded DSH_HOME'
     $observedHome = if (Test-Path -LiteralPath $recordedHome) { (Get-Content -LiteralPath $recordedHome -Raw).Trim() } else { $null }
     Assert-Equal ([System.IO.Path]::GetFullPath($fixtureHome)) ([System.IO.Path]::GetFullPath($observedHome)) 'scan: dump gate uses explicit home'
