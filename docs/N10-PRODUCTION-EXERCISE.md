@@ -10,6 +10,8 @@
 4. 每个目标独立 txn、独立 candidate hash、独立终态；不能用一个 Core 的通过结果替代第三方插件结果。
 5. 取得 rc.5 包后，逐版阅读 rc.3→rc.4→rc.5 的升级指南与兼容性变化。当前 rc.3 文档不能预测 rc.5。
 6. rc.5 使用显式精确 spec；不把单次演练扩成全局 prerelease 自动升级策略。
+7. 先物化运行时副本：`pwsh -File <profile>/node_modules/dsh-auto-upgrade/scripts/Install-AutoUpgradeRuntime.ps1 -DshHome <home> -Force`，再用 `-Check`（exit 0）或 Scan 的 `deployment-scripts-stale` 待办确认真的是当前版本。`dsh plugin add` 不会创建 `$DSH_HOME/auto-upgrade/scripts`；陈旧副本不物化就会用旧闸门升新 core（实战已经踩过）。
+8. 提升前宿主必须停。承载当前会话的宿主握着 profile 文件句柄，不能在自己的会话里完成 promote；先在独立会话停宿主，再让 Supervisor 负责停/起与 live 证据。
 
 ## 1. 只读 Online Scan
 
@@ -41,6 +43,11 @@
 - Switch DryRun→Confirm Postcheck 后，必须继续 Supervisor `-Kind live -Start -Confirm`，完成 baseline→每批最多 5 个→final→live evidence→Commit。
 - 仅 `committed` 或符合隔离条件的 `committed-degraded` 可算完成；`attention / rolled-back / failed` 均按失败处理。
 - 记录 Core 版本、profile/host identity、Supervisor owner/fencing、每批结果、final probe、Commit 证据和当前进程现场。RPC `ok=true` 不是唯一证据。
+- boot 失败先读归因：`gate.boot.failingEntries` + `refusalClass` 点名了条目时，按失败族 F14
+  处理（运行时契约白名单 `BUNDLE_REFUSED_CONTRACT` / 声明面 `BUNDLE_REFUSED_DECLARATION`）。
+  Core Verify 默认已自动用一次 bundle 隔离重试（`coreIsolation.mode=auto`），报告
+  `nextActions` 的第一条就是“隔离并继续”；**不要**把点名拒载读成“新型失败”然后挂起升级，
+  也不要改插件白名单或把 core 降回旧版本。只有 `failingEntries` 为空时才转人工归因。
 
 ## 4. 失败与恢复
 

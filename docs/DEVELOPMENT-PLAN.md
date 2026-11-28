@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.6`（N10 目标版本，已施工）。
-> N9 已完成代码、测试、打包与 Web 影子验收；历史全量为 Node 38/38、`PASS: 87 test file(s)`。真实 Desktop、真实 scheduler、真实生产升级仍未执行。
-> 当前阶段：**N10.1–N10.6 已施工完成、先行测试转绿；N10.7 全量回归已通过（`PASS: 92 test file(s)`、Node 38/38）并完成隔离 Web 发布候选安装验证；N10.8 的 Web 优先 DSH 0.2.2-rc.5 实战待用户触发**。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前基线：`0.1.5-agent.7`（N10 收尾 + rc.5 实战首轮修复，已施工待全量回归）。
+> N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
+> 当前阶段：**N10.8 的首次 Web 优先 rc.5 实战已执行并中止（`dsh-effort-router` 运行时契约拒载未被归因）；N10.9 针对该实战暴露的四类缺陷已施工：boot 失败归因、隔离默认与 `nextActions`、部署副本物化与漂移硬拒、`failed` 终态收敛**。剩余步骤是 N10.9 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -65,6 +65,24 @@
 
 - **技术路线：** 按 `docs/N10-PRODUCTION-EXERCISE.md` 执行。N10.7 全绿后，先只读 Online Scan；逐插件独立 candidate→Verify→Switch prepare/postcheck→Commit。Web Core 显式 `-Spec 0.2.2-rc.5`，必须 real boot→Supervisor→committed，`-NoBoot` 无效；取得 rc.5 候选后逐版阅读 rc.3→rc.4→rc.5 迁移指南。第三方插件逐台/逐项升级，失败独立回滚。
 - **验收目标：** 每个 live 升级有 txn、live target、终端状态、journal 和当前安装版本证据；失败不会阻止其他独立项。Desktop 仅在 Web 通过后由用户另行批准并点击应用更新，包外 Resume 含自身全禁用；本轮不借实战开放全局 prerelease 自动升级。
+
+### N10.9 rc.5 实战首轮修复（2026-11-29）
+
+实战在 core 候选 boot 阶段中止：`dsh-effort-router` 的运行时契约白名单（只认到 rc.3）主动
+Refusing to load，而本插件把 `did not activate` 只存成短语，报告里既没有插件名也没有原因；
+安装器也没物化运行时脚本副本，缺了 `-IsolateBundles`；`failed` 事务还被当成活事务。
+
+- **技术路线：** ① `AutoUpgrade.Gates` 解析宿主激活诊断 → `failingEntries`/`refusalClass`/
+  `activationDiagnostics`/`reasonCode`；② `AutoUpgrade.Isolation` 判定可归因失败并生成
+  优先级 `nextActions`，Core Verify 默认自动回退一次 bundle 隔离（`-NoAutoIsolate` 关闭）；
+  ③ `Install-AutoUpgradeRuntime.ps1` 物化 + `.scripts-version` 标记，陈旧副本
+  `DEPLOYED_SCRIPTS_STALE` 硬拒，Scan 报 `deployment-scripts-stale`；④ `failed` 退出 active
+  计算，改报 `failed-transaction-unconverged` 与三条收敛选项。失败族补 F14，README 与两个
+  skill 补“先物化运行时副本”“停宿主是提升前置”“点名拒载=隔离并继续”。
+- **验收目标：** `BootAttribution.Next`(32)、`BootIsolation.Next`(37)、
+  `DeploymentRuntime.Next`(44)、`FailedTerminal.Next`(13) 全绿且改动前为红；Gates 87、
+  HostCompatibility 230 不回归；全量 `Run-All` 与 Node 不减少分母。仍未做：把“停宿主→提升→
+  起宿主”移进分离 Supervisor（N11）、插件自举生产接线（N11）。
 
 ## N10 之后的路线（先讨论技术方案，再各自测试先行）
 
@@ -203,3 +221,4 @@
 - Web 影子：隔离 profile `webaccept-n9` 从 N9 tarball 安装 `0.1.5-agent.4`；真实 DSH Web gateway 会话的 skill catalog 含 `dsh-auto-upgrade`，安装 SKILL.md 与 workspace 源哈希一致；未安装、升级或修改真实 profile。
 - 首次完整 PowerShell 套件的 3 个失败均已修复；修复后在最终代码上重跑完整套件，结果为 `PASS: 87 test file(s)`。最终 tarball 重新打包为 53 entries，并在隔离 `webaccept-n9` 中强制安装；安装副本的 SKILL.md 哈希与工作区一致，最终包可启动 Web 影子并返回 HTTP 200。
 - 未做的真实验收：真实 Desktop Electron 完整事务、真实 scheduler 创建/重建、真实生产升级。真实宿主测试仍只能显式 opt-in。
+

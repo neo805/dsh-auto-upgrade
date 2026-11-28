@@ -323,6 +323,115 @@ function Invoke-AutoUpgradeStagedActivation {
     }
 }
 
+function Get-AutoUpgradeIsolationEvidenceField {
+    param([AllowNull()]$Value, [Parameter(Mandatory = $true)][string]$Name)
+    if ($null -eq $Value) { return $null }
+    if ($Value -is [System.Collections.IDictionary]) {
+        if ($Value.Contains($Name)) { return $Value[$Name] }
+        return $null
+    }
+    $property = $Value.PSObject.Properties[$Name]
+    if ($null -ne $property) { return $property.Value }
+    return $null
+}
+
+function Get-AutoUpgradeIsolationDecision {
+    <#
+    .SYNOPSIS  Decide whether a failed boot is worth isolating, and name the cause.
+    .DESCRIPTION  Isolation costs one boot per batch, so it must be evidence-driven: only a
+                  failure whose dead entries the host named is a candidate. A timeout, a
+                  missing marker or a generic crash has no bundle to disable, and isolating
+                  it would hide a real candidate defect behind a quietly disabled plugin.
+    #>
+    param(
+        [AllowNull()]$BootGate,
+        [switch]$AlreadyIsolated
+    )
+    $ok = Get-AutoUpgradeIsolationEvidenceField -Value $BootGate -Name 'ok'
+    if ($null -eq $BootGate) { return [pscustomobject]@{ warranted = $false; reasonKind = $null; entries = @(); refusalClass = $null } }
+    if ([bool]$ok) { return [pscustomobject]@{ warranted = $false; reasonKind = 'boot-passed'; entries = @(); refusalClass = $null } }
+    if ($AlreadyIsolated) { return [pscustomobject]@{ warranted = $false; reasonKind = 'already-isolated'; entries = @(); refusalClass = $null } }
+    $failures = @(Get-AutoUpgradeIsolationEvidenceField -Value $BootGate -Name 'failingEntries' | Where-Object { $null -ne $_ })
+    if ($failures.Count -eq 0) {
+        return [pscustomobject]@{ warranted = $false; reasonKind = 'unattributed'; entries = @(); refusalClass = $null }
+    }
+    $entries = @($failures | ForEach-Object { [string](Get-AutoUpgradeIsolationEvidenceField -Value $_ -Name 'entry') } | Where-Object { $_ -ne '' })
+    $refusalClass = [string](Get-AutoUpgradeIsolationEvidenceField -Value $BootGate -Name 'refusalClass')
+    if ([string]::IsNullOrWhiteSpace($refusalClass)) {
+        $refusalClass = [string](Get-AutoUpgradeIsolationEvidenceField -Value $failures[0] -Name 'refusalClass')
+    }
+    return [pscustomobject]@{
+        warranted    = $entries.Count -gt 0
+        reasonKind   = if ($entries.Count -gt 0) { 'attributed-refusal' } else { 'unattributed' }
+        entries      = $entries
+        refusalClass = if ([string]::IsNullOrWhiteSpace($refusalClass)) { $null } else { $refusalClass }
+    }
+}
+
+function Get-AutoUpgradeVerifyNextActions {
+    <#
+    .SYNOPSIS  Turn gate evidence into the operator's actual choices.
+    .DESCRIPTION  A failed boot that names a refusing plugin has a decision, not a mystery:
+                  isolate that plugin and finish the core upgrade, or stay on the current
+                  core until the plugin ships a compatible build. Both are returned in
+                  priority order with a runnable command, because an option that the operator
+                  has to reconstruct from a report is an option that does not exist.
+    #>
+    param(
+        [AllowNull()]$BootGate,
+        [switch]$IsCore,
+        [string]$Profile = 'web',
+        [string]$Spec,
+        [switch]$Isolated,
+        [AllowEmptyCollection()][string[]]$DisabledEntryIds = @(),
+        [string]$ScriptRoot = '$env:DSH_HOME/auto-upgrade/scripts',
+        [string]$DshHome = '$env:DSH_HOME'
+    )
+    $actions = [System.Collections.Generic.List[object]]::new()
+    if ($null -eq $BootGate) { return @() }
+    $ok = Get-AutoUpgradeIsolationEvidenceField -Value $BootGate -Name 'ok'
+    if ($null -ne $BootGate -and [bool]$ok) { return @() }
+
+    if ($Isolated -or $DisabledEntryIds.Count -gt 0) {
+        $disabledText = if ($DisabledEntryIds.Count -gt 0) { $DisabledEntryIds -join ', ' } else { '(none recorded)' }
+        $actions.Add([ordered]@{
+                action      = 'review-disabled-bundles'
+                priority    = 1
+                command     = $null
+                consequence = "候选 core 通过隔离验证；被写成 disabled: true 的条目：$disabledText。提升前请确认这些插件在目标版本下确实不可用（版本契约或声明面），并记录在变更说明里。"
+            })
+        return @($actions)
+    }
+
+    $decision = Get-AutoUpgradeIsolationDecision -BootGate $BootGate
+    if (-not $decision.warranted) {
+        $actions.Add([ordered]@{
+                action      = 'rerun-and-inspect'
+                priority    = 1
+                command     = $null
+                consequence = '闸门失败但没有可归因的条目；先看 stderr/startupLogs 证据，不要用禁用插件掩盖候选缺陷。'
+            })
+        return @($actions)
+    }
+
+    $entryText = $decision.entries -join ', '
+    $specText = if ([string]::IsNullOrWhiteSpace($Spec)) { '<spec>' } else { $Spec }
+    $isolateCommand = "pwsh -File $ScriptRoot/Invoke-AutoUpgradeVerify.ps1 -DshHome $DshHome -Profile $Profile -TargetType Core -Plugin '@deepseek-ai/dsh' -Spec '$specText' -IsolateBundles"
+    $actions.Add([ordered]@{
+            action      = 'isolate-and-continue'
+            priority    = 1
+            command     = $isolateCommand
+            consequence = "把 $entryText 写成候选 cordis.patch.yml 的 disabled: true，其余 bundle 分批验证后继续完成 core 升级；这些插件在目标版本下不会加载。"
+        })
+    $actions.Add([ordered]@{
+            action      = 'hold-core'
+            priority    = 2
+            command     = $null
+            consequence = "保持当前 core 不变，等 $entryText 发布兼容版本后再升级；生产 profile 不动，候选事务保留证据。"
+        })
+    return @($actions)
+}
+
 Export-ModuleMember -Function @(
     'ConvertFrom-AutoUpgradeConfigText'
     'Get-AutoUpgradeBundleEntryGroups'
@@ -333,4 +442,6 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeDisabledEntryIds'
     'Invoke-AutoUpgradeBundleIsolation'
     'Invoke-AutoUpgradeStagedActivation'
+    'Get-AutoUpgradeIsolationDecision'
+    'Get-AutoUpgradeVerifyNextActions'
 )

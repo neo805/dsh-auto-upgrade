@@ -95,3 +95,21 @@
   是否在统一 JSON writer 内；输出是否恰好一行。
 - **判据**：同一固定现场，预演与真实动作的所有权结论必须一致且预演零业务写入；
   无效显式 Home 输出 `status=invalid-home`、exit 1，不创建目录。
+
+## F14 运行时契约拒载（白名单型，非声明面）
+
+- **症状**：core 升级的 boot 闸门报 `did not activate`；启动 stderr 里是插件自己打的行，
+  形如 `<entry> (<package>): Error: [pkg] unsupported DSH runtime "0.2.2-rc.5": this build
+  is contract-verified against 0.2.1-rc.2, ... Refusing to load.`。清单面上 `engines.dsh`
+  可能是宽的（`>=0.2.0`），所以静态闸门和 `npm ls` 都放行。
+- **检查**：gate 报告的 `refusalClass=runtime-contract`、`failingEntries`（entry/package/
+  message）、`reasonCode=BUNDLE_REFUSED_CONTRACT`。若只有 `did not activate` 而
+  `failingEntries` 为空，说明 stderr 没有被采集到，先查 `activationDiagnostics`。
+- **判据**：这是**插件拒绝当前 core**，不是 core 坏了。正确动作是
+  `Verify -IsolateBundles` 把这些被点名的 bundle 写进候选 `cordis.patch.yml` 的
+  `disabled: true` 再继续升级（默认已自动回退到该路线），不要改插件白名单、不要伪造导出、
+  也不要把自己降级回旧 core。升级完成后用 `plugin_manager`/`dsh plugin` 逐个处理被隔离的
+  插件——先看上游有没有放宽契约的新版本，仍不兼容就保持禁用并记录。
+- **常见误判**：把它当 `runtime-error`（普通 throw）贴上“新型失败”标签，然后停下来等人。
+  它是最常见的失败类型之一：任何自带版本白名单或 `contract-verified` 断言的插件升级 core
+  时都会这样，必须走可归因 → 隔离 → 继续的路径。

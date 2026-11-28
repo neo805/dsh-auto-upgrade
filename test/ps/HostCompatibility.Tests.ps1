@@ -432,7 +432,7 @@ try {
     Assert-True (-not $rotatedEvidence.ok) 'boot-rotate: a rotated-in failure fails the gate'
     Assert-Equal 1 ([int](Get-ItemAt $rotatedEvidence.startupLogs).failureCount) 'boot-rotate: rotated content is classified once'
 
-    Write-Host '--- Registry: fallback, attempts, successful-only cache, highest-tag core ---'
+    Write-Host '--- Registry: fallback, attempts, successful-only cache, latest-tag core ---'
     $tokens = $null
     $parseErrors = $null
     $scanAst = [Management.Automation.Language.Parser]::ParseFile($scanScript, [ref]$tokens, [ref]$parseErrors)
@@ -569,10 +569,16 @@ $fakeQuerier = {
     Assert-FallbackOrderPerPackage $onlineHighest.Calls 'online-highest-tag'
     $corePending = @($onlineHighest.Report.pending | Where-Object { $_.item -eq 'DSH core' })[0]
     Assert-Equal 'core-update-available' $corePending.reasonKind 'online-highest-tag: core update has stable reasonKind'
-    Assert-Equal 'highest-tag' $corePending.selectionPolicy 'online-highest-tag: core policy is explicit'
+    Assert-Equal 'latest-tag' $corePending.selectionPolicy 'online-highest-tag: core policy follows the default install tag'
     Assert-Equal $true $corePending.includePrerelease 'online-highest-tag: core prerelease inclusion is explicit'
-    Assert-Equal 'next' $corePending.pickedTag 'online-highest-tag: core picked tag is auditable'
-    Assert-Match $corePending.why '0\.4\.0-beta\.1' 'online-highest-tag: highest prerelease remains the core candidate'
+    Assert-Equal 'latest' $corePending.pickedTag 'online-highest-tag: core picked tag is auditable'
+    Assert-Equal '0.2.3' $corePending.pickedVersion 'online-highest-tag: the recommended version is explicit'
+    Assert-Equal '0.4.0-beta.1' $corePending.availableTags.next 'online-highest-tag: the highest tag is still recorded for audit'
+    Assert-Match $corePending.why 'only recorded, not recommended' 'online-highest-tag: the un-recommended higher tag is named'
+    Assert-Match $corePending.why '0\.2\.3' 'online-highest-tag: the default-install tag is the core candidate'
+    Assert-Equal 3 @($corePending.options).Count 'online-highest-tag: core offers three concrete choices'
+    Assert-Match @($corePending.options)[0] '禁用不兼容插件' 'online-highest-tag: the unblocking choice is listed first'
+    Assert-Match @($corePending.options)[0] 'IsolateBundles' 'online-highest-tag: the unblocking choice names the command that performs it'
     $plugin = Find-Dependency $onlineHighest.Report 'demo-plugin'
     Assert-Equal '1.1.0' $plugin.latest 'online-highest-tag: plugin still uses npm latest'
     Assert-Equal 'npm-latest' $plugin.selectionPolicy 'online-highest-tag: plugin policy differs explicitly from core'
@@ -604,10 +610,12 @@ $fakeQuerier = {
     Assert-FallbackOrderPerPackage $onlinePrerelease.Calls 'online-prerelease-only'
     $prereleaseCore = @($onlinePrerelease.Report.pending | Where-Object { $_.item -eq 'DSH core' })[0]
     Assert-Equal 'core-update-available' $prereleaseCore.reasonKind 'online-prerelease-only: highest prerelease remains an update'
-    Assert-Equal 'highest-tag' $prereleaseCore.selectionPolicy 'online-prerelease-only: core policy remains highest-tag'
+    Assert-Equal 'latest-tag' $prereleaseCore.selectionPolicy 'online-prerelease-only: a prerelease latest tag is still the default-install tag'
     Assert-Equal $true $prereleaseCore.includePrerelease 'online-prerelease-only: prerelease inclusion remains explicit'
-    Assert-Equal 'next' $prereleaseCore.pickedTag 'online-prerelease-only: highest rc tag is picked'
-    Assert-Match $prereleaseCore.why '0\.4\.0-rc\.1' 'online-prerelease-only: highest rc version is selected without a stable candidate'
+    Assert-Equal 'latest' $prereleaseCore.pickedTag 'online-prerelease-only: the latest tag is picked, not the highest rc'
+    Assert-Equal '0.3.0-beta.1' $prereleaseCore.pickedVersion 'online-prerelease-only: the recommended version is explicit'
+    Assert-Equal '0.4.0-rc.1' $prereleaseCore.availableTags.next 'online-prerelease-only: the higher rc tag is recorded'
+    Assert-Match $prereleaseCore.why '0\.3\.0-beta\.1' 'online-prerelease-only: the latest tag decides the candidate'
 } finally {
     foreach ($name in @('FAKE_DUMP_SKIP_BUNDLES', 'FAKE_DUMP_SKIP_STREAM', 'FAKE_DUMP_SKIP_SUFFIX', 'FAKE_DUMP_SKIP_LOOKALIKES', 'FAKE_DUMP_MODE', 'FAKE_BOOT_RECORD_HOME', 'FAKE_BOOT_STARTUP_LOGS', 'FAKE_BOOT_STARTUP_LOG_ROOT', 'FAKE_BOOT_APPEND_LOGS', 'FAKE_BOOT_REPLACE_LOGS')) {
         Remove-Item "Env:$name" -ErrorAction SilentlyContinue
@@ -621,3 +629,5 @@ if ($script:Failures.Count) {
     exit 1
 }
 Write-Host "PASS host compatibility ($script:Assertions assertions)"
+
+

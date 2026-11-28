@@ -259,6 +259,37 @@ if ($Rest -contains '--port') {
         [Console]::Error.WriteLine('fatal load failure: fake plugin did not activate')
         [Console]::Error.Flush()
     }
+    if ($env:FAKE_BOOT_REFUSE_ENTRY) {
+        # Stand-in for a plugin whose own runtime-contract whitelist does not cover the
+        # candidate core: DSH reports the entries that did not activate and the bundle
+        # itself explains why. A `disabled: true` overlay must silence it, exactly like a
+        # real isolated probe.
+        $disabledIds = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+        for ($index = 0; $index -lt $Rest.Count - 1; $index++) {
+            if ($Rest[$index] -ne '--patch') { continue }
+            $overlayPath = [string]$Rest[$index + 1]
+            if (-not (Test-Path -LiteralPath $overlayPath)) { continue }
+            $currentId = $null
+            foreach ($overlayLine in (Get-Content -LiteralPath $overlayPath)) {
+                if ($overlayLine -match '^\s*-\s+id:\s*(?<id>[^\s#]+)') { $currentId = $Matches['id'] }
+                elseif ($overlayLine -match '^\s+disabled:\s*true\s*$' -and $null -ne $currentId) { $null = $disabledIds.Add($currentId) }
+            }
+        }
+        $refused = @($env:FAKE_BOOT_REFUSE_ENTRY -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ -ne '' -and -not $disabledIds.Contains($_) })
+        if ($refused.Count -gt 0) {
+            [Console]::Error.WriteLine("dsh: warning: $($refused.Count) entry did not activate")
+            foreach ($entryId in $refused) {
+                $packageName = if ($env:FAKE_BOOT_REFUSE_PACKAGE) { $env:FAKE_BOOT_REFUSE_PACKAGE } else { $entryId }
+                $reason = if ($env:FAKE_BOOT_REFUSE_REASON) {
+                    $env:FAKE_BOOT_REFUSE_REASON
+                } else {
+                    "[$entryId] unsupported DSH runtime `"0.2.2-rc.5`": this build is contract-verified against 0.2.1-rc.5, 0.2.2-rc.3. Refusing to load."
+                }
+                [Console]::Error.WriteLine("$entryId ($packageName): Error: $reason")
+            }
+            [Console]::Error.Flush()
+        }
+    }
     if ($env:FAKE_BOOT_LOG_STORM_MS) {
         $client = $listener.AcceptTcpClient()
         try { $shouldExit = Send-FakeBootResponse -Client $client } finally { $client.Close() }

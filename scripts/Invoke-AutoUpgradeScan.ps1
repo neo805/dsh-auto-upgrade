@@ -493,31 +493,71 @@ try {
                     item              = 'DSH core'
                     why               = 'no dist-tag registry responded; core update state is unavailable'
                     reasonKind        = 'registry-unavailable'
-                    selectionPolicy   = 'highest-tag'
+                    selectionPolicy   = 'latest-tag'
                     includePrerelease = $true
                     pickedTag         = $null
                     options           = @('稍后重试在线扫描', '保持当前版本，不做升级判定')
                 })
-        } elseif ($coreLatest -and $dsh.version -and (Compare-SemVer -Left $dsh.version -Right $coreLatest) -lt 0) {
-            $corePickedTag = $null
+        } else {
+            $coreHighest = Get-HighestTagVersion -Tags $coreTags
+            $availableTags = [ordered]@{}
+            $highestTagName = $null
             foreach ($property in $coreTags.PSObject.Properties) {
-                if ([string]$property.Value -eq [string]$coreLatest) {
-                    $corePickedTag = [string]$property.Name
-                    break
-                }
+                $availableTags[[string]$property.Name] = [string]$property.Value
+                if ([string]$property.Value -eq [string]$coreHighest) { $highestTagName = [string]$property.Name }
             }
-            $pending.Add([ordered]@{
-                    item              = 'DSH core'
-                    why               = "running $($dsh.version), highest dist-tag $coreLatest"
-                    reasonKind        = 'core-update-available'
-                    selectionPolicy   = 'highest-tag'
-                    includePrerelease = $true
-                    pickedTag         = $corePickedTag
-                    options           = @('走单端候选路线', '等稳定窗口再升')
-                })
+            # A default install takes the `latest` dist-tag, so that is the version an operator
+            # actually lands on. Other tags (next/alpha/rc/...) are recorded for auditability but
+            # never recommended silently: promoting a production host onto an alpha because it
+            # happens to sort highest is a decision, not a default.
+            $corePolicy = 'latest-tag'
+            $corePickedTag = 'latest'
+            $coreTarget = if ($coreTags.PSObject.Properties.Name -contains 'latest') { [string]$coreTags.latest } else { $null }
+            if (-not $coreTarget) {
+                $corePolicy = 'highest-tag'
+                $corePickedTag = $highestTagName
+                $coreTarget = $coreHighest
+            }
+            if ($coreTarget -and $dsh.version -and (Compare-SemVer -Left $dsh.version -Right $coreTarget) -lt 0) {
+                $why = "running $($dsh.version), $corePickedTag dist-tag $coreTarget"
+                if ($highestTagName -and $coreHighest -and $highestTagName -ne $corePickedTag) {
+                    $why += "; highest tag '$highestTagName' is $coreHighest and is only recorded, not recommended"
+                }
+                $pending.Add([ordered]@{
+                        item              = 'DSH core'
+                        why               = $why
+                        reasonKind        = 'core-update-available'
+                        selectionPolicy   = $corePolicy
+                        includePrerelease = $true
+                        pickedTag         = $corePickedTag
+                        pickedVersion     = $coreTarget
+                        availableTags     = $availableTags
+                        # The common blocker is one third-party plugin refusing the new runtime
+                        # contract, so the option that actually finishes the upgrade comes first.
+                        options           = @(
+                            '禁用不兼容插件并继续升级 core（Verify -IsolateBundles）'
+                            '走单端候选路线'
+                            '等稳定窗口再升'
+                        )
+                    })
+            }
         }
     }
 
+    $deployment = Get-AutoUpgradeDeploymentState -ScriptRoot $PSScriptRoot -DshHome $resolvedHome
+    if ($deployment.driftReason -in @('version-drift', 'unversioned-copy')) {
+        $pending.Add([ordered]@{
+                item            = 'auto-upgrade/scripts'
+                why             = "deployed scripts '$($deployment.markerVersion)' do not match the installed plugin '$($deployment.installedVersion)'"
+                reasonKind      = 'deployment-scripts-stale'
+                selectionPolicy = 'deployed-copy'
+                options         = @(
+                    '刷新部署脚本（Install-AutoUpgradeRuntime.ps1 -Force）'
+                    '检查插件是否安装到该 profile'
+                    '保持现状（报告命令会指向旧脚本）'
+                )
+            })
+    }
     $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
     $corruptPaths = @($inventory.corruptPaths)
     foreach ($corruptPath in $corruptPaths) {
@@ -528,7 +568,25 @@ try {
                 options    = @('保留现有入口并人工检查 tx 文件', '从备份恢复有效事务记录', '不删除现场，先读 journal')
             })
     }
-    $active = @($inventory.records | Where-Object { [string]$_.phase -notin @('committed', 'rolled-back', 'aborted') })
+    # `failed` is a verdict, not a running owner: the worker that produced it is gone, so
+    # counting it as active would keep a completed failure looking like a live transaction.
+    # It still needs a convergent next step, so it gets its own pending item below.
+    $failedRecords = @($inventory.records | Where-Object { [string]$_.phase -eq 'failed' } |
+            Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending)
+    foreach ($failedRecord in @($failedRecords | Select-Object -First 3)) {
+        $pending.Add([ordered]@{
+                item            = "transaction/$([string]$failedRecord.txnId)"
+                why             = "transaction ended failed and was never converged: $([string]$failedRecord.error)"
+                reasonKind      = 'failed-transaction-unconverged'
+                selectionPolicy = 'failed-terminal'
+                options         = @(
+                    '重跑 verify（候选仍在 shadow/ 下，可复用）'
+                    '用 Restore 收敛该事务到 rolled-back/aborted（先 -DryRun）'
+                    '保留现场并读 journal 之后再决定'
+                )
+            })
+    }
+    $active = @($inventory.records | Where-Object { [string]$_.phase -notin @('committed', 'rolled-back', 'aborted', 'failed') })
     $closedUnverified = @($inventory.records | Where-Object { Test-AutoUpgradeClosedUnverified -Record $_ })
     $latestClosed = $closedUnverified | Sort-Object -Property @{ Expression = { Get-AutoUpgradeUtcSortTicks -Value $_.createdAt } } -Descending | Select-Object -First 1
     $multipleActive = $active.Count -gt 1
@@ -594,6 +652,12 @@ try {
         profiles           = $profilesResult
         pending            = @($pending)
         evidenceRoot       = '$DSH_HOME/auto-upgrade'
+        deployment         = [ordered]@{
+            deployedRoot     = $deployment.deployedScriptsRoot
+            markerVersion    = $deployment.markerVersion
+            installedVersion = $deployment.installedVersion
+            driftReason      = $deployment.driftReason
+        }
         retentionDeleted   = 0
         retentionSkipped   = $null
         retentionMalformedSkipped = 0

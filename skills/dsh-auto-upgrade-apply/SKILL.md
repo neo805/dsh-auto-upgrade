@@ -56,6 +56,23 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 -
 `attention`、`rolled-back`、`failed` 都按失败报告。宿主停机无法证明时停在 ATTENTION，
 不得另起替代宿主，也不得补写证据后重试。
 
+**停止宿主是前置条件，不是可选步骤**：运行中的 DSH 握着 profile 文件句柄，promote 的
+rename 无法在承载当前会话的宿主内完成。先在独立会话里停掉目标宿主，再跑 Supervisor；
+它在 `-Start -Confirm` 下自己负责停/起宿主与 live evidence。
+
+**boot 失败先看归因，再决定**。Verify 报告里 `gate.boot.failingEntries` +
+`refusalClass` 指名了拒载的 bundle 时，默认路线是隔离后继续，而不是停下等人：
+
+1. `BUNDLE_REFUSED_CONTRACT` / `BUNDLE_REFUSED_DECLARATION` → 重跑 Verify（默认已自动
+   回退 `-IsolateBundles`，除非用了 `-NoAutoIsolate`）；被点名的 entry 会写进候选
+   `cordis.patch.yml` 的 `disabled: true`，升级继续到 boot 通过。
+2. 报告 `nextActions` 里第一条有 `command` 的动作就是该跑的命令；`hold-core` 只是备选。
+3. 隔离完成后，用 `plugin_manager` 逐个处理被禁用的插件：先查上游是否已放宽契约，仍不
+   兼容就保持禁用并记录。不要改插件白名单、不要伪造导出、不要把 core 降回旧版本。
+
+只有 `failingEntries` 为空（无归因）时才按“新型失败”处理：读 `activationDiagnostics`
+与候选 home 的启动日志，补齐归因后再决定。
+
 ### Plugin 目标
 
 Plugin 的候选安装、boot 与 Postcheck 完成后，仍由人工显式 Commit；不得调用

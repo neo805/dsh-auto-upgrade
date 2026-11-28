@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-agent.6` · [变更日志](CHANGELOG.md) ·
+**版本：** `0.1.5-agent.7` · [变更日志](CHANGELOG.md) ·
 [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) ·
 [路线图](ROADMAP.md) · [协作规范](docs/COLLABORATION.md)
 
@@ -52,13 +52,22 @@ bundle 的 `engines.dsh` 为 `>=0.2.0-rc.1 <0.3.0-0`，无运行时依赖。
 # 1) 把 bundle 装进某个 profile，然后重启一次宿主
 dsh plugin --profile web add <path-to>\dsh-auto-upgrade-<version>.tgz
 
-# 2) 扫描只读
+# 2) 首次（以及每次升级插件后）物化运行时脚本
+pwsh -File $env:DSH_HOME/profiles/web/node_modules/dsh-auto-upgrade/scripts/Install-AutoUpgradeRuntime.ps1 `
+  -DshHome $env:DSH_HOME -Force
+
+# 3) 扫描只读
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
-# 3) 在隔离 home 中构建并过闸门
+# 4) 在隔离 home 中构建并过闸门
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin <plugin-name> -Spec <exact-version>
 ```
+
+`$env:DSH_HOME/auto-upgrade/scripts` 这份运行时副本是命令行唯一该运行的位置，带
+`.scripts-version` 标记。陈旧副本会硬拒执行（`DEPLOYED_SCRIPTS_STALE`），而不是用旧闸门
+去除旧地升一个新 core；`Scan` 会把版本漂移报成待办项。`dsh plugin add` 本身不会创建这份
+副本，物化由 `Install-AutoUpgradeRuntime.ps1` 完成。
 
 **本体**事务的默认完成链由 Supervisor 承担；单独执行 `Switch -Commit` 不是本体完成链：
 
@@ -72,6 +81,13 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 `
 
 只有 `committed` 或显式隔离后的 `committed-degraded` 才算完成；`attention`、
 `rolled-back`、`failed` 都按失败报告。
+
+候选 core 能启动但某个 bundle 拒绝加载时，闸门会把失败归因到具体 entry
+（`refusalClass`、`failingEntries`；运行时契约白名单为 `BUNDLE_REFUSED_CONTRACT`，
+`engines`/peer 区间为 `BUNDLE_REFUSED_DECLARATION`）。本体 `Verify` 会自动用一次 bundle
+隔离重试该候选——被点名的 entry 写进 `disabled: true`，升级继续——除非显式传
+`-NoAutoIsolate`。报告里的 `nextActions` 按优先级给出决定，第一条是“隔离不兼容插件并继续”，
+而不是“挂起本体升级”。
 
 **插件**事务在 Verify 与 Postcheck 之后，由用户显式执行：
 

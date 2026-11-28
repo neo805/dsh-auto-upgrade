@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文以当前代码 `0.1.5-agent.6` 为实现基线；施工版本采用 `X.X.X-agent.X`。
+> 本文以当前代码 `0.1.5-agent.7` 为实现基线；施工版本采用 `X.X.X-agent.X`。
 > 已交付机制与当前缺口分开记录，不把历史红灯继续当作现行缺陷；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -202,6 +202,21 @@ Postcheck 与 Commit；T1 历史保持不变。恢复不依赖网络、snapshot 
 | candidate shape | dump/boot 前后均检查 exact target 与声明依赖，门后漂移不得冻结为 verified |
 | profile copy | 复制 profile 除顶层 `node_modules` 外的全部状态，保留隐藏目录、空目录、ledger 与嵌套依赖；其它 reparse point 一律拒绝且不跟随 |
 | 内容身份 | 候选整树（含 `node_modules`）以 `candidate-content-v2` 绑定；reparse point 记录而不跟随 |
+| boot 归因 | 启动 stderr 中的激活诊断解析为 `failingEntries` / `refusalClass` / `activationDiagnostics`，`reasonCode` 取 `BUNDLE_REFUSED_CONTRACT`、`BUNDLE_REFUSED_DECLARATION` 或 `STARTUP_FAILED` |
+
+boot 门失败不再只存匹配短语。`ConvertFrom-AutoUpgradeActivationLog` 只接受宿主自己的
+`<entry> (<package>): Error|Warning: <msg>` 形状（防插件自述伪造），按
+`runtime-contract > declaration > runtime-error` 归类；`Get-AutoUpgradeIsolationDecision`
+只在“宿主点名了具体 entry”时判定隔离可行，并由 `Get-AutoUpgradeVerifyNextActions` 产出按
+优先级排序的 `nextActions`（隔离并继续 > 挂起本体升级）。Core Verify 默认在该判定成立时用
+一次 bundle 隔离重试候选（`coreIsolation.mode=auto`，`-NoAutoIsolate` 关闭）。
+
+运行时脚本副本（`<home>/auto-upgrade/scripts`）由 `Install-AutoUpgradeRuntime.ps1` 物化，
+带 `.scripts-version` 标记；`Get-AutoUpgradeDeploymentState` 判定
+`not-deployed` / `unversioned-copy` / `version-drift`，陈旧副本自己
+`Assert-AutoUpgradeDeploymentCurrent` 硬拒（`DEPLOYED_SCRIPTS_STALE`），Scan 把漂移报成
+`deployment-scripts-stale` 待办。`failed` 事务不是活 owner：它不计入 active，单独以
+`failed-transaction-unconverged` 报出收敛选项。
 
 候选环境禁用 telemetry。证据 URL 去 query，完整 token URL 只在内存中使用。静音 overlay 只
 用于 BootGate（`--dump-default-config` 不接受 `--patch`），写到事务目录，不进入候选或生产
@@ -329,7 +344,7 @@ pwsh -File test/ps/Run-All.ps1
   verified。公开报告只保留有界 bundle 名、stream、状态与计数，不复制敏感原始日志。
 - BootGate 区分 warning、did-not-activate 与 startup-failed；startup log 只投影安全文件名和分类
   计数。既有 token、URL path/query、HOME/TEMP 脱敏边界不变。
-- registry 按 npmjs→npmmirror 回退且只缓存成功。plugin=npm-latest 与 core=highest-tag（含
+- registry 按 npmjs→npmmirror 回退且只缓存成功。plugin=npm-latest 与 core=latest-tag（`latest` 是默认安装会拿到的版本；更高 tag 只记录不推荐，含
   prerelease）暂时保留为两种显式 selectionPolicy；本轮不借原因码统一改变升级渠道。
 
 ## 11. T5-B 多 profile 影响域与 T6 候选隔离（rc.14）
@@ -393,7 +408,7 @@ pwsh -File test/ps/Run-All.ps1
 - M5 InstallNew 只接受用户明确给出的精确包名，歧义即停，并复用 Verify `-AddBundle`；不新增安装引擎。
 - `WebLive.Acceptance.ps1` 等真实宿主测试保持独立 opt-in，必须同时提供显式开关和隔离
   `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本是
-  `0.1.5-agent.6`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
+  `0.1.5-agent.7`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
 
 - 真实演练：本地构建的 `0.2.2-rc.3` 候选 `core-20261113215829-30c8f2`（ambient 宿主仍为
   `0.2.2-rc.2`）的 16 个可隔离 bundle 在 baseline、3 个批次和 final 中全部通过，
@@ -401,3 +416,4 @@ pwsh -File test/ps/Run-All.ps1
   包含 `corecanary`/`webaccept` 两个 web-boot 和 `headless`/`headlessaccept` 两个
   config-only；`conc02`/`conc03`/`r9probe`/`coreprobe` 是显式配置跳过，Desktop 以
   Electron 独占排除。
+

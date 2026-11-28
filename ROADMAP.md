@@ -1,7 +1,8 @@
 # ROADMAP / 当前路线与已知残留
 
 > 当前路线：N9 已交付；N10「真实升级阻断项收口 → 全量回归 → Web 优先的 DSH 0.2.2-rc.5 实战」**已施工完成并通过全量回归**，实战仍需本机人工触发。
-> 当前版本为 `0.1.5-agent.6`（N10 施工版本）；下一批准发布再按协作规范递增。
+> 当前版本为 `0.1.5-agent.7`（N10 收尾 + rc.5 实战首轮修复）；下一批准发布再按协作规范递增。
+> N10.8 首次 Web rc.5 实战已执行并中止：`dsh-effort-router` 运行时契约拒载、boot 失败无归因、部署脚本副本陈旧、`failed` 终态像活事务。N10.9 已针对这四类缺陷施工（归因/隔离/部署/收敛），待全量回归与 Web 复测。
 > 真实 Desktop/生产升级/真实 scheduler 尚未执行；N9.7 的 M4 能力当前是模块与入口契约，尚未嵌入 Switch/Supervisor 生产调用链。
 > 需求以 `docs/REQUIREMENTS.html` 为准，详细技术路线与验收见 `docs/DEVELOPMENT-PLAN.md`；
 > 施工代理交接与当前红灯清单见 `docs/N10-HANDOFF.md`；实战步骤见 `docs/N10-PRODUCTION-EXERCISE.md`。

@@ -129,6 +129,10 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
     assert.doesNotMatch(file, /^(?:test|\.review|node_modules)\//, `unexpected packed path ${file}`);
     assert.doesNotMatch(file, /\.tgz$/i, `stale tarball packed: ${file}`);
   }
-  assert.equal(pack.entryCount, 53, "N9 adds eight reviewed executor files; any further package change needs explicit review");
+  // N9 added eight reviewed executor files; N10.9 adds exactly one more:
+  // scripts/Install-AutoUpgradeRuntime.ps1, the reviewed materializer for the deployed copy.
+  // Any further package change needs explicit review, so this number only moves with one.
+  assert.equal(pack.entryCount, 54, "package surface changed without review");
+
 });
 

@@ -48,10 +48,115 @@ function New-GateReport {
         targetStatus = $null
         skippedBundles = @()
         startupLogs = @()
+        failingEntries = @()
+        refusalClass = $null
+        activationDiagnostics = @()
         hostProbe  = $null
         sandbox    = $null
         daemonHealth = $null
         externalState = $null
+    }
+}
+
+function ConvertTo-AutoUpgradeActivationText {
+    <#
+    .SYNOPSIS  Strip terminal escapes and control bytes from one host output line.
+    .DESCRIPTION  A host that writes colour codes must not push raw ESC bytes into the
+                  persisted evidence, and a stray CR must not split one diagnostic in two.
+    #>
+    param([AllowEmptyString()][AllowNull()][string]$Line)
+    if ([string]::IsNullOrEmpty($Line)) { return '' }
+    $text = [regex]::Replace($Line, "$([char]27)\[[0-9;?]*[A-Za-z]", '')
+    $builder = [System.Text.StringBuilder]::new($text.Length)
+    foreach ($character in $text.ToCharArray()) {
+        if ([char]::IsControl($character) -and $character -ne "`t") { continue }
+        $null = $builder.Append($character)
+    }
+    return $builder.ToString().Trim()
+}
+
+function Resolve-AutoUpgradeRefusalClass {
+    <#
+    .SYNOPSIS  Classify why a bundle refused to load.
+    .DESCRIPTION  A bundle that carries its own runtime-contract whitelist rejects the
+                  candidate core from inside its own code; a bundle whose engines/peer
+                  declaration excludes the core is rejected by the host before it runs.
+                  They share a symptom but have different fixes, so they stay separate.
+    #>
+    param([AllowEmptyString()][AllowNull()][string]$Message)
+    if ([string]::IsNullOrWhiteSpace($Message)) { return 'runtime-error' }
+    if ($Message -match '(?i)unsupported\s+(?:dsh\s+)?runtime|contract-verified|refusing to load|runtime\s+contract') {
+        return 'runtime-contract'
+    }
+    if ($Message -match '(?i)\bengines(?:\.dsh)?\b|peer[ -]?dependen|incompatible with dsh') {
+        return 'declaration'
+    }
+    return 'runtime-error'
+}
+
+function Test-AutoUpgradeActivationDiagnosticLine {
+    param([AllowEmptyString()][AllowNull()][string]$Line)
+    if ([string]::IsNullOrWhiteSpace($Line)) { return $false }
+    if ($Line -match '(?i)did not activate') { return $true }
+    if ($Line -match '(?i)refusing to load') { return $true }
+    return ($Line -match '^[A-Za-z0-9_.@/\-]+\s+\([^()\s]+\):\s*(?:Error|Warning):')
+}
+
+function ConvertFrom-AutoUpgradeActivationLog {
+    <#
+    .SYNOPSIS  Recover the failing entries, their packages and the refusal class from host output.
+    .DESCRIPTION  The host prints one counted warning and one line per dead entry:
+                      dsh: warning: 1 entry did not activate
+                      effort-router (dsh-effort-router): Error: ... Refusing to load.
+                  Anything that does not match those exact shapes is ignored, so a plugin's
+                  own words cannot invent an entry that the host never reported.
+    #>
+    param([AllowNull()][AllowEmptyCollection()][string[]]$Lines = @())
+    $entriesNotActivated = 0
+    $failures = [System.Collections.Generic.List[object]]::new()
+    foreach ($raw in @($Lines)) {
+        if ($null -eq $raw) { continue }
+        $line = ConvertTo-AutoUpgradeActivationText -Line ([string]$raw)
+        if ($line.Length -eq 0) { continue }
+        $counted = [regex]::Match($line, '(?i)dsh:\s+warning:\s+(?<count>\d+)\s+entr(?:y|ies)\s+did not activate')
+        if ($counted.Success) {
+            $entriesNotActivated = [Math]::Max($entriesNotActivated, [int]$counted.Groups['count'].Value)
+            continue
+        }
+        $parsed = [regex]::Match($line, '^(?<entry>[A-Za-z0-9_.@/\-]+)\s+\((?<package>[^()\s]+)\):\s*(?<level>Error|Warning):\s*(?<message>.+)$')
+        if (-not $parsed.Success) { continue }
+        $message = [string]$parsed.Groups['message'].Value.Trim()
+        if ($message.Length -gt 400) { $message = $message.Substring(0, 400) }
+        $failures.Add([pscustomobject]@{
+                entry        = [string]$parsed.Groups['entry'].Value
+                package      = [string]$parsed.Groups['package'].Value
+                level        = [string]$parsed.Groups['level'].Value
+                message      = $message
+                refusalClass = Resolve-AutoUpgradeRefusalClass -Message $message
+            })
+    }
+    $classes = @($failures | ForEach-Object { [string]$_.refusalClass })
+    $refusalClass = if ($classes -contains 'runtime-contract') {
+        'runtime-contract'
+    } elseif ($classes -contains 'declaration') {
+        'declaration'
+    } elseif ($failures.Count -gt 0) {
+        'runtime-error'
+    } else {
+        $null
+    }
+    $reasonCode = if ($refusalClass -eq 'runtime-contract') {
+        'BUNDLE_REFUSED_CONTRACT'
+    } elseif ($refusalClass -eq 'declaration') {
+        'BUNDLE_REFUSED_DECLARATION'
+    } else {
+        'STARTUP_FAILED'
+    }
+    return [pscustomobject]@{
+        entriesNotActivated = [int]$entriesNotActivated
+        failures            = @($failures)
+        refusalClass        = $refusalClass
+        reasonCode          = $reasonCode
     }
 }
 
@@ -153,6 +258,17 @@ function ConvertTo-GateEvidence {
                     failureCount = [int]$_.failureCount
                 }
             })
+        failingEntries = @($Gate.failingEntries | ForEach-Object {
+                [ordered]@{
+                    entry        = [string]$_.entry
+                    package      = [string]$_.package
+                    level        = [string]$_.level
+                    refusalClass = [string]$_.refusalClass
+                    message      = [string]$_.message
+                }
+            })
+        refusalClass = $Gate.refusalClass
+        activationDiagnostics = @($Gate.activationDiagnostics | ForEach-Object { [string]$_ })
         sandbox = if ($null -ne $Gate.sandbox) {
             [ordered]@{
                 name          = [string]$Gate.sandbox.name
@@ -647,6 +763,7 @@ function Start-ManagedProcess {
             StderrFull          = if ($CaptureFull) { [System.Text.StringBuilder]::new() } else { $null }
             Warnings            = 0
             Fatal               = $null
+            ActivationLines     = [System.Collections.Generic.List[string]]::new()
             Url                 = $null
             CaptureError        = $null
             SkippedBundles      = [System.Collections.Generic.List[object]]::new()
@@ -712,6 +829,12 @@ function Add-ManagedLine {
     }
     if ($Line -match '(?i)(fatal load failure|did not activate|fatal error)') {
         $state.Fatal = $Matches[1]
+    }
+    # DSH writes activation failures to stderr, which never reaches the candidate home's
+    # logs/ directory. Keep a bounded copy of the diagnostic lines so the gate can name the
+    # entry that died instead of reporting the bare phrase.
+    if ($Name -eq 'Stderr' -and $state.ActivationLines.Count -lt 40 -and (Test-AutoUpgradeActivationDiagnosticLine -Line $Line)) {
+        $state.ActivationLines.Add([string]$Line)
     }
 }
 
@@ -1445,7 +1568,28 @@ function Invoke-BootGate {
             if ($startupWarnings.Count -gt 0) { $report.degraded = $true }
         }
         if ($state.Fatal) {
-            $report.error = "fatal activation log: $($state.Fatal)"
+            # Preserve the historical `fatal activation log:` prefix while replacing the bare
+            # phrase with the entries, packages and refusal classes the host actually printed.
+            $activation = ConvertFrom-AutoUpgradeActivationLog -Lines @($state.ActivationLines)
+            $report.failingEntries = @($activation.failures | ForEach-Object {
+                    [pscustomobject]@{
+                        entry        = [string]$_.entry
+                        package      = [string]$_.package
+                        level        = [string]$_.level
+                        refusalClass = [string]$_.refusalClass
+                        message      = ConvertTo-AutoUpgradeSafeText -Text ([string]$_.message) -DshHome $DshHome
+                    }
+                })
+            $report.refusalClass = $activation.refusalClass
+            $report.activationDiagnostics = @($state.ActivationLines | Select-Object -First 12 | ForEach-Object {
+                    ConvertTo-AutoUpgradeSafeText -Text (ConvertTo-AutoUpgradeActivationText -Line $_) -DshHome $DshHome
+                })
+            $countText = if ($activation.entriesNotActivated -gt 0) { " ($($activation.entriesNotActivated) entry)" } else { '' }
+            $detailText = if ($report.failingEntries.Count -gt 0) {
+                '; ' + (@($report.failingEntries | ForEach-Object { "$($_.entry) ($($_.package)) $($_.refusalClass): $($_.message)" }) -join ' | ')
+            } else { '' }
+            $report.error = "fatal activation log: $($state.Fatal)$countText$detailText"
+            if ($report.failingEntries.Count -gt 0) { $report.reasonCode = [string]$activation.reasonCode }
             return $report
         }
         if ($report.status -eq 200 -and -not $report.marker) {
@@ -1487,4 +1631,4 @@ function Invoke-BootGate {
     }
 }
 
-Export-ModuleMember -Function @('ConvertTo-GateEvidence', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate', 'Get-AutoUpgradeConfigText')
+Export-ModuleMember -Function @('ConvertTo-GateEvidence', 'ConvertFrom-AutoUpgradeActivationLog', 'Resolve-AutoUpgradeRefusalClass', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate', 'Get-AutoUpgradeConfigText')

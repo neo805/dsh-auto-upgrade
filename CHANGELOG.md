@@ -4,6 +4,51 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-agent.X` for new entries, with the rules in [docs/COLLABORATION.md](docs/COLLABORATION.md); historical rc entries are unchanged.
 
+## [0.1.5-agent.7] - 2026-11-29
+
+N10.9: fixes the four defects the first real rc.5 exercise exposed. The upgrade itself was
+correctly refused by a plugin, but the tool could not say which plugin or what to do next.
+
+### Fixed
+
+- **A boot failure now says which bundle refused the candidate core.** `did not activate` used
+  to be stored as a bare phrase, so the report lost the entry, package and reason. The gate
+  now parses the host's activation diagnostics into `failingEntries`, `refusalClass` and
+  `activationDiagnostics`, and sets `reasonCode` to `BUNDLE_REFUSED_CONTRACT`,
+  `BUNDLE_REFUSED_DECLARATION` or `STARTUP_FAILED`.
+- **A plugin that refuses the new runtime is a known family, not a new one.** A plugin that
+  ships its own runtime-contract whitelist (`unsupported DSH runtime ... Refusing to load`)
+  is classified as `runtime-contract` even though its declared `engines.dsh` is wide. This is
+  the most common core-upgrade failure and now has its own family (F14).
+- **Core verification isolates instead of stopping.** When the boot gate fails and names the
+  refusing entries, Verify retries the same candidate once with bundle isolation enabled
+  (`coreIsolation.mode=auto`; `-NoAutoIsolate` opts out) and reports `nextActions` in priority
+  order, with "isolate the incompatible bundles and continue" first and "hold the core
+  upgrade" as the fallback.
+- **The runtime scripts are materialised, versioned and drift-checked.** `Install-AutoUpgradeRuntime.ps1`
+  deploys `auto-upgrade/scripts` with a `.scripts-version` marker; a stale copy refuses to run
+  (`DEPLOYED_SCRIPTS_STALE`) instead of upgrading a new core with old gates, and Scan reports the
+  drift as a pending item. The materialiser now writes exactly to the documented
+  `auto-upgrade/scripts` directory (it used to nest a second `scripts` level, so the runbook path
+  was empty and the deployed copy could not re-deploy itself), reports the versions of every
+  installed profile so an older profile no longer makes a fresh copy look drifted, and `-Check`
+  can no longer cancel a drift just because it was run from the package that produced it.
+- **A `failed` transaction no longer looks like a running one.** It is excluded from the active-owner
+  calculation and reported as `failed-transaction-unconverged` with the convergent options
+  (retry Verify / close with Restore / keep the scene and read the journal).
+- **The core recommendation follows the default install tag.** Scan used to recommend whichever
+  dist-tag sorted highest, so a host running `0.2.2-rc.3` was pointed at `0.2.3-alpha.3` while the
+  published `latest` (`0.2.2-rc.5`) — the version a default install actually gets — went
+  unmentioned. Core now recommends the `latest` tag (`selectionPolicy=latest-tag`), records every
+  tag in `availableTags`, and names a higher tag as "only recorded, not recommended"; a package
+  without a `latest` tag still falls back to the highest tag.
+
+### Documentation
+
+- README and both skills now state that the deployed script copy must be materialised before first
+  use, that stopping the host is a precondition for promotion, and that a named refusal means
+  "isolate and continue" rather than "hold and ask".
+
 ## [0.1.5-agent.6] - 2026-11-23
 
 N10: closes the blockers that made a real DSH upgrade unreliable, without widening the

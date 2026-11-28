@@ -2047,6 +2047,123 @@ function Resolve-AutoUpgradeCliHome {
     }
 }
 
+function Get-AutoUpgradeDeploymentState {
+    <#
+    .SYNOPSIS  Compare the deployed script copy with the plugin that is actually installed.
+    .DESCRIPTION  The operator-facing commands all point at `$DSH_HOME/auto-upgrade/scripts`.
+                  That copy is produced by Install-AutoUpgradeRuntime.ps1, not by the installer,
+                  so it can lag behind the installed plugin indefinitely — the exact way a
+                  candidate core gets judged by an old gate implementation. The decision is
+                  pure: the caller supplies the script root and the home, nothing here touches
+                  a package registry.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$ScriptRoot,
+        [string]$DshHome,
+        [string]$ScriptsSourceRoot
+    )
+    $deployRoot = if ([string]::IsNullOrWhiteSpace($DshHome)) { $null } else { Join-Path $DshHome 'auto-upgrade' }
+    $deployedScripts = if ($deployRoot) { Join-Path $deployRoot 'scripts' } else { $null }
+    $markerPath = if ($deployRoot) { Join-Path $deployRoot '.scripts-version' } else { $null }
+    $markerText = $null
+    if ($markerPath -and (Test-Path -LiteralPath $markerPath -PathType Leaf)) {
+        $markerText = ([string](Get-Content -LiteralPath $markerPath -Raw)).Trim()
+    }
+    $markerVersion = $null
+    if (-not [string]::IsNullOrWhiteSpace($markerText)) {
+        $markerVersion = ($markerText -split '\s+')[0]
+    }
+
+    $sourceRoot = $ScriptsSourceRoot
+    if ([string]::IsNullOrWhiteSpace($sourceRoot)) { $sourceRoot = Split-Path -Parent $PSScriptRoot }
+
+    $installedVersion = $null
+    $installedPackageRoot = $null
+    $installedVersions = @()
+    if (-not [string]::IsNullOrWhiteSpace($DshHome)) {
+        $candidates = @()
+        $profilesRoot = Join-Path $DshHome 'profiles'
+        if (Test-Path -LiteralPath $profilesRoot -PathType Container) {
+            $candidates = @(Get-ChildItem -LiteralPath $profilesRoot -Directory -ErrorAction SilentlyContinue | ForEach-Object {
+                    Join-Path $_.FullName 'node_modules\dsh-auto-upgrade\package.json'
+                })
+        }
+        $roots = @{}
+        foreach ($candidate in $candidates) {
+            if (-not (Test-Path -LiteralPath $candidate -PathType Leaf)) { continue }
+            $manifest = Get-JsonFile -Path $candidate
+            if ($null -eq $manifest -or [string]$manifest['name'] -cne 'dsh-auto-upgrade') { continue }
+            $version = [string]$manifest['version']
+            if ([string]::IsNullOrWhiteSpace($version)) { continue }
+            $roots[$version] = Split-Path -Parent (Split-Path -Parent $candidate)
+            $installedVersions += $version
+        }
+        # One home can hold several profiles at different plugin versions; the marker only has
+        # to match one of them, and the reported list stays de-duplicated.
+        $installedVersions = @($installedVersions | Sort-Object -Unique)
+        # The deployed copy is shared by the whole home, so a marker matching any installed
+        # plugin is deployable. Ranking by profile order would let a stale desktop copy make a
+        # freshly deployed web copy look drifted forever.
+        if ($installedVersions.Count -gt 0) {
+            $match = @($installedVersions | Where-Object { $markerVersion -and $_ -ceq $markerVersion })
+            $installedVersion = if ($match.Count -gt 0) { $match[0] } else { (@($installedVersions | Sort-Object)[0]) }
+            $installedPackageRoot = $roots[$installedVersion]
+        }
+    }
+
+    $callerIsDeployed = $false
+    if ($deployedScripts) {
+        $normalizedScriptRoot = [System.IO.Path]::GetFullPath($ScriptRoot).TrimEnd('\', '/')
+        $normalizedDeployed = [System.IO.Path]::GetFullPath($deployedScripts).TrimEnd('\', '/')
+        $callerIsDeployed = $normalizedScriptRoot.Equals($normalizedDeployed, [System.StringComparison]::OrdinalIgnoreCase)
+    }
+
+    $reason = $null
+    if (-not $deployedScripts -or -not (Test-Path -LiteralPath $deployedScripts -PathType Container)) {
+        $reason = 'not-deployed'
+    } elseif ([string]::IsNullOrWhiteSpace($markerVersion)) {
+        $reason = 'unversioned-copy'
+    } elseif ($installedVersions.Count -gt 0 -and -not (@($installedVersions | Where-Object { $_ -ceq $markerVersion }).Count -gt 0)) {
+        $reason = 'version-drift'
+    } elseif ($installedVersions.Count -eq 0 -and $callerIsDeployed) {
+        $reason = 'plugin-not-installed'
+    }
+
+    return [pscustomobject]@{
+        scriptRoot           = $ScriptRoot
+        scriptsSourceRoot    = $sourceRoot
+        deployedScriptsRoot  = $deployedScripts
+        markerPath           = $markerPath
+        markerVersion        = $markerVersion
+        installedVersion     = $installedVersion
+        installedVersions    = @($installedVersions)
+        installedPackageRoot = $installedPackageRoot
+        callerIsDeployedCopy = $callerIsDeployed
+        driftReason          = $reason
+        drifted              = $null -ne $reason
+    }
+}
+
+function Assert-AutoUpgradeDeploymentCurrent {
+    <#
+    .SYNOPSIS  Refuse to run stale deployed scripts against an installed plugin.
+    .DESCRIPTION  A copy that is older than the installed plugin judges candidates with old
+                  gates and reports old reasons. That must fail loudly when the caller *is* the
+                  stale copy; a repository or package caller merely reports the drift so a scan
+                  can surface it without blocking development.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$ScriptRoot,
+        [string]$DshHome
+    )
+    $state = Get-AutoUpgradeDeploymentState -ScriptRoot $ScriptRoot -DshHome $DshHome
+    if (-not $state.callerIsDeployedCopy) { return $state }
+    if (-not $state.drifted -or $state.driftReason -in @('not-deployed')) { return $state }
+    $repair = Join-Path $state.scriptsSourceRoot 'Install-AutoUpgradeRuntime.ps1'
+    throw ("DEPLOYED_SCRIPTS_STALE: deployed scripts '$($state.markerVersion)' do not match the installed plugin " +
+        "'$($state.installedVersion)' ($($state.driftReason)); refresh with: pwsh -File '$repair' -DshHome '$DshHome' -Force")
+}
+
 function Resolve-AutoUpgradeExecutableShim {
     <#
     .SYNOPSIS  Normalize a public .ps1 command to the sibling executable the host launches.
@@ -2545,6 +2662,8 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeUtcSortTicks'
     'Resolve-DshHome'
     'Resolve-AutoUpgradeCliHome'
+    'Get-AutoUpgradeDeploymentState'
+    'Assert-AutoUpgradeDeploymentCurrent'
     'Resolve-AutoUpgradeExecutableShim'
     'Get-JsonFile'
     'Get-DshInstallation'

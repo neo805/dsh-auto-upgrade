@@ -72,15 +72,18 @@ function New-N10ToolReport {
 }
 
 function New-N10PluginVerifiedFixture {
+    # The promote preflight refuses while any host shows `--profile <name>`. A fixture named
+    # `web` therefore fails on a developer machine that legitimately runs a Web host, so the
+    # fixture uses a profile name no real host ever uses; the layout under test is unchanged.
     param([string]$Name)
     $homeDir = Join-Path $tmp $Name
     $dataDir = Join-Path $homeDir 'auto-upgrade'
-    $live = Join-Path $homeDir 'profiles\web'
-    $candidate = Join-Path $dataDir "shadow\$Name\home\profiles\web"
+    $live = Join-Path $homeDir 'profiles\n10pluginfixture'
+    $candidate = Join-Path $dataDir "shadow\$Name\home\profiles\n10pluginfixture"
     New-N10PluginProfile -Path $live -Version '1.0.0' -PluginVersion '1.0.0'
     New-N10PluginProfile -Path $candidate -Version '1.1.0' -PluginVersion '1.1.0'
     $journal = Join-Path $dataDir 'journal.jsonl'
-    $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'web' -LivePath $live -CandidatePath $candidate `
+    $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'n10pluginfixture' -LivePath $live -CandidatePath $candidate `
         -Now '2026-11-23T00:00:00Z' -TxnId $Name
     $record.target = [ordered]@{
         kind = 'plugin'; name = '@fixture/plugin'; spec = '1.1.0'; version = '1.1.0'
@@ -91,7 +94,7 @@ function New-N10PluginVerifiedFixture {
         -HashA ([string](Get-ProfileContentFingerprint -ProfilePath $live).hash) `
         -HashB ([string]$record.candidateContentFingerprint)
     $report = [ordered]@{
-        schemaVersion = 3; txnId = $Name; profile = 'web'; targetKind = 'profile'
+        schemaVersion = 3; txnId = $Name; profile = 'n10pluginfixture'; targetKind = 'profile'
         target = $record.target
         gatePassed = $true; finalized = $true; evidenceComplete = $true
         readyToPromote = $true; verificationLevel = 'verified'
@@ -151,11 +154,11 @@ try {
     Invoke-N10Behavior 'new plugin v1 evidence is rejected before any attestation write' {
         $homeDir = Join-Path $tmp 'N10-PLUGIN-V1-REJECT'
         $dataDir = Join-Path $homeDir 'auto-upgrade'
-        $live = Join-Path $homeDir 'profiles\web'
-        $candidate = Join-Path $dataDir 'shadow\N10-PLUGIN-V1-REJECT\home\profiles\web'
+        $live = Join-Path $homeDir 'profiles\n10pluginfixture'
+        $candidate = Join-Path $dataDir 'shadow\N10-PLUGIN-V1-REJECT\home\profiles\n10pluginfixture'
         New-N10PluginProfile -Path $live -Version '1.0.0' -PluginVersion '1.0.0'
         New-N10PluginProfile -Path $candidate -Version '1.1.0' -PluginVersion '1.1.0'
-        $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'web' -LivePath $live -CandidatePath $candidate `
+        $record = New-AutoUpgradeTransaction -DataDir $dataDir -Profile 'n10pluginfixture' -LivePath $live -CandidatePath $candidate `
             -Now '2026-11-23T00:11:00Z' -TxnId 'N10-PLUGIN-V1-REJECT'
         $record.target = [ordered]@{
             kind = 'plugin'; name = '@fixture/plugin'; spec = '1.1.0'; version = '1.1.0'

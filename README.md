@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.5-agent.6` · [Changelog](CHANGELOG.md) ·
+**Version:** `0.1.5-agent.7` · [Changelog](CHANGELOG.md) ·
 [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) ·
 [Roadmap](ROADMAP.md) · [Collaboration norms](docs/COLLABORATION.md)
 
@@ -56,13 +56,23 @@ dependencies.
 # 1) install the bundle into a profile, then restart the host once
 dsh plugin --profile web add <path-to>\dsh-auto-upgrade-<version>.tgz
 
-# 2) scan is read-only
+# 2) materialise the runtime scripts once (and after every plugin upgrade)
+pwsh -File $env:DSH_HOME/profiles/web/node_modules/dsh-auto-upgrade/scripts/Install-AutoUpgradeRuntime.ps1 `
+  -DshHome $env:DSH_HOME -Force
+
+# 3) scan is read-only
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web
 
-# 3) build and gate a plugin candidate in an isolated home
+# 4) build and gate a plugin candidate in an isolated home
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
   -Profile web -Plugin <plugin-name> -Spec <exact-version>
 ```
+
+The runtime copy under `$env:DSH_HOME/auto-upgrade/scripts` is the only place the command
+line is meant to run from; it carries a `.scripts-version` marker. A stale copy refuses to
+run (`DEPLOYED_SCRIPTS_STALE`) instead of silently upgrading an old core with old gates, and
+`Scan` reports the drift as a pending item. Refreshing it is what `Install-AutoUpgradeRuntime.ps1`
+does — `dsh plugin add` alone does not create it.
 
 For a **core** transaction, the default completion path is the Supervisor; a bare
 `Switch -Commit` is not the core completion chain:
@@ -77,6 +87,14 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSupervisor.ps1 `
 
 Only `committed` or an explicitly isolated `committed-degraded` terminal counts as done;
 `attention`, `rolled-back` and `failed` are reported as failures.
+
+When the candidate core boots but one bundle refuses to load, the gate now attributes the
+failure to the named entry (`refusalClass`, `failingEntries`, `BUNDLE_REFUSED_CONTRACT` for a
+runtime-contract whitelist, `BUNDLE_REFUSED_DECLARATION` for `engines`/peer ranges). A core
+`Verify` retries that candidate once with bundle isolation enabled — the refusing entries are
+written to `disabled: true` and the upgrade continues — unless `-NoAutoIsolate` is passed.
+The report's `nextActions` lists the decision in priority order, with the first action being
+"isolate the incompatible bundles and continue", not "hold the core upgrade".
 
 For a **plugin** transaction, after Verify and Postcheck the user-only apply action is:
 

@@ -37,6 +37,13 @@
     final boot enables every verified bundle. This is candidate verification, not the
     Switch staged-activation sequence.
 
+.PARAMETER NoAutoIsolate
+    Core only: disable the automatic isolation fallback. By default a boot failure whose
+    dead entries the host named runs bundle isolation once and then re-boots, because the
+    common real-world case is one third-party plugin refusing the new runtime contract.
+    Unattributed failures are never auto-isolated; `-NoAutoIsolate` forces that manual
+    reading for every failure.
+
 .PARAMETER InstallTimeoutMs
     Hard ceiling for the candidate install. On timeout the whole process tree is killed,
     the transaction becomes failed, and the lock is released.
@@ -52,6 +59,7 @@ param(
     [string]$CandidatePath,
     [switch]$NoBoot,
     [switch]$IsolateBundles,
+    [switch]$NoAutoIsolate,
     [switch]$AddBundle,
     [switch]$AllowDependencyDrift,
     [string]$DshCommand,
@@ -727,7 +735,13 @@ try {
             $txn = Set-AutoUpgradePhase -Record $txn -Phase 'staged' -JournalPath $journalPath
             $expectedFailureCode = 1
             $dumpGate = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
-            if ($IsolateBundles -and $dumpGate.ok) {
+            # Isolation is a single capability with two triggers: an explicit `-IsolateBundles`
+            # and the auto fallback that runs after an attributable boot failure. Keeping one
+            # scriptblock means the fallback cannot drift from the flag it copies.
+            $runCoreIsolation = {
+                $dumpGateNow = $dumpGate
+                $isolationResult = $null
+                $inactiveBundles = @()
                 $configText = Get-AutoUpgradeConfigText -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome
                 $entries = @(ConvertFrom-AutoUpgradeConfigText -Text $configText)
                 $candidateManifest = Get-Content -LiteralPath (Join-Path $candidateProfile 'package.json') -Raw | ConvertFrom-Json -AsHashtable
@@ -758,13 +772,13 @@ try {
                         -SandboxRoot $sandboxRoot -RequireDaemonIsolation
                     return [bool]$probeBoot.ok
                 }
-                $isolation = Invoke-AutoUpgradeBundleIsolation -Bundles $isolationBundles -Groups $groups -BatchSize 5 -Probe $probe
-                $isolation | Add-Member -NotePropertyName keptBundles -NotePropertyValue @($isolatable.kept)
-                $isolation | Add-Member -NotePropertyName patchApplied -NotePropertyValue $false
-                $isolation | Add-Member -NotePropertyName failedEntryIds -NotePropertyValue @()
-                if (@($isolation.failed).Count -gt 0) {
-                    $failedEntryIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles @($isolation.failed)
-                    $isolation.failedEntryIds = @($failedEntryIds)
+                $isolationResult = Invoke-AutoUpgradeBundleIsolation -Bundles $isolationBundles -Groups $groups -BatchSize 5 -Probe $probe
+                $isolationResult | Add-Member -NotePropertyName keptBundles -NotePropertyValue @($isolatable.kept)
+                $isolationResult | Add-Member -NotePropertyName patchApplied -NotePropertyValue $false
+                $isolationResult | Add-Member -NotePropertyName failedEntryIds -NotePropertyValue @()
+                if (@($isolationResult.failed).Count -gt 0) {
+                    $failedEntryIds = Get-AutoUpgradeIsolationEntryIds -Groups $groups -EnabledBundles @($isolationResult.failed)
+                    $isolationResult.failedEntryIds = @($failedEntryIds)
                     $patchPath = Join-Path $candidateProfile 'cordis.patch.yml'
                     $patchText = if (Test-Path -LiteralPath $patchPath) { Get-Content -LiteralPath $patchPath -Raw } else { '' }
                     if ([string]::IsNullOrEmpty($patchText)) { $patchText = '' }
@@ -774,9 +788,23 @@ try {
                         $patchText += "- id: $entryId`n  disabled: true`n"
                     }
                     Write-TextAtomic -Path $patchPath -Text $patchText
-                    $isolation.patchApplied = $true
-                    $dumpGate = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
+                    $isolationResult.patchApplied = $true
+                    $dumpGateNow = Invoke-DumpGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome -RequireNoSkippedBundles
                 }
+                return [ordered]@{
+                    isolation       = $isolationResult
+                    dumpGate        = $dumpGateNow
+                    inactiveBundles = @($inactiveBundles)
+                }
+            }
+            $isolation = $null
+            $isolationMode = $null
+            if ($IsolateBundles -and $dumpGate.ok) {
+                $isolationRun = & $runCoreIsolation
+                $isolation = $isolationRun['isolation']
+                $dumpGate = $isolationRun['dumpGate']
+                $inactiveBundles = @($isolationRun['inactiveBundles'])
+                $isolationMode = 'explicit'
             }
             $bootGate = $null
             if (-not $NoBoot -and $dumpGate.ok) {
@@ -784,6 +812,25 @@ try {
                     -PatchPaths @($silentOverlay) `
                     -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
                         -SandboxRoot $sandboxRoot -RequireDaemonIsolation
+            }
+            # A refusal the host can name is a decision, not a dead end: isolate the refusing
+            # bundles and finish the upgrade. Unattributed failures (timeout, missing marker)
+            # are left alone — disabling plugins would hide a candidate defect.
+            if ($null -eq $isolation -and -not $NoAutoIsolate -and $dumpGate.ok -and $null -ne $bootGate -and -not $bootGate.ok) {
+                $bootDecision = Get-AutoUpgradeIsolationDecision -BootGate (ConvertTo-GateEvidence -Gate $bootGate)
+                if ($bootDecision.warranted) {
+                    $isolationRun = & $runCoreIsolation
+                    $isolation = $isolationRun['isolation']
+                    $dumpGate = $isolationRun['dumpGate']
+                    $inactiveBundles = @($isolationRun['inactiveBundles'])
+                    $isolationMode = 'auto'
+                    if ($dumpGate.ok) {
+                        $bootGate = Invoke-BootGate -DshCommand $gateCommand -Profile $Profile -DshHome $candidateHome `
+                            -PatchPaths @($silentOverlay) `
+                            -TimeoutMs $BootTimeoutMs -ProbeTimeoutSeconds $BootProbeTimeoutSeconds -SettleSeconds $BootSettleSeconds `
+                            -SandboxRoot $sandboxRoot -RequireDaemonIsolation
+                    }
+                }
             }
         } catch {
             $expectedFailureCode = 2
@@ -1002,6 +1049,12 @@ try {
             pnpm            = [string]$hostDescriptor.pnpm
         }
     }
+    $nextActions = @(if (-not $gatePassed) {
+            Get-AutoUpgradeVerifyNextActions -BootGate $(if ($null -ne $bootGate) { ConvertTo-GateEvidence -Gate $bootGate } else { $null }) `
+                -IsCore:$isCore -Profile $Profile -Spec $Spec `
+                -Isolated:([bool]($isCore -and $null -ne $isolation)) `
+                -DisabledEntryIds @(if ($null -ne $isolation) { @($isolation.failedEntryIds) } else { @() })
+        })
     $safeHostIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $hostDescriptor) -DshHome $resolvedHome
     $report = [ordered]@{
         schemaVersion     = 3
@@ -1041,6 +1094,8 @@ try {
         }
         coreIsolation     = if ($isCore -and $null -ne $isolation) {
             [ordered]@{
+                mode         = $isolationMode
+                resolved     = (@($isolation.failed).Count -gt 0)
                 enabled      = @($isolation.enabled)
                 failed       = @($isolation.failed)
                 inactiveBundles = @($inactiveBundles)
@@ -1065,6 +1120,7 @@ try {
         sandboxRoot       = $sandboxRoot
         bundleActivation  = $bundleActivation
         dependencyDrift   = $dependencyDrift
+        nextActions       = @($nextActions)
         evidence          = '$DSH_HOME/auto-upgrade'
     }
     if (-not $gatePassed) { $report['error'] = $txn.error }
@@ -1074,10 +1130,16 @@ try {
     Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeReport) + "`n")
 
     $bootLine = if ($NoBoot) { '- boot：skipped（rehearsal，不产生可提升候选）' } elseif ($bootGate) { "- boot：$(if ($bootGate.ok) { 'ok' } else { 'failed' })，HTTP $($bootGate.status)，marker=$($bootGate.marker)，$($bootGate.durationMs) ms" } else { '- boot：not run（dump gate failed）' }
+    $topAction = @($nextActions) | Select-Object -First 1
+    $topActionHint = if ($null -ne $topAction -and -not [string]::IsNullOrWhiteSpace([string]$topAction.command)) {
+        ' 命令：' + [string]$topAction.command
+    } else { '' }
     $nextLine = if ($gatePassed) {
         '- 证据最终化中；完成后本文件会被更新。'
     } elseif ($driftBlocked) {
         "根依赖出现主版本回退，阻止提升；确认后再用 -AllowDependencyDrift 放行：$driftError"
+    } elseif ($null -ne $topAction) {
+        [string]$topAction.consequence + $topActionHint
     } else {
         '修复后重跑 verify；生产面未改动。'
     }

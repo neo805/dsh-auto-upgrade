@@ -1,5 +1,23 @@
 # N10 施工交接
 
+## 0. N10.9（2026-11-29）：rc.5 实战首轮修复
+
+首次 Web rc.5 实战在 core 候选 boot 阶段中止，暴露四类缺陷，均已按测试先行修复：
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| boot 失败无归因 | 报告只有 `fatal activation log: did not activate`，没有插件名与原因 | `AutoUpgrade.Gates` 解析 `failingEntries`/`refusalClass`/`activationDiagnostics`，`reasonCode` 区分 contract/declaration/startup | `BootAttribution.Next`(32) |
+| 契约拒载被当“新型失败” | `dsh-effort-router` 白名单只到 rc.3，主动 Refusing to load，静态闸门放行 | 隔离判定 `Get-AutoUpgradeIsolationDecision` + 优先级 `nextActions`，Core Verify 默认自动隔离重试（`-NoAutoIsolate` 关闭）；失败族 F14 | `BootIsolation.Next`(37) |
+| 运行时副本陈旧/缺失 | 演练实际用 `$DSH_HOME/auto-upgrade/scripts` 的 rc.1 副本，缺 `-IsolateBundles` | `Install-AutoUpgradeRuntime.ps1` 物化 + `.scripts-version`，陈旧副本 `DEPLOYED_SCRIPTS_STALE` 硬拒，Scan 报 `deployment-scripts-stale`；物化目标修正为文档路径（原先多嵌一层 `scripts`）、多 profile 版本联合判定、`-Check` 不能洗白漂移 | `DeploymentRuntime.Next`(44) |
+| `failed` 终态像活事务 | 失败事务被计入 active，看不出该收敛什么 | `failed` 退出 active 计算，改报 `failed-transaction-unconverged` 与三条收敛选项 | `FailedTerminal.Next`(13) |
+
+实机复检追加一条（2026-11-29）：在线 Scan 曾把最高 tag `alpha` 当推荐目标（`0.2.3-alpha.3`），
+而默认安装拿到的是 `latest`（`0.2.2-rc.5`）。现 core 推荐固定取 `latest` tag
+（`selectionPolicy=latest-tag`、`pickedVersion`、`availableTags` 全量记录），更高 tag 只记录不推荐；
+已有 `HostCompatibility`(235) 覆盖，实机复验输出 `latest dist-tag 0.2.2-rc.5`。
+
+仍未做（N11）：把“停宿主→提升→起宿主”移进分离 Supervisor、插件自举握手接入生产切换链。
+
 ## 1. 当前状态
 
 - N10.1–N10.6 的生产实现已完成，先行测试全部转绿；N10.7 全量回归已通过（`PASS: 92 test file(s)`，退出码 0；Node `node --test "test/*.test.mjs"` 38/38），发布候选已打包并在隔离 Web profile 完成安装与只读扫描验证。**尚未升级任何真实 profile，尚未 push/tag。**
@@ -93,3 +111,4 @@ pwsh -File test/ps/Run-All.ps1
 ## 6. 实战启动条件
 
 N10 全绿、发布候选和 Web 验收完成后，由用户触发 `docs/N10-PRODUCTION-EXERCISE.md`：先只读 Online Scan，再 Web 第三方插件，再显式 `0.2.2-rc.5` 的 Web Core。Desktop 另行批准；本插件自更新必须等 N11 的 M4 生产接线完成。
+

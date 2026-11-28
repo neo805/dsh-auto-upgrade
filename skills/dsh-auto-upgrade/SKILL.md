@@ -35,12 +35,28 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 
 ## 1. 跑扫描
 
+命令里的 `$env:DSH_HOME/auto-upgrade/scripts` 是**运行时副本**，`dsh plugin add` 不会
+创建它。首次使用、或每次升级本插件之后，先物化一次：
+
+```powershell
+pwsh -File $env:DSH_HOME/profiles/<profile>/node_modules/dsh-auto-upgrade/scripts/Install-AutoUpgradeRuntime.ps1 `
+  -DshHome $env:DSH_HOME -Force
+```
+
+脚本目录不存在、或 `.scripts-version` 与已安装插件版本不一致时，扫描会把这个漂移报成
+`deployment-scripts-stale` 待办；陈旧副本自己会硬拒执行（`DEPLOYED_SCRIPTS_STALE`），所以
+不要绕过它去直接跑 `node_modules` 里的脚本或手抄旧副本——那正是历史上运行旧闸门的地方。
+`-Check` 只做只读体检（同步 exit 0、漂移 exit 3）。
+
 ```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web -Online
 ```
 
 `-Online` 才会查询 npm dist-tags 并填 `latest/updateAvailable`；不带它时扫描只做本地
 清单与兼容性判断，报告会明确显示“未检查更新”，不要据此说“已经是最新版”。
+
+core 的推荐版本取 `latest` dist-tag（默认安装会拿到的版本），所有 tag 记在 `availableTags`；
+更高的 tag（如 `alpha`）只记录、不推荐——要把生产升到非 `latest` 的版本必须显式指定 `-Spec`。
 
 脚本输出一行 JSON（`ok / status / gatesOk / phase / generatedAt / dsh / profiles /
 pending / report / durationMs`），并落一份 JSON + Markdown 报告。它**零模型调用**：
@@ -77,7 +93,12 @@ core 候选会按官方 global-npm 布局安装（packageRoot 内含完整依赖
 `$DSH_HOME/auto-upgrade/policy.yml` 的 `coreImpact.skipProfiles` 显式跳过不常用 profile（v0.3 起为唯一用户配置源；旧 `config.json` 必须迁移，不能双读），
 跳过项会进入报告。需要定位“哪个插件会带崩新 core”时加 `-IsolateBundles`：它保留
 `dsh-base`/`dsh-web-app`，先禁用其余插件并从全禁用基线逐批启动，再把崩溃 bundle 的 entry
-写成候选 `cordis.patch.yml` 的 `disabled: true`。这只是候选验证；core 事务的
+写成候选 `cordis.patch.yml` 的 `disabled: true`。**boot 闸门失败且宿主点名了具体 entry 时，
+Verify 会自己用这条路线重试一次**（`coreIsolation.mode=auto`，除非传 `-NoAutoIsolate`），
+报告给出 `BUNDLE_REFUSED_CONTRACT` / `BUNDLE_REFUSED_DECLARATION` 归因与按优先级排好的
+`nextActions`，第一条就是“隔离并继续”。这是最常见的一类 core 升级失败（插件自带运行时
+契约白名单、遇到新 core 主动 Refusing to load），对应失败族 F14；不要把它读成“新型失败”
+然后挂起升级。无归因（`failingEntries` 为空）时才需要人读 `activationDiagnostics` 再判断。这只是候选验证；core 事务的
 supervisor/live 路径要求绑定事务、promotion 宿主与最终 live 宿主的
 `live-activation-v1` 证据，只有 Transaction 提交后才可报告 committed。Switch 不再提供
 `-StagedActivation` 参数（已物理删除），单次 BootGate 不能单独冒充 AC-6/M2 的全禁用基线与
