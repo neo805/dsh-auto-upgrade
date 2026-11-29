@@ -251,6 +251,31 @@ function Stop-WebHostAdapterStaleOwnedHosts {
     return @($stopped)
 }
 
+function Resolve-AutoUpgradeWebHostCommand {
+    <#
+    .SYNOPSIS  Normalize a dsh command to something CreateProcess can launch.
+    .DESCRIPTION  PowerShell's command table returns `dsh.ps1` first on this machine. Handing a
+                  .ps1 path to Start-Process goes through ShellExecute and raises the Windows
+                  "choose an app" dialog when .ps1 has no association — which is exactly what an
+                  operator sees as random popups during an upgrade. Always resolve to the sibling
+                  .cmd/.exe first.
+    #>
+    param([Parameter(Mandatory = $true)][string]$DshCommand)
+    $candidate = $DshCommand
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        $candidate = (Resolve-Path -LiteralPath $candidate).Path
+    } else {
+        $found = Get-Command -Name $DshCommand -CommandType Application, ExternalScript -ErrorAction SilentlyContinue | Select-Object -First 1
+        if ($null -eq $found) { throw "dsh command not found: $DshCommand; pass the .cmd/.exe shim explicitly" }
+        $candidate = [string]$found.Source
+    }
+    if ($candidate -notmatch '\.ps1$') { return $candidate }
+    foreach ($extension in @('.cmd', '.exe', '.bat')) {
+        $sibling = [System.IO.Path]::ChangeExtension($candidate, $extension)
+        if (Test-Path -LiteralPath $sibling -PathType Leaf) { return (Resolve-Path -LiteralPath $sibling).Path }
+    }
+    throw "dsh resolved to a PowerShell script with no executable shim: $candidate"
+}
 function New-AutoUpgradeWebHostAdapter {
     <#
     .SYNOPSIS  Build the six callbacks consumed by Invoke-AutoUpgradeLiveStagedActivation.
@@ -336,7 +361,7 @@ function New-AutoUpgradeWebHostAdapter {
             $env:DSH_HOME = $dshHomeFull
             $env:DSH_PROFILE = $Profile
             $arguments = @('--profile', $Profile, '--port', '0', '--no-open')
-            $process = Start-Process -FilePath $DshCommand -ArgumentList $arguments -PassThru -NoNewWindow `
+            $process = Start-Process -FilePath (Resolve-AutoUpgradeWebHostCommand -DshCommand $DshCommand) -ArgumentList $arguments -PassThru -NoNewWindow `
                 -RedirectStandardOutput $state.Stdout -RedirectStandardError $state.Stderr
             $state.Process = $process
             $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
@@ -514,4 +539,4 @@ function New-AutoUpgradeWebHostAdapter {
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Stop-WebHostAdapterStaleOwnedHosts, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree
+Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Resolve-AutoUpgradeWebHostCommand, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Stop-WebHostAdapterStaleOwnedHosts, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree

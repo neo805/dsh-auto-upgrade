@@ -1,3 +1,13 @@
+## 0. N10.12（2026-11-29）：模块自足、执行默认值与测试台账隔离
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| host probe 缺 Core 导入 | `genui` 升级在启动任何 probe 宿主前报“术语 `Resolve-AutoUpgradeExecutableShim` 不会被识别” | `AutoUpgrade.HostToolProbe.psm1` 自己导入 Core | `HostToolProbeCleanImport.Next`(3) |
+| 默认值没写死 | 模型把“是否授权自举升级”抛回用户 | 两个 skill 增加“默认执行契约”：默认会话内自举，仅重启前告知 | 文档评审 |
+| Start-Process 弹窗 | 测试时反复出现 Windows“选择应用”窗口 | WebHostAdapter 归一到 .cmd/.exe | `WebHostCommand.Next`(6) |
+| 历史台账污染测试 | 下一轮模型读到上一轮 PROMOTE/hand-off 并复用 | `Move-AutoUpgradeLedger.ps1` 归档证据、保留控制文件 | `LedgerArchive.Next`(27) |
+
+未做：停宿主/提升/重启仍由操作链显式执行（N11 把它们移入分离 Supervisor）；插件自举升级自身的生产接线仍在 N11。
 # N10 施工交接
 
 ## 0. N10.11（2026-11-29）：自举链闭环

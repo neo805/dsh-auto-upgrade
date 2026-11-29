@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.9`（N10 收尾 + rc.5 实战两轮修复，已施工待全量回归）。
+> 当前基线：`0.1.5-agent.10`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
-> 当前阶段：**N10.8 的两次 Web 优先实战已执行并中止：第一次是 `dsh-effort-router` 运行时契约拒载未被归因（N10.9 修复），第二次是插件排练后没有受支持的 tool A/B 矩阵生成路径（N10.10 修复）**。剩余步骤是 N10.10 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前阶段：**N10.8 的 Web 优先实战已执行四轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）。剩余步骤是 N10.12 全量回归 → 重打包 → 更新 Web profile 安装 → 归档历史台账 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -102,6 +102,30 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 验收：`TransactionSupersede.Next`(12)、`WebHostStart.Next`(15)、`ToolProbeStability.Next`(13)
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
+
+### N10.12 模块自足、执行默认值与测试台账隔离（2026-11-29）
+
+第四轮实机（genui 0.16.0→0.17.0）在 tool A/B 链第一步就失败，且模型把“是否授权自举升级”又抛回给用户：
+两个都是插件自身的默认值问题，不是模型判断问题。
+
+1. **模块自足**：`AutoUpgrade.HostToolProbe.psm1` 只导入兄弟模块 `AutoUpgrade.ToolProbe.psm1`，
+   兄弟对 Core 的导入不传播到本模块作用域，`Resolve-AutoUpgradeHostProbeExecutable` 解析 shim 时
+   报“术语 `Resolve-AutoUpgradeExecutableShim` 不会被识别”。改为本模块自己导入 Core，并用
+   `HostToolProbeCleanImport.Next` 在干净 pwsh 里只导入这一个模块来锁定。
+2. **执行默认值**：两个 skill 增加“默认执行契约”——用户要求升级即默认当前会话内自举跑完整条链，
+   不把“是否执行升级/是否授权自举”当待决问题；唯一需要先告知的是“即将停宿主并重启、可能打断其他会话”。
+3. **宿主启动不再走 ShellExecute**：`Get-Command dsh` 在本机先解析到 `dsh.ps1`；把它交给
+   `Start-Process` 会走 ShellExecute，在没有 .ps1 关联时弹出 Windows“选择应用”窗口（测试时多次
+   打扰用户）。`AutoUpgrade.WebHostAdapter.psm1` 新增 `Resolve-AutoUpgradeWebHostCommand`，
+   `StartHost` 先归一到同目录 `.cmd/.exe`，与 Gates / host probe 保持一致。
+4. **测试台账隔离**：`Move-AutoUpgradeLedger.ps1` 把 `reports/tx/shadow/candidates/journal` 与根目录
+   链式脚本、PROMOTE 文档移入 `<home>/auto-upgrade-archive/<stamp>/`，保留 `policy.yml`、`state.json`、
+   `locks/`、`scripts/`、`.scripts-version`；有可续事务时拒绝（exit 3），`-WhatIf` 不动盘。
+
+验收：`HostToolProbeCleanImport.Next`(3)、`LedgerArchive.Next`(27)、`WebHostCommand.Next`(6) 改动前红/改动后绿；
+HostToolProbe 17 / ToolProbe 86 / ToolProbePlan.Next / WebHostStart.Next 15 不回归；
+全量套件数 99→102，Node 38/38。
+
 ### N10.10 tool A/B 矩阵的官方生成路径（2026-11-29）
 
 第二次实战把 `dsh-excel-chat 0.43.0 → 0.45.0` 推到 `rehearsed` 后停住：`tool-ab-v2` 是硬闸门，

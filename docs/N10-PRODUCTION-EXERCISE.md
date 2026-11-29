@@ -11,7 +11,8 @@
 5. 取得 rc.5 包后，逐版阅读 rc.3→rc.4→rc.5 的升级指南与兼容性变化。当前 rc.3 文档不能预测 rc.5。
 6. rc.5 使用显式精确 spec；不把单次演练扩成全局 prerelease 自动升级策略。
 7. 先物化运行时副本：`pwsh -File <profile>/node_modules/dsh-auto-upgrade/scripts/Install-AutoUpgradeRuntime.ps1 -DshHome <home> -Force`，再用 `-Check`（exit 0）或 Scan 的 `deployment-scripts-stale` 待办确认真的是当前版本。`dsh plugin add` 不会创建 `$DSH_HOME/auto-upgrade/scripts`；陈旧副本不物化就会用旧闸门升新 core（实战已经踩过）。
-8. 提升前宿主必须停。承载当前会话的宿主握着 profile 文件句柄，不能在自己的会话里完成 promote；先在独立会话停宿主，再让 Supervisor 负责停/起与 live 证据。
+8. 每轮实战前先归档历史台账：`pwsh -File <profile>/node_modules/dsh-auto-upgrade/scripts/Move-AutoUpgradeLedger.ps1 -DshHome <home>`（有可续事务时 exit 3，先收敛）。这是为了测试环境干净——上一轮的 `PROMOTE-*.md`/`chain-*.ps1`/`reports` 会被下一轮模型当作经验读走。
+9. 提升前宿主必须停。承载当前会话的宿主握着 profile 文件句柄，不能在自己的会话里完成 promote。停宿主会中断本会话，这是预期行为：**先告知用户即将重启（只为避免打断其他会话），不要把它当成“是否授权升级”的问题**；随后用脱离会话的进程执行停宿主 → Switch → Commit → `Start-AutoUpgradeWebHost.ps1` 重启，用户重连后继续。
 
 ## 1. 只读 Online Scan
 

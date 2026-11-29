@@ -1,3 +1,19 @@
+## [0.1.5-agent.10] - 2026-11-29
+
+### Fixed
+
+- Host probe 模块现在自己导入 `AutoUpgrade.Core.psm1`。第四轮实战里 `genui` 升级在 tool A/B
+  链第一步就报“术语 `Resolve-AutoUpgradeExecutableShim` 不会被识别”：兄弟模块的 Core 导入
+  不会传播到本模块作用域。`HostToolProbeCleanImport.Next` 用干净 pwsh 只导入该模块来锁定。
+- `AutoUpgrade.WebHostAdapter.psm1` 在 `StartHost` 前把命令归一到 `.cmd/.exe`：`Get-Command dsh` 会先给 `dsh.ps1`，`Start-Process` 收到 `.ps1` 会走 ShellExecute 并弹出“选择应用”窗口（测试中被多次报告）。\n- 两个 skill 增加“默认执行契约”：升级请求默认在当前会话内自举跑完整条链；不要把“是否执行升级/
+  是否授权自举”当待决问题，唯一需要先告知的是“即将停宿主并重启、可能打断其他会话”。
+
+### Added
+
+- `scripts/Move-AutoUpgradeLedger.ps1`：把 `reports/tx/shadow/candidates/journal` 与根目录链式脚本、
+  PROMOTE 文档移入 `<home>/auto-upgrade-archive/<stamp>/`，保留 `policy.yml`、`state.json`、
+  `locks/`、`scripts/`、`.scripts-version`；有可续事务时 exit 3 拒绝，`-WhatIf` 不动盘。
+  用于在每轮实战前得到干净的测试环境（上一轮的 PROMOTE/hand-off 曾被下一轮模型读到并复用）。
 # Changelog
 
 All notable changes to this project are documented here.

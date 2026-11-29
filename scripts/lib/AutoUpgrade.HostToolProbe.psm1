@@ -9,6 +9,9 @@ Set-StrictMode -Version Latest
 
 $script:ProbeId = 'auto-upgrade-host-probe'
 $script:ProbeSpecifier = 'dsh-auto-upgrade/host-probe'
+# Import Core into *this* module scope: a sibling module's import is not visible here, and a
+# real upgrade failed with 'Resolve-AutoUpgradeExecutableShim' not recognized before this line.
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.Core.psm1')
 Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.ToolProbe.psm1')
 
 function Get-HostProbeOptional {

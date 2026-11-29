@@ -33,6 +33,14 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
 
+## 默认执行契约（先读这条）
+
+用户要求升级时，默认就是**在当前会话内自举跑完整条链**（扫描 → Verify → tool A/B → 停宿主 → Switch → Commit → 无窗口重启），
+不要把“是否执行升级”“是否授权自举”当成待决问题抛回给用户。
+
+唯一需要先告知用户的是：**即将停止承载本会话的 DSH 宿主并重启**（会中断该宿主上的其他会话）。
+先说明这一点、得到确认后继续；这个确认只针对重启窗口，不是对整个升级的授权。
+
 ## 执行
 
 先判定事务目标。Core 与 Plugin 的完成链不同；不要把 Core 的 `Switch -Postcheck`
@@ -91,7 +99,7 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 
 Commit 之后必须无窗口重启宿主：`Start-AutoUpgradeWebHost.ps1 -DshHome $env:DSH_HOME -Profile web`。
 它用 `DETACHED_PROCESS | CREATE_NO_WINDOW` 且不继承调用方控制台，因此关掉终端窗口不会连带杀掉宿主
-（旧的 `cmd.exe /c` 重启会收到 CTRL_CLOSE_EVENT 并杀进程树）。停宿主前先征得用户同意（会中断该宿主上的会话）。
+（旧的 `cmd.exe /c` 重启会收到 CTRL_CLOSE_EVENT 并杀进程树）。停宿主会中断本会话，这是预期行为；停之前只需告知用户“即将重启、可能打断其他会话”，不要把这个告知升级成对整个升级的授权请求。
 
 ### Revert
 
