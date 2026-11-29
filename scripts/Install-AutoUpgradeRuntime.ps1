@@ -66,6 +66,29 @@ try {
         Write-RuntimeResult ([ordered]@{ ok = $false; phase = 'RUNTIME'; status = 'invalid-source'; error = 'source root does not contain the auto-upgrade scripts' }) 1
     }
 
+    # A deployed copy cannot copy over itself. Drift reports tell the operator to rerun the
+    # deployed installer with -Force, so take the bytes from the newest installed plugin
+    # package instead of failing with "cannot overwrite itself".
+    $preState = Get-AutoUpgradeDeploymentState -ScriptRoot $source -DshHome $resolvedHome -ScriptsSourceRoot $source
+    if ([string]::Equals($source, [string]$preState.deployedScriptsRoot, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $installed = @(Get-ChildItem -LiteralPath (Join-Path $resolvedHome 'profiles') -Directory -ErrorAction SilentlyContinue |
+            ForEach-Object { Join-Path $_.FullName 'node_modules\dsh-auto-upgrade\scripts' } |
+            Where-Object { Test-Path -LiteralPath (Join-Path $_ 'Invoke-AutoUpgradeScan.ps1') -PathType Leaf })
+        if ($installed.Count -gt 0) {
+            $source = $installed | Sort-Object {
+                $manifestPath = Join-Path (Split-Path -Parent $_) 'package.json'
+                if (Test-Path -LiteralPath $manifestPath -PathType Leaf) { (Get-Item -LiteralPath $manifestPath).LastWriteTimeUtc } else { [datetime]::MinValue }
+            } -Descending | Select-Object -First 1
+        } elseif (-not $Check) {
+            Write-RuntimeResult ([ordered]@{
+                    ok    = $false
+                    phase = 'RUNTIME'
+                    status = 'invalid-source'
+                    error = "the deployed copy cannot refresh itself and no installed plugin package was found under '$resolvedHome\profiles\*\node_modules\dsh-auto-upgrade'"
+                }) 1
+        }
+    }
+
     $sourceVersion = $null
     $sourcePackageJson = Join-Path (Split-Path -Parent $source) 'package.json'
     if (Test-Path -LiteralPath $sourcePackageJson -PathType Leaf) {

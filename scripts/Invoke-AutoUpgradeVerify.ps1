@@ -1054,6 +1054,13 @@ try {
                 -IsCore:$isCore -Profile $Profile -Spec $Spec `
                 -Isolated:([bool]($isCore -and $null -ne $isolation)) `
                 -DisabledEntryIds @(if ($null -ne $isolation) { @($isolation.failedEntryIds) } else { @() })
+        } elseif (-not $isCore -and [string]::IsNullOrWhiteSpace($ToolProbePath)) {
+            # Gate passed, but a plugin transaction cannot reach `verified` without the tool
+            # A/B matrix. Name the whole chain here: an option the operator has to
+            # reconstruct from a report is an option that does not exist.
+            $profileInUse = @(Get-AutoUpgradeProfileTargetProcessProblems -Record $txn).Count -gt 0
+            Get-AutoUpgradeToolProbeNextActions -TxnId $txnId -Profile $Profile -Plugin $Plugin -Spec $Spec `
+                -CandidatePath $candidateProfile -ProfileInUse $profileInUse
         })
     $safeHostIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $hostDescriptor) -DshHome $resolvedHome
     $report = [ordered]@{

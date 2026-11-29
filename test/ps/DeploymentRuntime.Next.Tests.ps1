@@ -138,6 +138,33 @@ try {
     $state = Get-AutoUpgradeDeploymentState -ScriptRoot $scriptsRoot -DshHome $fixtureHome
     Assert-True (-not $state.drifted) 'the refreshed copy is in sync again'
 
+    # --- a stale deployed copy refreshes itself from the installed package ---------
+    # Drift reports tell the operator to rerun the *deployed* installer with -Force. That
+    # used to fail with "cannot overwrite itself", leaving the remedy unusable.
+    $selfHome = Join-Path $tmp 'self-home'
+    $selfProfile = Join-Path $selfHome 'profiles\demo'
+    New-Item -ItemType Directory -Force -Path $selfProfile | Out-Null
+    Set-Content -Path (Join-Path $selfProfile 'package.json') -Value '{"name":"demo","dependencies":{}}' -Encoding utf8
+    Set-Content -Path (Join-Path $selfProfile 'cordis.patch.yml') -Value '- insert: []' -Encoding utf8
+    $pkgScripts = Join-Path $selfHome 'profiles\demo\node_modules\dsh-auto-upgrade\scripts'
+    New-Item -ItemType Directory -Force -Path (Join-Path $pkgScripts 'lib') | Out-Null
+    Copy-Item -Path (Join-Path $scriptsRoot '*.ps1') -Destination $pkgScripts -Force
+    Copy-Item -Path (Join-Path $scriptsRoot 'lib\*.psm1') -Destination (Join-Path $pkgScripts 'lib') -Force
+    Set-Content -Path (Join-Path $selfHome 'profiles\demo\node_modules\dsh-auto-upgrade\package.json') -Value (@{ name = 'dsh-auto-upgrade'; version = $projectVersion } | ConvertTo-Json -Compress) -Encoding utf8
+    # mark the package copy so the refreshed bytes are traceable to it
+    Add-Content -Path (Join-Path $pkgScripts 'Invoke-AutoUpgradeScan.ps1') -Value '# refreshed from the installed package' -Encoding utf8
+    $seed = Invoke-Runtime @($installScript, '-DshHome', $selfHome, '-Force', '-SourceRoot', $scriptsRoot)
+    Assert-Equal 0 $seed.code 'seed the deployed copy from the repository'
+    $deployedInstaller = Join-Path $selfHome 'auto-upgrade\scripts\Install-AutoUpgradeRuntime.ps1'
+    Assert-True (Test-Path -LiteralPath $deployedInstaller -PathType Leaf) 'the deployed copy has its own installer'
+    $selfRefresh = Invoke-Runtime @($deployedInstaller, '-DshHome', $selfHome, '-Force')
+    Assert-Equal 0 $selfRefresh.code 'the deployed copy can refresh itself from the installed package'
+    Assert-Match ([string]$selfRefresh.json.deployedRoot) 'auto-upgrade\\scripts$' 'the refresh reports the scripts directory'
+    $refreshed = Get-Content -LiteralPath (Join-Path $selfHome 'auto-upgrade\scripts\Invoke-AutoUpgradeScan.ps1') -Raw
+    Assert-Match $refreshed 'refreshed from the installed package' 'the deployed bytes came from the installed package'
+    $selfState = Get-AutoUpgradeDeploymentState -ScriptRoot $pkgScripts -DshHome $selfHome
+    Assert-True (-not $selfState.drifted) 'the self-refreshed copy is in sync with the package'
+
     # --- the scan surfaces the drift instead of hiding it -------------------------
     $scanHome = Join-Path $tmp 'scan-home'
     $scanProfile = Join-Path $scanHome 'profiles\demo'

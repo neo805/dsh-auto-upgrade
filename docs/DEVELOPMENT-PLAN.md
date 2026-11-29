@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.7`（N10 收尾 + rc.5 实战首轮修复，已施工待全量回归）。
+> 当前基线：`0.1.5-agent.8`（N10 收尾 + rc.5 实战两轮修复，已施工待全量回归）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
-> 当前阶段：**N10.8 的首次 Web 优先 rc.5 实战已执行并中止（`dsh-effort-router` 运行时契约拒载未被归因）；N10.9 针对该实战暴露的四类缺陷已施工：boot 失败归因、隔离默认与 `nextActions`、部署副本物化与漂移硬拒、`failed` 终态收敛**。剩余步骤是 N10.9 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前阶段：**N10.8 的两次 Web 优先实战已执行并中止：第一次是 `dsh-effort-router` 运行时契约拒载未被归因（N10.9 修复），第二次是插件排练后没有受支持的 tool A/B 矩阵生成路径（N10.10 修复）**。剩余步骤是 N10.10 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -83,6 +83,26 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
   `DeploymentRuntime.Next`(44)、`FailedTerminal.Next`(13) 全绿且改动前为红；Gates 87、
   HostCompatibility 230 不回归；全量 `Run-All` 与 Node 不减少分母。仍未做：把“停宿主→提升→
   起宿主”移进分离 Supervisor（N11）、插件自举生产接线（N11）。
+
+### N10.10 tool A/B 矩阵的官方生成路径（2026-11-29）
+
+第二次实战把 `dsh-excel-chat 0.43.0 → 0.45.0` 推到 `rehearsed` 后停住：`tool-ab-v2` 是硬闸门，
+但没有任何受支持的路径生成矩阵；报告只给 `-ToolProbePath` 占位符。闸门本身是对的（AC-5 要求
+真实宿主内 A/B），缺的是“从一条已验证事务走到矩阵”的正式链路与面向操作者的余下步骤。
+
+- **技术路线：** ① `AutoUpgrade.ToolProbe.New-AutoUpgradeToolProbePlan` 从记录推导
+  sceneA=live（当前内容指纹）与 sceneB=冻结候选（`shadow/<txn>/home`、记录指纹），identity
+  互异；候选字节已变则拒绝并提示重验；② `Test-AutoUpgradeToolProbePlan` 复算全部绑定，
+  返回问题列表；③ 新 CLI `New-AutoUpgradeToolProbePlan.ps1` 写 plan 并支持 `-Check`
+  （0=current、3=stale）；④ `Get-AutoUpgradeToolProbeNextActions` 把“生成 plan→双宿主 probe→
+  `-SkipInstall -ToolProbePath` 重验→（宿主占用时）停宿主再提升”按优先级写进 Verify 的
+  `nextActions`；⑤ 新增参考 `tool-ab-matrix.md`，并把旧 `ATTENTION` 说明为 housekeeping
+  （用 `Restore-AutoUpgrade.ps1` 关闭被取代的 rehearsed 事务，而非升级阻断）。
+- **验收目标：** `ToolProbePlan.Next`(43) 全绿且改动前为红；`ToolProbe` 86、
+  `BootIsolation.Next` 37、`N10ArchitectureContract` 18、`Scan` 94 不回归；实机对真实
+  `web-20261129043240-711d98` 生成 plan 成功（sceneA `bd43cdcc…`、sceneB `a6c95be1…`）。
+  仍未做：把“停宿主→提升→起宿主”移进分离 Supervisor（N11）、插件自举生产接线（N11）、
+  矩阵的自动采集（当前仍要求操作者提供 probes 清单）。
 
 ## N10 之后的路线（先讨论技术方案，再各自测试先行）
 
@@ -221,4 +241,5 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 - Web 影子：隔离 profile `webaccept-n9` 从 N9 tarball 安装 `0.1.5-agent.4`；真实 DSH Web gateway 会话的 skill catalog 含 `dsh-auto-upgrade`，安装 SKILL.md 与 workspace 源哈希一致；未安装、升级或修改真实 profile。
 - 首次完整 PowerShell 套件的 3 个失败均已修复；修复后在最终代码上重跑完整套件，结果为 `PASS: 87 test file(s)`。最终 tarball 重新打包为 53 entries，并在隔离 `webaccept-n9` 中强制安装；安装副本的 SKILL.md 哈希与工作区一致，最终包可启动 Web 影子并返回 HTTP 200。
 - 未做的真实验收：真实 Desktop Electron 完整事务、真实 scheduler 创建/重建、真实生产升级。真实宿主测试仍只能显式 opt-in。
+
 

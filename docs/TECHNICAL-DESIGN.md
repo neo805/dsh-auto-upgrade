@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文以当前代码 `0.1.5-agent.7` 为实现基线；施工版本采用 `X.X.X-agent.X`。
+> 本文以当前代码 `0.1.5-agent.8` 为实现基线；施工版本采用 `X.X.X-agent.X`。
 > 已交付机制与当前缺口分开记录，不把历史红灯继续当作现行缺陷；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -203,6 +203,7 @@ Postcheck 与 Commit；T1 历史保持不变。恢复不依赖网络、snapshot 
 | profile copy | 复制 profile 除顶层 `node_modules` 外的全部状态，保留隐藏目录、空目录、ledger 与嵌套依赖；其它 reparse point 一律拒绝且不跟随 |
 | 内容身份 | 候选整树（含 `node_modules`）以 `candidate-content-v2` 绑定；reparse point 记录而不跟随 |
 | boot 归因 | 启动 stderr 中的激活诊断解析为 `failingEntries` / `refusalClass` / `activationDiagnostics`，`reasonCode` 取 `BUNDLE_REFUSED_CONTRACT`、`BUNDLE_REFUSED_DECLARATION` 或 `STARTUP_FAILED` |
+| tool A/B plan | `New-AutoUpgradeToolProbePlan.ps1` 从事务记录推导双场景：sceneA=live（当前内容指纹）、sceneB=冻结候选（记录指纹），identity 互异；候选字节漂移即拒绝；`-Check` 区分 current/stale |
 
 boot 门失败不再只存匹配短语。`ConvertFrom-AutoUpgradeActivationLog` 只接受宿主自己的
 `<entry> (<package>): Error|Warning: <msg>` 形状（防插件自述伪造），按
@@ -408,7 +409,7 @@ pwsh -File test/ps/Run-All.ps1
 - M5 InstallNew 只接受用户明确给出的精确包名，歧义即停，并复用 Verify `-AddBundle`；不新增安装引擎。
 - `WebLive.Acceptance.ps1` 等真实宿主测试保持独立 opt-in，必须同时提供显式开关和隔离
   `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本是
-  `0.1.5-agent.7`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
+  `0.1.5-agent.8`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
 
 - 真实演练：本地构建的 `0.2.2-rc.3` 候选 `core-20261113215829-30c8f2`（ambient 宿主仍为
   `0.2.2-rc.2`）的 16 个可隔离 bundle 在 baseline、3 个批次和 final 中全部通过，
@@ -416,4 +417,5 @@ pwsh -File test/ps/Run-All.ps1
   包含 `corecanary`/`webaccept` 两个 web-boot 和 `headless`/`headlessaccept` 两个
   config-only；`conc02`/`conc03`/`r9probe`/`coreprobe` 是显式配置跳过，Desktop 以
   Electron 独占排除。
+
 

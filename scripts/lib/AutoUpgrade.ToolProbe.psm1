@@ -309,4 +309,190 @@ function Invoke-AutoUpgradeToolAbMatrix {
     }
 }
 
-Export-ModuleMember -Function @('Invoke-AutoUpgradeToolAbMatrix', 'Get-ToolOutcomeSnapshot', 'Get-ToolDecision')
+function Get-ToolPlanFingerprint {
+    param([string]$ProfilePath)
+    $resolved = [System.IO.Path]::GetFullPath($ProfilePath)
+    if (-not (Test-Path -LiteralPath $resolved -PathType Container)) {
+        throw "tool A/B plan requires an existing profile directory: $resolved"
+    }
+    return [string](Get-ProfileContentFingerprint -ProfilePath $resolved).hash
+}
+
+function New-AutoUpgradeToolProbePlan {
+    <#
+    .SYNOPSIS  Build the host A/B plan for one transaction.
+    .DESCRIPTION  The matrix is a hard gate, so the plan must be derived from the
+                  transaction record instead of typed by hand: scene A is the live profile,
+                  scene B is the frozen shadow candidate. Hashes are computed here, and a
+                  candidate whose bytes moved since verification is refused rather than
+                  bound to stale evidence.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Record,
+        [string]$DshCommand = 'dsh',
+        [Parameter(Mandatory = $true)][AllowEmptyCollection()][object[]]$Probes,
+        [ValidateRange(0, 600000)][int]$DurationWarningMs = 1000
+    )
+
+    $txnId = [string](Get-ToolOptional -Object $Record -Name 'txnId')
+    $profile = [string](Get-ToolOptional -Object $Record -Name 'profile')
+    $livePath = [string](Get-ToolOptional -Object $Record -Name 'livePath')
+    $candidatePath = [string](Get-ToolOptional -Object $Record -Name 'candidatePath')
+    $candidateHash = [string](Get-ToolOptional -Object $Record -Name 'candidateContentFingerprint')
+    foreach ($pair in @(
+            @('transaction id', $txnId),
+            @('profile', $profile),
+            @('live profile path', $livePath),
+            @('candidate profile path', $candidatePath),
+            @('frozen candidate fingerprint', $candidateHash),
+            @('DSH command', $DshCommand)
+        )) {
+        if ([string]::IsNullOrWhiteSpace([string]$pair[1])) {
+            throw "tool A/B plan requires the transaction $($pair[0])"
+        }
+    }
+
+    $live = [System.IO.Path]::GetFullPath($livePath)
+    $candidate = [System.IO.Path]::GetFullPath($candidatePath)
+    if (-not (Test-Path -LiteralPath $live -PathType Container)) { throw "live profile does not exist: $live" }
+    if (-not (Test-Path -LiteralPath $candidate -PathType Container)) { throw "candidate profile does not exist: $candidate" }
+    $actualCandidate = Get-ToolPlanFingerprint -ProfilePath $candidate
+    if ($actualCandidate -cne $candidateHash) {
+        throw "candidate bytes changed since verification (recorded $candidateHash, now $actualCandidate); re-verify before building a tool A/B plan"
+    }
+    $liveHash = Get-ToolPlanFingerprint -ProfilePath $live
+    $liveHome = Split-Path -Parent (Split-Path -Parent $live)
+    $candidateHome = Split-Path -Parent (Split-Path -Parent $candidate)
+
+    $seen = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    $cleanProbes = [System.Collections.Generic.List[object]]::new()
+    foreach ($probe in @($Probes)) {
+        $id = [string](Get-ToolOptional -Object $probe -Name 'id')
+        $tool = [string](Get-ToolOptional -Object $probe -Name 'tool')
+        $request = Get-ToolOptional -Object $probe -Name 'request'
+        if ([string]::IsNullOrWhiteSpace($id)) { throw 'tool A/B plan requires every probe to carry an id' }
+        if (-not $seen.Add($id)) { throw "tool A/B plan has a duplicate probe id '$id'" }
+        if ([string]::IsNullOrWhiteSpace($tool)) { throw "tool A/B plan probe '$id' requires a tool" }
+        if ($null -eq $request) { throw "tool A/B plan probe '$id' requires a request object" }
+        $cleanProbes.Add([ordered]@{ id = $id; tool = $tool; request = $request })
+    }
+    if ($cleanProbes.Count -eq 0) { throw 'tool A/B plan requires at least one probe' }
+
+    return [ordered]@{
+        schemaVersion     = 1
+        txnId             = $txnId
+        profile           = $profile
+        durationWarningMs = $DurationWarningMs
+        sceneA            = [ordered]@{
+            scene         = 'A'
+            dshCommand    = $DshCommand
+            dshHome       = $liveHome
+            profilePath   = $live
+            hostIdentity  = "live:$profile"
+            candidateHash = $liveHash
+        }
+        sceneB            = [ordered]@{
+            scene         = 'B'
+            dshCommand    = $DshCommand
+            dshHome       = $candidateHome
+            profilePath   = $candidate
+            hostIdentity  = "candidate:$txnId"
+            candidateHash = $candidateHash
+        }
+        probes            = @($cleanProbes)
+    }
+}
+
+function Test-AutoUpgradeToolProbePlan {
+    <#
+    .SYNOPSIS  Report why a plan cannot be used as evidence for this transaction.
+    .DESCRIPTION  Returns an empty array when the plan still describes the record's live
+                  profile and frozen candidate. Anything else is a problem string: a plan
+                  that points at another profile would bind evidence to the wrong bytes.
+    #>
+    [CmdletBinding()]
+    param(
+        [Parameter(Mandatory = $true)][object]$Plan,
+        [Parameter(Mandatory = $true)][object]$Record
+    )
+    $problems = [System.Collections.Generic.List[string]]::new()
+    if ([int](Get-ToolOptional -Object $Plan -Name 'schemaVersion') -ne 1) { return @('plan has an unsupported schemaVersion') }
+    $txnId = [string](Get-ToolOptional -Object $Record -Name 'txnId')
+    if ([string](Get-ToolOptional -Object $Plan -Name 'txnId') -cne $txnId) {
+        $problems.Add("plan belongs to transaction '$([string](Get-ToolOptional -Object $Plan -Name 'txnId'))' instead of '$txnId'")
+    }
+    $profile = [string](Get-ToolOptional -Object $Record -Name 'profile')
+    if ([string](Get-ToolOptional -Object $Plan -Name 'profile') -cne $profile) {
+        $problems.Add("plan names profile '$([string](Get-ToolOptional -Object $Plan -Name 'profile'))' instead of '$profile'")
+    }
+
+    $sceneA = Get-ToolOptional -Object $Plan -Name 'sceneA'
+    $sceneB = Get-ToolOptional -Object $Plan -Name 'sceneB'
+    foreach ($pair in @(@('sceneA', $sceneA), @('sceneB', $sceneB))) {
+        $name = [string]$pair[0]
+        $scene = $pair[1]
+        if ($null -eq $scene) { $problems.Add("plan has no $name"); continue }
+        foreach ($field in @('dshCommand', 'dshHome', 'profilePath', 'hostIdentity', 'candidateHash')) {
+            if ([string]::IsNullOrWhiteSpace([string](Get-ToolOptional -Object $scene -Name $field))) {
+                $problems.Add("plan $name has no $field")
+            }
+        }
+    }
+    if ($problems.Count -gt 0) { return @($problems) }
+
+    $livePath = [System.IO.Path]::GetFullPath([string](Get-ToolOptional -Object $Record -Name 'livePath'))
+    $candidatePath = [System.IO.Path]::GetFullPath([string](Get-ToolOptional -Object $Record -Name 'candidatePath'))
+    if (-not [string]::Equals([System.IO.Path]::GetFullPath([string](Get-ToolOptional -Object $sceneA -Name 'profilePath')), $livePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $problems.Add('plan scene A is not the transaction live profile')
+    }
+    if (-not [string]::Equals([System.IO.Path]::GetFullPath([string](Get-ToolOptional -Object $sceneB -Name 'profilePath')), $candidatePath, [System.StringComparison]::OrdinalIgnoreCase)) {
+        $problems.Add('plan scene B is not the transaction candidate profile')
+    }
+    if ([string](Get-ToolOptional -Object $sceneA -Name 'hostIdentity') -ceq [string](Get-ToolOptional -Object $sceneB -Name 'hostIdentity')) {
+        $problems.Add('plan scenes share one host identity')
+    }
+    if (Test-Path -LiteralPath $livePath -PathType Container) {
+        $liveHash = Get-ToolPlanFingerprint -ProfilePath $livePath
+        if ([string](Get-ToolOptional -Object $sceneA -Name 'candidateHash') -cne $liveHash) {
+            $problems.Add('plan scene A hash does not match the live profile content')
+        }
+    } else {
+        $problems.Add("live profile is missing: $livePath")
+    }
+    $frozen = [string](Get-ToolOptional -Object $Record -Name 'candidateContentFingerprint')
+    if ([string](Get-ToolOptional -Object $sceneB -Name 'candidateHash') -cne $frozen) {
+        $problems.Add('plan scene B hash does not match the frozen candidate fingerprint')
+    }
+    if (Test-Path -LiteralPath $candidatePath -PathType Container) {
+        $actual = Get-ToolPlanFingerprint -ProfilePath $candidatePath
+        if ($actual -cne $frozen) {
+            $problems.Add("candidate bytes changed since verification (recorded $frozen, now $actual)")
+        }
+    } else {
+        $problems.Add("candidate profile is missing: $candidatePath")
+    }
+    $probes = @(Get-ToolOptional -Object $Plan -Name 'probes')
+    if ($probes.Count -eq 0) { $problems.Add('plan has no probes') }
+    $ids = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::Ordinal)
+    foreach ($probe in $probes) {
+        $id = [string](Get-ToolOptional -Object $probe -Name 'id')
+        if ([string]::IsNullOrWhiteSpace($id)) { $problems.Add('plan has a probe without an id'); continue }
+        if (-not $ids.Add($id)) { $problems.Add("plan has a duplicate probe id '$id'") }
+        if ([string]::IsNullOrWhiteSpace([string](Get-ToolOptional -Object $probe -Name 'tool'))) {
+            $problems.Add("plan probe '$id' has no tool")
+        }
+        if ($null -eq (Get-ToolOptional -Object $probe -Name 'request')) {
+            $problems.Add("plan probe '$id' has no request")
+        }
+    }
+    return @($problems)
+}
+
+Export-ModuleMember -Function @(
+    'Invoke-AutoUpgradeToolAbMatrix'
+    'Get-ToolOutcomeSnapshot'
+    'Get-ToolDecision'
+    'New-AutoUpgradeToolProbePlan'
+    'Test-AutoUpgradeToolProbePlan'
+)

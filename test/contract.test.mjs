@@ -131,8 +131,9 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
   }
   // N9 added eight reviewed executor files; N10.9 adds exactly one more:
   // scripts/Install-AutoUpgradeRuntime.ps1, the reviewed materializer for the deployed copy.
+  // N10.10 adds scripts/New-AutoUpgradeToolProbePlan.ps1 (the reviewed tool A/B plan
+  // generator) and skills/dsh-auto-upgrade/references/tool-ab-matrix.md (its operator guide).
   // Any further package change needs explicit review, so this number only moves with one.
-  assert.equal(pack.entryCount, 54, "package surface changed without review");
+  assert.equal(pack.entryCount, 56, "package surface changed without review");
 
 });
-

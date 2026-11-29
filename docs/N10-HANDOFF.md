@@ -1,6 +1,30 @@
 # N10 施工交接
 
-## 0. N10.9（2026-11-29）：rc.5 实战首轮修复
+## 0. N10.10（2026-11-29）：tool A/B 矩阵的官方生成路径
+
+第二次 Web 实战把 `dsh-excel-chat 0.43.0 → 0.45.0` 推到 `rehearsed` 后停住，模型给出四条结论：
+
+| 结论 | 复核 | 处理 |
+|---|---|---|
+| `tool-ab-v2` 是硬闸门 | 正确，AC-5 要求真实宿主内 A/B，闸门不放宽 | 保留闸门，补官方生成路径 |
+| 没有官方生成矩阵的路径 | 正确，只有 `-ToolProbePath` 占位符 | 新增 `New-AutoUpgradeToolProbePlan.ps1`（从记录推导双场景，`-Check` 校验）+ `Test-AutoUpgradeToolProbePlan`；参考 `tool-ab-matrix.md` |
+| 矩阵有了也无法在本会话内提升 | 正确，`promote` 需先停宿主（`Transaction.psm1` profile-in-use 检查） | Verify 的 `nextActions` 在宿主占用时追加 `stop-host-before-promote`，文档写明前置 |
+| 既有 `ATTENTION` 干扰判断 | 实为旧事务 `close-failed-unverified`，不是阻断 | 文档说明 housekeeping；被取代的 rehearsed 事务用 `Restore-AutoUpgrade.ps1 -TxnId <old>` 关闭（never-promoted 候选 → `abort`，live 不动） |
+
+- **新 CLI 语义**：`New-AutoUpgradeToolProbePlan.ps1 -DshHome -TxnId -ProbesPath -OutPath [-Check] [-Force]`；
+  `-Check` exit 0=`plan-current`、3=`plan-stale`、1=参数/记录/阶段错误；只接受 `rehearsed|verified`；
+  候选字节与记录指纹不符即拒绝（防止对已变的候选生成注定失败的矩阵）。
+- **Verify 的余下链**：`Get-AutoUpgradeToolProbeNextActions` 输出
+  `generate-tool-probe-plan` → `run-tool-probe` → `reverify-with-matrix` →（宿主占用时）
+  `stop-host-before-promote`；`reverify-with-matrix` 用 `-SkipInstall -CandidatePath <记录候选>`，
+  新事务复算的候选指纹与冻结值一致，故无需给 Verify 加 resume 模式。
+- **验收**：`ToolProbePlan.Next`(43) 改动前红、改动后绿；`ToolProbe` 86、`BootIsolation.Next` 37、
+  `N10ArchitectureContract` 18、`Scan` 94 不回归；实机对真实 `web-20261129043240-711d98`
+  生成 plan（sceneA 哈希 `bd43cdcc…`、sceneB 冻结哈希 `a6c95be1…`）。
+- 仍未做（N11）：probes 清单的自动采集（当前要求操作者提供只读探针）、把“停宿主→提升→起宿主”
+  移进分离 Supervisor、插件自举握手接入生产切换链。
+
+## 0.1 N10.9（2026-11-29）：rc.5 实战首轮修复
 
 首次 Web rc.5 实战在 core 候选 boot 阶段中止，暴露四类缺陷，均已按测试先行修复：
 

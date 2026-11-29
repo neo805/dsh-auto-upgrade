@@ -2,7 +2,7 @@
 
 English | [中文](README.zh.md)
 
-**Version:** `0.1.5-agent.7` · [Changelog](CHANGELOG.md) ·
+**Version:** `0.1.5-agent.8` · [Changelog](CHANGELOG.md) ·
 [Requirements](docs/REQUIREMENTS.html) · [Plan](docs/DEVELOPMENT-PLAN.md) ·
 [Roadmap](ROADMAP.md) · [Collaboration norms](docs/COLLABORATION.md)
 
@@ -186,3 +186,4 @@ MIT. The transaction vocabulary (staged / quarantined / promoted / rolled back) 
 re-implemented in PowerShell. The skill-registrar shape follows the official
 `@deepseek-ai/dsh-skill-badge` (MIT). `dsh-plugin-guide`, `dsh-plugin-check` and
 `awesome-dsh-plugin-feed` informed the judging knowledge, registry check and update feed.
+

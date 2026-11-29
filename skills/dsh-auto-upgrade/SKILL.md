@@ -76,8 +76,10 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1 `
 
 Verify 在隔离候选 Home 中安装、检查形状、跑 dump 与隔离 boot，并把完整宿主身份写进报告和
 事务记录。只有 `phase=verified`、`readyToPromote=true` 才可进入 apply；`-NoBoot` 只产生
-`rehearsed`，不能提升。后续 Switch/Postcheck/Commit 必须在同一宿主身份下执行，换宿主会被
-拒绝，不能凭 HTTP 200 越过该门。
+`rehearsed`，不能提升。插件事务停在 `rehearsed` 时报告会给出 `nextActions`：先
+`New-AutoUpgradeToolProbePlan.ps1` 从记录生成 A/B plan，再跑双宿主 probe，最后用
+`-SkipInstall -ToolProbePath` 重验；完整四步链与绑定表见 `references/tool-ab-matrix.md`。
+后续 Switch/Postcheck/Commit 必须在同一宿主身份下执行，换宿主会被拒绝，不能凭 HTTP 200 越过该门。
 
 DSH 本体（core）也走同一个 Verify，只是把 `-TargetType Core` 指向完整 packageRoot：
 
@@ -188,6 +190,7 @@ git 是**可选**的。没有安装 git 时：
 ## 参考
 
 - `references/decision-table.md` —— 六道门的分支表与默认动作
+- `references/tool-ab-matrix.md` —— 插件事务从 `rehearsed` 到 `verified` 的四步链（生成 plan → 双宿主 probe → `-SkipInstall` 重验 → 停宿主再提升）
 - `references/failure-families.md` —— 失败族：症状 → 检查 → 判据
 - `references/report-format.md` —— 报告与入口文件的字段规范
 - `references/desktop-upgrade.md` —— Desktop 预演 / 准备 / 续测协议

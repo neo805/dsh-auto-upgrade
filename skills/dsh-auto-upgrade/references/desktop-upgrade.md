@@ -80,7 +80,7 @@ active，但每个新会话都因 `agent-preset/invalid` 起不来，只能切 W
 能静态拦住这种引用（`LOADER_ENTRY_UNRESOLVED`），但仍建议直接删掉冻结覆盖层、改用
 核心内置 preset，而不是逐行修补。
 
-## 6. 守护进程插件的隔离（0.1.5-rc.3 起；当前构建 0.1.5-agent.7）
+## 6. 守护进程插件的隔离（0.1.5-rc.3 起；当前构建 0.1.5-agent.8）
 
 真实事故：`billion-context` 0.1.215 候选宿主与生产 0.1.214 共享
 `~/.local/state/billion-context`，候选注册实例后，生产实例收到 `rotation-requested` 并
@@ -98,3 +98,4 @@ active，但每个新会话都因 `agent-preset/invalid` 起不来，只能切 W
 `bili.log`、sessions 等正常生产也会变的文件**不**参与指纹，否则每次闸门都会误报。
 提交后的正常宿主切换仍使用生产环境——那是交接，不是验证。
 `billion-context` 的 413 是厂商出口计量问题，修复前不要升级它。
+

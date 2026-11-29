@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-agent.7` · [变更日志](CHANGELOG.md) ·
+**版本：** `0.1.5-agent.8` · [变更日志](CHANGELOG.md) ·
 [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) ·
 [路线图](ROADMAP.md) · [协作规范](docs/COLLABORATION.md)
 
@@ -170,3 +170,4 @@ MIT。候选事务词汇（staged / quarantined / promoted / rolled back）沿�
 本项目用 PowerShell 重新实现；技能注册器形态沿用官方
 `@deepseek-ai/dsh-skill-badge`（MIT）；`dsh-plugin-guide`、`dsh-plugin-check` 与
 `awesome-dsh-plugin-feed` 分别作为判定知识、注册表检查与更新源的参考。
+

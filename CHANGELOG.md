@@ -4,6 +4,42 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-agent.X` for new entries, with the rules in [docs/COLLABORATION.md](docs/COLLABORATION.md); historical rc entries are unchanged.
 
+## [0.1.5-agent.8] - 2026-11-29
+
+N10.10: the second real exercise proved `tool-ab-v2` is a hard gate with no supported way to
+produce the required matrix. The gate stays; the missing path now exists.
+
+### Added
+
+- **`New-AutoUpgradeToolProbePlan.ps1` builds the A/B plan from a transaction record.** It
+  fills both scenes itself: scene A is the live profile (current content fingerprint), scene B
+  is the frozen candidate (`shadow/<txn>/home/...`, recorded `candidateContentFingerprint`), and
+  each scene gets a distinct host identity. A candidate whose bytes changed since verification
+  is refused with an explicit re-verify instruction instead of producing a plan that can only
+  fail. `-Check` re-validates an existing plan (exit 0 current, exit 3 stale).
+- **`Test-AutoUpgradeToolProbePlan`** re-derives every binding and reports the problems in
+  order, so a tampered or stale plan is rejected before two hosts are started.
+- **Verify now tells the operator the whole remaining chain.** A plugin verification that stops
+  at `rehearsed` returns `nextActions`: generate the plan, run the two-host probe, re-verify
+  with `-SkipInstall -ToolProbePath`, and — only when a process holds the live profile —
+  stop the host before promoting. Previously the report stopped at "rehearsed" with no path
+  forward.
+- **`skills/dsh-auto-upgrade/references/tool-ab-matrix.md`** documents the four-step chain, the
+  binding table, the read-only probe rule, and how to close the superseded transaction with
+  `Restore-AutoUpgrade.ps1` so a second active transaction does not look like a blocker.
+
+### Fixed
+
+- **A stale runtime copy can refresh itself.** The drift remedy told the operator to run the
+  *deployed* copy, which then failed with a self-overwrite error. When the caller *is* the
+  deployed copy the installer now re-seeds from the newest installed package
+  (`<home>/profiles/*/node_modules/dsh-auto-upgrade`), so the documented remedy works.
+- **The probes file accepts the documented wrapper.** `{ "schemaVersion": 1, "probes": [...] }`
+  was documented but the CLI only parsed a bare array; both shapes now work, and an unsupported
+  `schemaVersion` is rejected.
+- A stale `ATTENTION` line is explained as housekeeping (an older transaction that closed
+  unverified) rather than an upgrade blocker.
+
 ## [0.1.5-agent.7] - 2026-11-29
 
 N10.9: fixes the four defects the first real rc.5 exercise exposed. The upgrade itself was

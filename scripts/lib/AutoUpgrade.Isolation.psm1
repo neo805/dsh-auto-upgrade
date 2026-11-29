@@ -432,6 +432,59 @@ function Get-AutoUpgradeVerifyNextActions {
     return @($actions)
 }
 
+function Get-AutoUpgradeToolProbeNextActions {
+    <#
+    .SYNOPSIS  Turn "rehearsed but no tool A/B matrix" into a runnable chain.
+    .DESCRIPTION  The matrix is a hard gate, so a rehearsed plugin transaction is not a
+                  dead end: generate the plan, run the two hosts, re-verify the existing
+                  candidate bytes with the matrix. The promotion precondition is its own
+                  action because a host that holds the profile cannot be replaced from
+                  inside that host.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [string]$Profile = 'web',
+        [string]$Plugin,
+        [string]$Spec,
+        [string]$CandidatePath,
+        [string]$ScriptRoot = '$env:DSH_HOME/auto-upgrade/scripts',
+        [string]$DshHome = '$env:DSH_HOME',
+        [bool]$ProfileInUse = $false
+    )
+    $specText = if ([string]::IsNullOrWhiteSpace($Spec)) { '<spec>' } else { $Spec }
+    $pluginText = if ([string]::IsNullOrWhiteSpace($Plugin)) { '<plugin>' } else { $Plugin }
+    $planPath = "<plan-$TxnId.json>"
+    $reportPath = "<tool-ab-$TxnId.json>"
+    $actions = [System.Collections.Generic.List[object]]::new()
+    $actions.Add([ordered]@{
+            action      = 'generate-tool-probe-plan'
+            priority    = 1
+            command     = "pwsh -File $ScriptRoot/New-AutoUpgradeToolProbePlan.ps1 -DshHome $DshHome -TxnId $TxnId -ProbesPath <probes.json> -OutPath '$planPath'"
+            consequence = '闸门已通过但缺工具 A/B 矩阵，事务停留在 rehearsed。先写一份只读 probe 清单（id/tool/request），由脚本把 live profile 与 shadow 候选绑定成两个场景；不要手填哈希。'
+        })
+    $actions.Add([ordered]@{
+            action      = 'run-tool-probe'
+            priority    = 2
+            command     = "pwsh -File $ScriptRoot/Invoke-AutoUpgradeHostToolProbe.ps1 -DshHome $DshHome -PlanPath '$planPath' -OutPath '$reportPath'"
+            consequence = '依次启动两个隔离宿主（live 与候选）跑同一组只读工具，生成 tool-ab-v2 证据；不修改 live profile，也不停止正在运行的宿主。'
+        })
+    $actions.Add([ordered]@{
+            action      = 'reverify-with-matrix'
+            priority    = 3
+            command     = "pwsh -File $ScriptRoot/Invoke-AutoUpgradeVerify.ps1 -DshHome $DshHome -Profile $Profile -TargetType Plugin -Plugin '$pluginText' -Spec '$specText' -SkipInstall -CandidatePath '<candidatePath>' -ToolProbePath '$reportPath'"
+            consequence = '用同一份候选字节（-SkipInstall）重新过闸并把矩阵绑定到事务，verificationLevel 才能变成 verified；候选字节若已变化会被拒绝。'
+        })
+    if ($ProfileInUse) {
+        $actions.Add([ordered]@{
+                action      = 'stop-host-before-promote'
+                priority    = 4
+                command     = $null
+                consequence = "profile '$Profile' 正被一个运行中的宿主占用，提升需要先停掉它。承载本次会话的宿主内无法完成 promote：请在独立终端执行，并接受该宿主上的会话随之中断。"
+            })
+    }
+    return @($actions)
+}
+
 Export-ModuleMember -Function @(
     'ConvertFrom-AutoUpgradeConfigText'
     'Get-AutoUpgradeBundleEntryGroups'
@@ -444,4 +497,5 @@ Export-ModuleMember -Function @(
     'Invoke-AutoUpgradeStagedActivation'
     'Get-AutoUpgradeIsolationDecision'
     'Get-AutoUpgradeVerifyNextActions'
+    'Get-AutoUpgradeToolProbeNextActions'
 )
