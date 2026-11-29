@@ -2,7 +2,7 @@
 
 [English](README.md) | 中文
 
-**版本：** `0.1.5-agent.10` · [变更日志](CHANGELOG.md) ·
+**版本：** `0.1.5-agent.11` · [变更日志](CHANGELOG.md) ·
 [需求文档](docs/REQUIREMENTS.html) · [开发计划](docs/DEVELOPMENT-PLAN.md) ·
 [路线图](ROADMAP.md) · [协作规范](docs/COLLABORATION.md)
 

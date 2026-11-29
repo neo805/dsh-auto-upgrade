@@ -37,6 +37,9 @@ DSH 没有稳定线：每个已发布版本都是 prerelease。所以**不要**�
 
 升级请求默认由模型在当前会话内自举完成，不要反问“是否执行升级/是否授权”。唯一需要先告知用户的是
 “即将停止承载本会话的宿主并重启”；详见 `dsh-auto-upgrade-apply` 的「默认执行契约」。
+重启只走 `Start-AutoUpgradeWebHost.ps1`：它用 `CREATE_NO_WINDOW` 给整棵进程树一个隐藏控制台。
+不要用 `cmd /c start` 或 `Start-Process cmd.exe` 包装，也不要保留可见的 `.cmd` 窗口——关闭该窗口
+会向进程树发 CTRL_CLOSE，把刚重启的宿主一起停掉。
 
 ## 1. 跑扫描
 

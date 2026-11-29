@@ -7,7 +7,7 @@
     A real upgrade stopped the host, then restarted it with `cmd.exe /c`. That created a
     console window; closing it delivered CTRL_CLOSE_EVENT to the whole process tree and the
     DSH web host died with the window. The launcher must create the host with
-    DETACHED_PROCESS | CREATE_NO_WINDOW, capture its URL from a log, prove the port is
+    CREATE_NO_WINDOW (one hidden console for cmd -> pwsh -> dsh), capture its URL from a log, prove the port is
     listening, and return a pid the supervisor can stop later.
 #>
 
@@ -38,6 +38,9 @@ try {
     Assert-Match ((Get-Content -LiteralPath ([string]$payload.log) -Raw)) 'dsh web: http://127\.0\.0\.1' 'launcher: the host log carries the announced url'
     $hostPid = [int]$payload.pid
     Assert-True ($null -ne (Get-Process -Id $hostPid -ErrorAction SilentlyContinue)) 'launcher: the host outlives the launcher process'
+    $wrapper = Get-Process -Id ([int]$payload.pid) -ErrorAction SilentlyContinue
+    Assert-True ($null -ne $wrapper) 'launcher: the wrapper process runs'
+    if ($null -ne $wrapper) { Assert-Equal 0 ([int]$wrapper.MainWindowHandle) 'launcher: the wrapper console window is hidden' }
 
     $alive = $false
     $client = [System.Net.Sockets.TcpClient]::new()
@@ -61,7 +64,8 @@ try {
     }
 
     $text = Get-Content -LiteralPath $script -Raw
-    Assert-True ($text.Contains('DETACHED_PROCESS')) 'launcher: detaches from the caller console'
+    Assert-True ($text.Contains('CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP')) 'launcher: one hidden console for the whole tree'
+    Assert-True (-not ($text -match 'DETACHED_PROCESS\s*\|')) 'launcher: not detached (a console-less tree makes pwsh open a visible console)'
     Assert-True ($text.Contains('CREATE_NO_WINDOW')) 'launcher: asks for no console window'
     # AST, not text: the help block legitimately names Start-Process while explaining why it
     # is not used, and a regex would fail on the comment instead of on the code.

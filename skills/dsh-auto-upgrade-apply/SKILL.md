@@ -98,6 +98,8 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ```
 
 Commit 之后必须无窗口重启宿主：`Start-AutoUpgradeWebHost.ps1 -DshHome $env:DSH_HOME -Profile web`。
+启动器用 `CREATE_NO_WINDOW` 给 `cmd -> pwsh -> dsh` 一个共享的**隐藏**控制台；不要自己用
+`cmd /c start`、`Start-Process cmd.exe` 或可见 `.cmd` 包一层（那会弹回可见窗口）。
 它用 `DETACHED_PROCESS | CREATE_NO_WINDOW` 且不继承调用方控制台，因此关掉终端窗口不会连带杀掉宿主
 （旧的 `cmd.exe /c` 重启会收到 CTRL_CLOSE_EVENT 并杀进程树）。停宿主会中断本会话，这是预期行为；停之前只需告知用户“即将重启、可能打断其他会话”，不要把这个告知升级成对整个升级的授权请求。
 

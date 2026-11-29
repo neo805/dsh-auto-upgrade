@@ -1,3 +1,14 @@
+## [0.1.5-agent.11] - 2026-11-29
+
+### Fixed
+
+- 重启 Web 宿主的启动器改为 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，不再用
+  `DETACHED_PROCESS`。第五轮实战（genui 0.17.0 成功）后仍有一个可见 `cmd.exe` 窗口：脱离
+  控制台的进程树里，子 `pwsh` 会自己分配一个**新的可见**控制台。`CREATE_NO_WINDOW` 让
+  `cmd -> pwsh -> dsh` 共享一个隐藏控制台，测例同时断言包装进程 `MainWindowHandle = 0`。
+- 两个 skill 明确“重启只走 `Start-AutoUpgradeWebHost.ps1`”：不要用 `cmd /c start` 或
+  `Start-Process cmd.exe` 包一层，那会重新引入可见控制台；关闭该窗口会向整个进程树发
+  CTRL_CLOSE，连带停掉宿主。
 ## [0.1.5-agent.10] - 2026-11-29
 
 ### Fixed
@@ -5,7 +16,8 @@
 - Host probe 模块现在自己导入 `AutoUpgrade.Core.psm1`。第四轮实战里 `genui` 升级在 tool A/B
   链第一步就报“术语 `Resolve-AutoUpgradeExecutableShim` 不会被识别”：兄弟模块的 Core 导入
   不会传播到本模块作用域。`HostToolProbeCleanImport.Next` 用干净 pwsh 只导入该模块来锁定。
-- `AutoUpgrade.WebHostAdapter.psm1` 在 `StartHost` 前把命令归一到 `.cmd/.exe`：`Get-Command dsh` 会先给 `dsh.ps1`，`Start-Process` 收到 `.ps1` 会走 ShellExecute 并弹出“选择应用”窗口（测试中被多次报告）。\n- 两个 skill 增加“默认执行契约”：升级请求默认在当前会话内自举跑完整条链；不要把“是否执行升级/
+- `AutoUpgrade.WebHostAdapter.psm1` 在 `StartHost` 前把命令归一到 `.cmd/.exe`：`Get-Command dsh` 会先给 `dsh.ps1`，`Start-Process` 收到 `.ps1` 会走 ShellExecute 并弹出“选择应用”窗口（测试中被多次报告）。
+- 两个 skill 增加“默认执行契约”：升级请求默认在当前会话内自举跑完整条链；不要把“是否执行升级/
   是否授权自举”当待决问题，唯一需要先告知的是“即将停宿主并重启、可能打断其他会话”。
 
 ### Added

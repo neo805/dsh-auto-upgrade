@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.10`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.11`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的 Web 优先实战已执行四轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）。剩余步骤是 N10.12 全量回归 → 重打包 → 更新 Web profile 安装 → 归档历史台账 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
@@ -103,6 +103,14 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.13 重启窗口不可见（2026-11-29）
+
+- 第五轮实战（genui 0.16.0 → 0.17.0 成功）之后仍出现一个可见 `cmd.exe`：启动器此前用
+  `DETACHED_PROCESS | CREATE_NO_WINDOW`，而脱离控制台的进程树里子 `pwsh` 会**自己分配新控制台**，
+  于是出现可见窗口；关闭它还会用 CTRL_CLOSE 带走宿主。
+- 修法：启动器只用 `CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP`，让 `cmd -> pwsh -> dsh`
+  共享一个隐藏控制台；`WebHostStart.Next` 增加 `MainWindowHandle = 0` 的运行时断言。
+- 验收：`WebHostStart.Next`(18) 改动前后恒绿且新增窗口断言；全量套件数维持在 103；Node 38/38。
 ### N10.12 模块自足、执行默认值与测试台账隔离（2026-11-29）
 
 第四轮实机（genui 0.16.0→0.17.0）在 tool A/B 链第一步就失败，且模型把“是否授权自举升级”又抛回给用户：

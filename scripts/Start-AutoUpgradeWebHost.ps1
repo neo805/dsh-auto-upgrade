@@ -8,7 +8,7 @@
     the host and starting it again, so the restart must be windowless, must not share the
     caller's console, and must not die because someone closed a stray window.
 
-    This launcher creates the process with DETACHED_PROCESS | CREATE_NO_WINDOW and inherits
+    This launcher creates the process with CREATE_NO_WINDOW (one hidden console for the whole
     no handles at all: a generated .cmd wrapper runs `pwsh -Command "& '<shim>' ... *> log"`,
     so output capture is PowerShell redirection rather than handle inheritance (inheriting
     the caller's redirected pipes would make the caller block on an EOF that never arrives).
@@ -122,7 +122,6 @@ namespace AutoUpgrade
         public static extern bool CloseHandle(IntPtr handle);
 
         public const uint CREATE_NO_WINDOW = 0x08000000;
-        public const uint DETACHED_PROCESS = 0x00000008;
         public const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
         public const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
         public const int ERROR_ACCESS_DENIED = 5;
@@ -134,7 +133,10 @@ namespace AutoUpgrade
             // the child, and the caller would then block on an EOF that never arrives.
             var si = new STARTUPINFO();
             si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-            uint flags = DETACHED_PROCESS | CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
+            // CREATE_NO_WINDOW gives the whole tree (cmd -> pwsh -> dsh) one hidden console.
+            // A console-less tree makes the child pwsh allocate a *new visible* console - that is
+            // the cmd.exe window operators saw on real restarts.
+            uint flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
             if (breakaway) { flags |= CREATE_BREAKAWAY_FROM_JOB; }
             PROCESS_INFORMATION pi;
             var ok = CreateProcessW(null, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags,
