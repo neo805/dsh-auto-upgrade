@@ -1,3 +1,31 @@
+## [0.1.5-agent.14] - 2026-11-30
+
+### Fixed
+- **core 候选不再被工具 A/B 矩阵卡死（rc.5 实战阻断）**。`Invoke-AutoUpgradeVerify.ps1` 的
+  `$requiresToolProbe` 与“无矩阵即 rehearsed”两条判断原本对 core 也成立，于是 core 候选
+  即便 dump + 真实 boot 都通过、隔离探针跑了 11 次，仍只能停在 `rehearsed`，`readyToPromote`
+  永远是 false，`-SkipInstall` 重验还会被 `TOOL_PROBE_REQUIRED` 直接拒绝。现在 core 的证据
+  就是 boot（`CORE_EVIDENCE_IS_BOOT`）：矩阵只约束 plugin 目标，core 既不需要它也不因缺它降级。
+- **plan 生成器对 core 明确拒绝**。`New-AutoUpgradeToolProbePlan` 认 `target.kind='core'` 后
+  直接报 “a core transaction has no tool A/B matrix: core evidence is the real boot gate …”，
+  `Test-AutoUpgradeToolProbePlan` 对 core 记录同样给出该问题；不再把 core 的 `packageRoot`
+  当 profile 推导，产出两个起不来的宿主场景（sceneA 的 `dshHome` 落到 npm `node_modules`、
+  `profilePath` 指向包目录）。
+- **宿主场景显式携带 profile**。plan 的 `sceneA`/`sceneB` 新增 `profile` 字段，
+  `Invoke-AutoUpgradeHostProbeScene` 新增 `-ProfileName`（回退到目录名），
+  `Invoke-AutoUpgradeHostToolProbe.ps1` 传递该字段，场景启动不再靠猜叶子目录名。
+- **core 重验会收敛同类 rehearsal**。`Resolve-AutoUpgradeSupersededRehearsal` 新增
+  `-TargetKind {'plugin','core'}`；core 分支要求 `target.kind='core'`、profile 相同、候选
+  `package.json` 版本等于本次 `-Spec`，命中即把旧 rehearsed 事务标为
+  `aborted`/`superseded` 并释放守卫，避免“上一轮 rehearsal 把下一轮挡在 `transaction-active`”。
+- 入口文件不再误写“未启动宿主”：`AUTO-UPGRADE-START-HERE.md` 的摘要按 `-NoBoot`、
+  缺矩阵（仅 plugin）、其他三类分别措辞。
+
+### Tests
+- 新增 `test/ps/CoreVerification.Next.Tests.ps1`(19)：core 计划被拒、core 计划不可用于证据、
+  plugin 计划带 profile、host probe 解析 profile 且带 `-ProfileName`、Verify 两处 core 豁免、
+  core 同版本 rehearsed 被 supersede 而不同版本不动。
+
 ## [0.1.5-agent.13] - 2026-11-30
 
 ### Fixed

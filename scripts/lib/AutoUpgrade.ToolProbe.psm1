@@ -355,6 +355,13 @@ function New-AutoUpgradeToolProbePlan {
         [ValidateRange(0, 600000)][int]$DurationWarningMs = 1000
     )
 
+    # A core target is judged by the real boot gate (dump + boot, plus the isolation overlay when a
+    # bundle refuses the new core), never by a host tool matrix. Its livePath/candidatePath are
+    # package roots, so a profile-shaped scene would boot `--profile packageRoot` and fail silently.
+    $targetKind = [string](Get-ToolOptional -Object (Get-ToolOptional -Object $Record -Name 'target') -Name 'kind')
+    if ($targetKind -ceq 'core') {
+        throw 'a core transaction has no tool A/B matrix: core evidence is the real boot gate (dump + boot, with the isolation overlay when a bundle refuses the new core); re-run Invoke-AutoUpgradeVerify.ps1 -TargetType Core without -ToolProbePath'
+    }
     $txnId = [string](Get-ToolOptional -Object $Record -Name 'txnId')
     $profile = [string](Get-ToolOptional -Object $Record -Name 'profile')
     $livePath = [string](Get-ToolOptional -Object $Record -Name 'livePath')
@@ -407,6 +414,7 @@ function New-AutoUpgradeToolProbePlan {
         durationWarningMs = $DurationWarningMs
         sceneA            = [ordered]@{
             scene         = 'A'
+            profile       = $profile
             dshCommand    = $DshCommand
             dshHome       = $liveHome
             profilePath   = $live
@@ -415,6 +423,7 @@ function New-AutoUpgradeToolProbePlan {
         }
         sceneB            = [ordered]@{
             scene         = 'B'
+            profile       = $profile
             dshCommand    = $DshCommand
             dshHome       = $candidateHome
             profilePath   = $candidate
@@ -439,6 +448,11 @@ function Test-AutoUpgradeToolProbePlan {
     )
     $problems = [System.Collections.Generic.List[string]]::new()
     if ([int](Get-ToolOptional -Object $Plan -Name 'schemaVersion') -ne 1) { return @('plan has an unsupported schemaVersion') }
+    # A plan can only ever evidence a plugin change; core is judged by the boot gate.
+    $recordTargetKind = [string](Get-ToolOptional -Object (Get-ToolOptional -Object $Record -Name 'target') -Name 'kind')
+    if ($recordTargetKind -ceq 'core') {
+        return @('a core transaction has no tool A/B matrix: core evidence is the real boot gate, so this plan cannot evidence it')
+    }
     $txnId = [string](Get-ToolOptional -Object $Record -Name 'txnId')
     if ([string](Get-ToolOptional -Object $Plan -Name 'txnId') -cne $txnId) {
         $problems.Add("plan belongs to transaction '$([string](Get-ToolOptional -Object $Plan -Name 'txnId'))' instead of '$txnId'")

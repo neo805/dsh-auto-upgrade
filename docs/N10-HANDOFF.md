@@ -1,3 +1,15 @@
+## 0. N10.16（2026-11-30）：core 证据路线（boot 即证据，矩阵只约束插件）
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| core 被工具矩阵当硬闸门 | dump+真实 boot 全过、隔离探针 11 次，仍判 `rehearsed`、`readyToPromote=false`；`-SkipInstall` 重验报 `TOOL_PROBE_REQUIRED` | `$requiresToolProbe` 与“无矩阵即 rehearsed”两条判断排除 core（`CORE_EVIDENCE_IS_BOOT`） | `CoreVerification.Next`(19) |
+| plan 生成器把 core 当 plugin | sceneA `dshHome` 落到 npm `node_modules`、`profilePath` 指向包目录，两个宿主都起不来，`-Check` 还报 `plan-current` | `New-/Test-AutoUpgradeToolProbePlan` 对 core 直接拒绝并说明证据是 boot | `CoreVerification.Next` 同文件 |
+| 场景靠猜 profile | 宿主场景用目录叶子名当 `--profile` | plan 增加 `profile` 字段；`Invoke-AutoUpgradeHostProbeScene -ProfileName`；CLI 传递 | `CoreVerification.Next`(源码断言) + `HostToolProbe`(17) |
+| 上一轮 rehearsal 挡住下一轮 | `state.json` 卡 ACTIVE，重验报 `transaction-active` | supersede 支持 `-TargetKind core`（同 profile + 同 core 版本 + 候选版本匹配） | `TransactionSupersede.Next`(12) |
+| 入口文件误报 | `AUTO-UPGRADE-START-HERE.md` 写“未启动宿主”，实际已 boot | 摘要分三档（`-NoBoot` / 缺矩阵仅 plugin / 其他） | 文档评审 |
+
+未做：core 的隔离 overlay 仍由 Verify 默认自动触发（N10.9 已做）；提升仍走 `Start-AutoUpgradeSelfPromote.ps1`（N10.14）。
+
 ## 0. N10.12（2026-11-29）：模块自足、执行默认值与测试台账隔离
 
 | 缺陷 | 实测症状 | 修复 | 覆盖测试 |

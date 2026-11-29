@@ -52,6 +52,7 @@ try {
         $command = [string](Get-Optional -Object $spec -Name 'dshCommand')
         $dshHome = [string](Get-Optional -Object $spec -Name 'dshHome')
         $profilePath = [string](Get-Optional -Object $spec -Name 'profilePath')
+        $profileName = [string](Get-Optional -Object $spec -Name 'profile')
         $hostIdentity = [string](Get-Optional -Object $spec -Name 'hostIdentity')
         $candidateHash = [string](Get-Optional -Object $spec -Name 'candidateHash')
         if ([string]::IsNullOrWhiteSpace($command) -or [string]::IsNullOrWhiteSpace($dshHome) -or
@@ -60,7 +61,7 @@ try {
             throw "host A/B scene $scene is incomplete"
         }
         Invoke-AutoUpgradeHostProbeScene -DshCommand $command -DshHome $dshHome -ProfilePath $profilePath `
-            -Scene $scene -HostIdentity $hostIdentity -CandidateHash $candidateHash -Probes $probes `
+            -ProfileName $profileName -Scene $scene -HostIdentity $hostIdentity -CandidateHash $candidateHash -Probes $probes `
             -OutPath $reportPath -TimeoutSeconds $TimeoutSeconds
     }
     $result = Invoke-AutoUpgradeHostToolAb -Plan $plan -SceneRunner $runner -OutPath $OutPath

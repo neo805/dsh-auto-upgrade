@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.13`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.14`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
-> 当前阶段：**N10.8 的 Web 优先实战已执行四轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）。剩余步骤是 N10.12 全量回归 → 重打包 → 更新 Web profile 安装 → 归档历史台账 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前阶段：**N10.8 的 Web 优先实战已执行六轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）。剩余步骤是 N10.16 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -102,6 +102,31 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 验收：`TransactionSupersede.Next`(12)、`WebHostStart.Next`(15)、`ToolProbeStability.Next`(13)
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
+
+### N10.16 core 证据路线：boot 即证据，矩阵只约束插件（2026-11-30，rc.5 Web 本体实战第二轮）
+
+**实测阻断**：core 事务 `core-20261130031037-938040` 的 dump 与真实 boot 都通过（HTTP 200 + marker，
+隔离探针跑了 11 次），却因“缺工具 A/B 矩阵”被判 `rehearsed`、`readyToPromote=false`；
+`-SkipInstall` 重验被 `TOOL_PROBE_REQUIRED` 拒绝。唯一可用的 plan 生成器又把 core 的
+`packageRoot` 当 profile 推导，sceneA 的 `dshHome` 落到 npm `node_modules`、`profilePath` 指向包目录，
+两个宿主场景都起不来，`-Check` 却报 `plan-current`。生产未动，但 `state.json` 卡在 ACTIVE。
+
+**技术路线**
+1. `Invoke-AutoUpgradeVerify.ps1`：`$requiresToolProbe` 与“无矩阵即 rehearsed”两条判断排除 core
+   （注释标记 `CORE_EVIDENCE_IS_BOOT`），core 的证据固定为 dump + boot（含拒绝新 core 时的隔离 overlay）。
+2. `AutoUpgrade.ToolProbe.psm1`：`New-AutoUpgradeToolProbePlan` 见 `target.kind='core'` 即报
+   “core 没有工具 A/B 矩阵，证据是真实 boot”；`Test-AutoUpgradeToolProbePlan` 对 core 记录返回同一问题，
+   不再把包目录当 profile。
+3. plan 的 `sceneA`/`sceneB` 显式带 `profile`；`Invoke-AutoUpgradeHostProbeScene` 新增 `-ProfileName`
+   （回退目录名），`Invoke-AutoUpgradeHostToolProbe.ps1` 传递该字段。
+4. `Resolve-AutoUpgradeSupersededRehearsal` 支持 `-TargetKind core`：同 profile、同 core 版本
+   （候选 `package.json.version` 等于 `-Spec`）的旧 rehearsed 事务标为 `aborted`/`superseded`，
+   避免上一轮 rehearsal 用 `transaction-active` 挡住下一轮。
+5. `AUTO-UPGRADE-START-HERE.md` 的摘要分三档（`-NoBoot` / 缺矩阵仅 plugin / 其他），不再误写“未启动宿主”。
+
+**验收**：`CoreVerification.Next`(19) 改动前红（11 失败）/改动后绿；`HostCompatibility`(235)、
+`ToolProbe`(86)、`ToolProbePlan.Next`(47)、`Transaction`(100)、`TransactionSupersede.Next`(12) 不回归；
+全量套件数不减少。
 
 ### N10.15 Gate 报告单源化（2026-11-30，rc.5 Web 本体实战）
 

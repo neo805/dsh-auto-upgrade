@@ -1121,8 +1121,9 @@ function Resolve-AutoUpgradeSupersededRehearsal {
         [Parameter(Mandatory = $true)][string]$Profile,
         [Parameter(Mandatory = $true)][string]$Plugin,
         [Parameter(Mandatory = $true)][string]$Spec,
-        [Parameter(Mandatory = $true)][string]$CandidatePath,
-        [AllowNull()][string]$StateOwner
+        [AllowEmptyString()][string]$CandidatePath,
+        [AllowNull()][string]$StateOwner,
+        [ValidateSet('plugin', 'core')][string]$TargetKind = 'plugin'
     )
     $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $DataDir -StateOwner $StateOwner
     $result = [pscustomobject]@{ superseded = $false; txnId = $null; lifecycle = $lifecycle }
@@ -1130,9 +1131,27 @@ function Resolve-AutoUpgradeSupersededRehearsal {
     if ($active.Count -ne 1 -or @($lifecycle.corruptPaths).Count -gt 0) { return $result }
     $prior = $active[0]
     if ([string]$prior.phase -cne 'rehearsed' -or [string]$prior.profile -cne $Profile) { return $result }
-    if ([string]$prior.target.plugin -cne $Plugin -or [string]$prior.target.requestedSpec -cne $Spec) { return $result }
     $priorPath = [string]$prior.candidatePath
     if (-not (Test-Path -LiteralPath $priorPath -PathType Container)) { return $result }
+    if ($TargetKind -eq 'core') {
+        # A core rehearsal only ever booted a shadow home; the candidate identity is the core
+        # version it installed, and the boot gate is its evidence. No byte comparison is needed
+        # (and a package root is far too large to fingerprint on every retry).
+        if ([string]$prior.target.kind -cne 'core') { return $result }
+        $priorSpec = [string]$prior.target.spec
+        if ([string]::IsNullOrWhiteSpace($priorSpec)) { $priorSpec = [string]$prior.target.requestedSpec }
+        if ($priorSpec -cne $Spec) { return $result }
+        $priorPackageJson = Join-Path $priorPath 'package.json'
+        if (-not (Test-Path -LiteralPath $priorPackageJson -PathType Leaf)) { return $result }
+        $priorVersion = [string](Get-JsonFile -Path $priorPackageJson | ForEach-Object { $_['version'] })
+        if ($priorVersion -cne $Spec) { return $result }
+        $closedCore = Close-AutoUpgradeSupersededTransaction -Record $prior -Reason "superseded by a re-verification of core $Spec (transaction '$([string]$prior.txnId)')"
+        $result.superseded = $true
+        $result.txnId = [string]$closedCore.txnId
+        $result.lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $DataDir -StateOwner $StateOwner
+        return $result
+    }
+    if ([string]$prior.target.plugin -cne $Plugin -or [string]$prior.target.requestedSpec -cne $Spec) { return $result }
     if (-not (Test-Path -LiteralPath $CandidatePath -PathType Container)) { return $result }
     $priorHash = [string](Get-ProfileContentFingerprint -ProfilePath $priorPath).hash
     $candidateHash = [string](Get-ProfileContentFingerprint -ProfilePath $CandidatePath).hash

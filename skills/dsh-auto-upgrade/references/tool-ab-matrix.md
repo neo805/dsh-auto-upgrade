@@ -129,6 +129,14 @@ open; the rename cannot be completed from inside that host. So:
 - the candidate transaction stays on disk either way, so promotion can happen later in a quiet
   window without redoing steps 1–4.
 
+## Core targets have no matrix
+
+Only plugin targets have a host tool surface. A core transaction is evidenced by its dump gate and
+a real boot of the candidate core (plus the isolation overlay when a bundle refuses the new core), so
+`Invoke-AutoUpgradeVerify.ps1 -TargetType Core` needs no `-ToolProbePath`, and `New-AutoUpgradeToolProbePlan`
+refuses a core record with “core transaction has no tool A/B matrix”. If a report says `CORE_EVIDENCE_IS_BOOT`,
+that is the whole story — do not go looking for a plan.
+
 ## The probes file
 
 `New-AutoUpgradeToolProbePlan.ps1` fills the scenes from the record but never invents what to

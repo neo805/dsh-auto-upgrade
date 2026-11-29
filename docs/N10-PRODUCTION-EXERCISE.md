@@ -69,3 +69,5 @@ Web 全链通过后，才向用户提交 Desktop 演练申请。Desktop Core 由
 | Web Core | 0.2.2-rc.3→0.2.2-rc.5 | 待填 | 待填 | not-run | not-run | not-run | 必须 Supervisor committed |
 | Desktop Core/插件 | 另行批准 | 待填 | 待填 | not-run | not-run | not-run | 用户点击应用更新 |
 | dsh-auto-upgrade 自更新 | N11 后 | not-run | not-run | blocked-by-N11 | not-run | not-run | N10 不冒充 M4 已接线 |
+
+> 备注（N10.16）：core 目标没有工具 A/B 矩阵。core 的证据是 dump 闸门 + 候选 core 的真实 boot（bundle 拒载新 core 时叠加隔离 overlay）；plugin 才需要 plan/probe/-ToolProbePath。

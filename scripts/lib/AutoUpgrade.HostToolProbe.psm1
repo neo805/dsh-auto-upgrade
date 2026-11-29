@@ -211,6 +211,7 @@ function Invoke-AutoUpgradeHostProbeScene {
         [Parameter(Mandatory = $true)][string]$DshCommand,
         [Parameter(Mandatory = $true)][string]$DshHome,
         [Parameter(Mandatory = $true)][string]$ProfilePath,
+        [string]$ProfileName,
         [Parameter(Mandatory = $true)][string]$Scene,
         [Parameter(Mandatory = $true)][string]$HostIdentity,
         [Parameter(Mandatory = $true)][string]$CandidateHash,
@@ -219,7 +220,14 @@ function Invoke-AutoUpgradeHostProbeScene {
         [int]$TimeoutSeconds = 120
     )
     $resolvedProfile = [System.IO.Path]::GetFullPath($ProfilePath)
-    $profileName = Split-Path -Leaf $resolvedProfile
+    # The plan records the profile name. Deriving it from the last path segment only works while
+    # every scene path ends in a profile directory; a core-shaped path once produced
+    # `--profile packageRoot` and the host never started.
+    $profileName = if (-not [string]::IsNullOrWhiteSpace($ProfileName)) {
+        $ProfileName
+    } else {
+        Split-Path -Leaf $resolvedProfile
+    }
     if ([string]::IsNullOrWhiteSpace($profileName)) { throw 'host probe profile path is invalid' }
     if (Test-Path -LiteralPath $OutPath) {
         throw "host probe scene $Scene refuses a pre-existing report path: a stale report is not evidence"

@@ -525,14 +525,28 @@ try {
     }
     # A staged candidate is the only path that needs a pre-change matrix; define it before the
     # lifecycle guard so a matrix re-verify can supersede its own rehearsed predecessor.
-    $requiresToolProbe = $SkipInstall -and -not [string]::IsNullOrWhiteSpace($CandidatePath)
+    # CORE_EVIDENCE_IS_BOOT: a core candidate is judged by dump + boot (plus the isolation
+    # overlay when a bundle refuses the new core). A host tool A/B matrix only exists for plugin
+    # targets, so -SkipInstall must not demand one here: that dead-ended every core re-verify.
+    $requiresToolProbe = $SkipInstall -and -not [string]::IsNullOrWhiteSpace($CandidatePath) -and -not $isCore
     $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
     $knownOwner = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
     $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -StateOwner $knownOwner
     # Re-verifying the frozen candidate with the tool A/B matrix replaces the transaction that
     # rehearsed it. Abort that record first (it never touched live), otherwise the lifecycle
     # guard forces the operator to copy the candidate and run Restore by hand.
-    if ($requiresToolProbe -and [string]::IsNullOrWhiteSpace($CandidatePath) -eq $false) {
+    $supersede = $null
+    if ($isCore) {
+        # A core rehearsal that never reached live must not block the next attempt: the version
+        # is the candidate's identity, and the previous record only ever booted a shadow home.
+        $supersede = Resolve-AutoUpgradeSupersededRehearsal -DataDir $dataDir -Profile $Profile -Plugin $Plugin -Spec $Spec `
+            -CandidatePath $CandidatePath -StateOwner $knownOwner -TargetKind 'core'
+        if ($supersede.superseded) {
+            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target ([string]$supersede.txnId) -Op 'superseded' -Ok $true `
+                -Detail @{ by = 'core-reverify' }
+            $lifecycle = $supersede.lifecycle
+        }
+    } elseif ($requiresToolProbe -and [string]::IsNullOrWhiteSpace($CandidatePath) -eq $false) {
         $supersede = Resolve-AutoUpgradeSupersededRehearsal -DataDir $dataDir -Profile $Profile -Plugin $Plugin -Spec $Spec `
             -CandidatePath $CandidatePath -StateOwner $knownOwner
         if ($supersede.superseded) {
@@ -1034,9 +1048,11 @@ try {
         $txn.verificationLevel = 'failed'
         Save-RecordObject -Record $txn
         Add-JournalEntry -Path $journalPath -Phase 'failed' -Target $txnId -Op 'verify.failed' -Ok $false -Detail @{ error = $txn.error }
-    } elseif ($null -eq $toolProbeEvidence) {
+    } elseif ($null -eq $toolProbeEvidence -and -not $isCore) {
         # Fresh-install path without a frozen pre-change matrix: gates passed, but a candidate
-        # whose host tool surface was never compared must not claim promoted readiness.
+        # whose host tool surface was never compared must not claim promoted readiness. A core
+        # candidate has no such surface: its evidence is the boot gate above (see
+        # CORE_EVIDENCE_IS_BOOT).
         $achievedLevel = 'rehearsed'
         $readyToPromote = $false
     }
@@ -1206,8 +1222,20 @@ try {
             -Conclusion $conclusion -NextLine $nextLine
 
         $phaseLabel = if ($readyToPromote) { 'VERIFIED' } else { 'REHEARSED' }
+        # Say what actually happened: -NoBoot never started a host, a plugin candidate without a
+        # pre-change matrix did boot but cannot be promoted, and a core candidate is judged by the
+        # boot gate alone (CORE_EVIDENCE_IS_BOOT) so it never lands here for lack of a matrix.
+        $rehearsalSummary = if ($readyToPromote) {
+            '候选已通过 dump+boot 闸门，等待人工预演/切换；生产 profile 仍未改动。'
+        } elseif ($NoBoot) {
+            '候选只完成 rehearsal（-NoBoot，未启动宿主），不可提升；生产未改动。'
+        } elseif (-not $isCore -and $null -eq $toolProbeEvidence) {
+            '候选已通过 dump+boot 闸门，但缺少变更前工具 A/B 证据，暂不可提升；生产未改动。'
+        } else {
+            '候选停在 rehearsal，未达到可提升状态；生产未改动，按 nextActions 重试。'
+        }
         $finalEntry = Set-AutoUpgradeEntryFile -DshHome $resolvedHome -TxnId $txnId -Phase "$phaseLabel（$txnId）" `
-            -Summary $(if ($readyToPromote) { '候选已通过 dump+boot 闸门，等待人工预演/切换；生产 profile 仍未改动。' } else { '候选只完成 rehearsal（未启动宿主），不可提升；生产未改动。' }) `
+            -Summary $rehearsalSummary `
             -ProductionState '未动。候选文件位于 shadow/ 下，可安全重试或回滚。' `
             -RecoveryCommand (Format-AutoUpgradeCommand -Script 'Restore-AutoUpgrade.ps1' -Arguments @('-TxnId', $txnId)) `
             -Evidence ("- 报告：`$DSH_HOME/auto-upgrade/reports/$stamp-verify.md`n- 事务记录：`$DSH_HOME/auto-upgrade/tx/$txnId.json") `

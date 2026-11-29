@@ -20,7 +20,7 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
    共享 Desktop Home 的兼容证据尚未建立；Desktop 保持 Electron 托管和本技能 disabled。`web` 只是开发测试影子，不能把 Web 证据外推为 Desktop 证据。
 2. `-NoBoot` 产生的 `rehearsed` 不是候选：它只能用于排练，Switch 会拒绝提升。插件事务
    要走到 `verified`，按 Verify 报告里的 `nextActions` 走完整四步链（生成 A/B plan → 双宿主
-   probe → `-SkipInstall -ToolProbePath` 重验），细节见
+   probe → `-SkipInstall -ToolProbePath` 重验；**core 目标跳过这两步**，它的证据是 dump + 真实 boot），细节见
    `skills/dsh-auto-upgrade/references/tool-ab-matrix.md`。
 3. 快照只是审计证据，不是切换硬门：确认 `snapshots/<profile>.<ts>-<hash>/manifest.json`
    可校验；真正的回滚权威是提升后的 `quarantine/<txnId>/original`，本版不做快照自动 replay。
