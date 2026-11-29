@@ -69,93 +69,7 @@ function Get-FreeLoopbackPort {
     finally { $listener.Stop() }
 }
 
-if (-not ('AutoUpgrade.DetachedHost' -as [type])) {
-    Add-Type -TypeDefinition @'
-using System;
-using System.ComponentModel;
-using System.Runtime.InteropServices;
-
-namespace AutoUpgrade
-{
-    public static class DetachedHost
-    {
-        [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
-        public struct STARTUPINFO
-        {
-            public int cb;
-            public string lpReserved;
-            public string lpDesktop;
-            public string lpTitle;
-            public int dwX;
-            public int dwY;
-            public int dwXSize;
-            public int dwYSize;
-            public int dwXCountChars;
-            public int dwYCountChars;
-            public int dwFillAttribute;
-            public int dwFlags;
-            public short wShowWindow;
-            public short cbReserved2;
-            public IntPtr lpReserved2;
-            public IntPtr hStdInput;
-            public IntPtr hStdOutput;
-            public IntPtr hStdError;
-        }
-
-        [StructLayout(LayoutKind.Sequential)]
-        public struct PROCESS_INFORMATION
-        {
-            public IntPtr hProcess;
-            public IntPtr hThread;
-            public int dwProcessId;
-            public int dwThreadId;
-        }
-
-        [DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
-        public static extern bool CreateProcessW(
-            string lpApplicationName, string lpCommandLine, IntPtr lpProcessAttributes,
-            IntPtr lpThreadAttributes, bool bInheritHandles, uint dwCreationFlags,
-            IntPtr lpEnvironment, string lpCurrentDirectory, ref STARTUPINFO lpStartupInfo,
-            out PROCESS_INFORMATION lpProcessInformation);
-
-        [DllImport("kernel32.dll", SetLastError = true)]
-        public static extern bool CloseHandle(IntPtr handle);
-
-        public const uint CREATE_NO_WINDOW = 0x08000000;
-        public const uint CREATE_BREAKAWAY_FROM_JOB = 0x01000000;
-        public const uint CREATE_NEW_PROCESS_GROUP = 0x00000200;
-        public const int ERROR_ACCESS_DENIED = 5;
-
-        public static int Start(string commandLine, string workingDirectory, bool breakaway)
-        {
-            // No handle is inherited: the wrapper opens the log itself through PowerShell
-            // redirection. bInheritHandles=true would hand the caller's redirected pipes to
-            // the child, and the caller would then block on an EOF that never arrives.
-            var si = new STARTUPINFO();
-            si.cb = Marshal.SizeOf(typeof(STARTUPINFO));
-            // CREATE_NO_WINDOW gives the whole tree (cmd -> pwsh -> dsh) one hidden console.
-            // A console-less tree makes the child pwsh allocate a *new visible* console - that is
-            // the cmd.exe window operators saw on real restarts.
-            uint flags = CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP;
-            if (breakaway) { flags |= CREATE_BREAKAWAY_FROM_JOB; }
-            PROCESS_INFORMATION pi;
-            var ok = CreateProcessW(null, commandLine, IntPtr.Zero, IntPtr.Zero, false, flags,
-                IntPtr.Zero, workingDirectory, ref si, out pi);
-            if (!ok)
-            {
-                var error = Marshal.GetLastWin32Error();
-                if (breakaway && error == ERROR_ACCESS_DENIED) { return -1; }
-                throw new Win32Exception(error, "CreateProcessW failed with error " + error);
-            }
-            CloseHandle(pi.hThread);
-            CloseHandle(pi.hProcess);
-            return pi.dwProcessId;
-        }
-    }
-}
-'@
-}
-
+Import-Module (Join-Path $PSScriptRoot 'lib\AutoUpgrade.SelfPromote.psm1') -Force
 $homePath = [System.IO.Path]::GetFullPath($DshHome)
 if (-not (Test-Path -LiteralPath $homePath -PathType Container)) {
     throw "DSH home does not exist: $homePath"
@@ -180,9 +94,9 @@ $commandLine = '"{0}" /c "{1}"' -f $shell, $wrapperPath
 $previousHome = $env:DSH_HOME
 try {
     $env:DSH_HOME = $homePath
-    $pidValue = [AutoUpgrade.DetachedHost]::Start($commandLine, $homePath, $true)
+    $pidValue = Start-AutoUpgradeDetachedProcess -CommandLine $commandLine -WorkingDirectory $homePath -Breakaway
     if ($pidValue -eq -1) {
-        $pidValue = [AutoUpgrade.DetachedHost]::Start($commandLine, $homePath, $false)
+        $pidValue = Start-AutoUpgradeDetachedProcess -CommandLine $commandLine -WorkingDirectory $homePath
     }
 } finally {
     if ($null -eq $previousHome) { Remove-Item -Path 'Env:DSH_HOME' -ErrorAction SilentlyContinue }

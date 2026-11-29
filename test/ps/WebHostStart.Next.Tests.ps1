@@ -64,8 +64,10 @@ try {
     }
 
     $text = Get-Content -LiteralPath $script -Raw
-    Assert-True ($text.Contains('CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP')) 'launcher: one hidden console for the whole tree'
-    Assert-True (-not ($text -match 'DETACHED_PROCESS\s*\|')) 'launcher: not detached (a console-less tree makes pwsh open a visible console)'
+    $starter = Get-Content -LiteralPath (Join-Path $PSScriptRoot '..\..\scripts\lib\AutoUpgrade.SelfPromote.psm1') -Raw
+    Assert-Match $text 'Start-AutoUpgradeDetachedProcess' 'launcher: reuses the shared detached starter'
+    Assert-True ($starter.Contains('CREATE_NO_WINDOW | CREATE_NEW_PROCESS_GROUP')) 'starter: one hidden console for the whole tree'
+    Assert-True (-not ($starter -match 'DETACHED_PROCESS\s*\|')) 'starter: not detached (a console-less tree makes pwsh open a visible console)'
     Assert-True ($text.Contains('CREATE_NO_WINDOW')) 'launcher: asks for no console window'
     # AST, not text: the help block legitimately names Start-Process while explaining why it
     # is not used, and a regex would fail on the comment instead of on the code.

@@ -1,3 +1,15 @@
+## After verification
+
+A transaction at `verified` is promoted by one command:
+
+```
+pwsh -NoProfile -File "$env:DSH_HOME/auto-upgrade/scripts/Start-AutoUpgradeSelfPromote.ps1" `
+  -DshHome "$env:DSH_HOME" -TxnId <txnId> -Profile web -Port 3080 -Wait
+```
+
+It refuses (exit 3) when the listener on the port is not this profile's DSH Web host, then runs the
+stop / switch-postcheck / commit / restart chain in a hidden-console worker. Do not write your own
+promote script and do not taskkill by port PID.
 # Tool A/B matrix (tool-ab-v2): the official path
 
 A plugin upgrade cannot become `verified` until a tool-level A/B matrix exists. The matrix is

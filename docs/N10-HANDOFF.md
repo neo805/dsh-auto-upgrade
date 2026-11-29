@@ -5,6 +5,8 @@
 | host probe 缺 Core 导入 | `genui` 升级在启动任何 probe 宿主前报“术语 `Resolve-AutoUpgradeExecutableShim` 不会被识别” | `AutoUpgrade.HostToolProbe.psm1` 自己导入 Core | `HostToolProbeCleanImport.Next`(3) |
 | 默认值没写死 | 模型把“是否授权自举升级”抛回用户 | 两个 skill 增加“默认执行契约”：默认会话内自举，仅重启前告知 | 文档评审 |
 | Start-Process 弹窗 | 测试时反复出现 Windows“选择应用”窗口 | WebHostAdapter 归一到 .cmd/.exe | `WebHostCommand.Next`(6) |
+| 没有受支持的提升入口 | 模型自写 promote.ps1 按端口杀进程 | `Start-AutoUpgradeSelfPromote.ps1` + 预检拒绝外来进程 | `SelfPromote.Next`(39) |
+| 隐藏启动重复实现 | 启动器自带一份 P/Invoke | 统一到 `Start-AutoUpgradeDetachedProcess` | `WebHostStart.Next`(19) |
 | 可见 cmd 窗口 | 重启后出现 cmd.exe，关闭即停服 | 启动器改 CREATE_NO_WINDOW 单隐藏控制台 | `WebHostStart.Next` 18 |
 | 历史台账污染测试 | 下一轮模型读到上一轮 PROMOTE/hand-off 并复用 | `Move-AutoUpgradeLedger.ps1` 归档证据、保留控制文件 | `LedgerArchive.Next`(27) |
 

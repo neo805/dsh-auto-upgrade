@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.11`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.12`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的 Web 优先实战已执行四轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）。剩余步骤是 N10.12 全量回归 → 重打包 → 更新 Web profile 安装 → 归档历史台账 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
@@ -103,6 +103,22 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.14 Agent 面向的自举提升入口（2026-11-29）
+
+- 现象：第五轮实战（genui 0.17.0）成功，但链末的“停宿主 → Switch → Commit → 重启”是模型自己写
+  的 `promote.ps1`，它按端口 PID 直接杀进程。能用，但不是受支持的路径，也无法保证只杀自己的宿主。
+- 借鉴：`RestartDSH.bat` + `DSH-Hidden-Launcher.vbs` 长期可靠，因为它固定 shim、把宿主输出重定向到
+  日志、等播报 URL，并且**先判定端口监听者是不是 DSH Web 宿主**（`bin.js`、非 `dsh-desktop-host`）。
+- 路线：
+  1. `AutoUpgrade.SelfPromote.psm1`：`Start-AutoUpgradeDetachedProcess`（隐藏启动唯一实现）、
+     `Get-AutoUpgradePortOwner`（none/running/foreign，含 profile 匹配）、记录读取与预检；
+  2. `Start-AutoUpgradeSelfPromote.ps1`：预检 → 脱离 worker → 停宿主 → postcheck → commit → 静默重启，
+     结果 JSON + 日志 + 退出码；外来端口占用直接拒绝（exit 3）；
+  3. `Start-AutoUpgradeWebHost.ps1` 改用共享启动器，删除重复 P/Invoke；
+  4. `Verify` 在 `verified` 时把 `promote-verified-transaction` 列为 `nextActions` 首条。
+- 验收：`SelfPromote.Next`(39) 改动前红（模块缺失）改动后绿；`WebHostStart.Next`(19)、
+  `WebHostCommand.Next`(6)、`WebHostAdapter`(6)、`ToolProbePlan.Next`(47) 不回归；全量 103→105、
+  Node 38/38。
 ### N10.13 重启窗口不可见（2026-11-29）
 
 - 第五轮实战（genui 0.16.0 → 0.17.0 成功）之后仍出现一个可见 `cmd.exe`：启动器此前用

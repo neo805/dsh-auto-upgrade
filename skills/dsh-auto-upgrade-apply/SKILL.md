@@ -98,6 +98,11 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id
 ```
 
 Commit 之后必须无窗口重启宿主：`Start-AutoUpgradeWebHost.ps1 -DshHome $env:DSH_HOME -Profile web`。
+走到 `verified` 后，提升只运行 `Start-AutoUpgradeSelfPromote.ps1`（`-TxnId … -Profile web -Port 3080`）：
+它先判定端口监听者是否为本 profile 的 DSH 宿主（外来进程直接拒绝，exit 3），再以隐藏控制台脱离
+启动 worker，完成 停宿主 → `Switch -Confirm -Postcheck` → `-Commit` → 静默重启，并写
+`promote-<txn>.json`。**不要自己写停宿主脚本**，也不要按端口 PID 直接 `taskkill`。
+
 启动器用 `CREATE_NO_WINDOW` 给 `cmd -> pwsh -> dsh` 一个共享的**隐藏**控制台；不要自己用
 `cmd /c start`、`Start-Process cmd.exe` 或可见 `.cmd` 包一层（那会弹回可见窗口）。
 它用 `DETACHED_PROCESS | CREATE_NO_WINDOW` 且不继承调用方控制台，因此关掉终端窗口不会连带杀掉宿主

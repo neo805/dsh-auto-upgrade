@@ -1076,6 +1076,11 @@ try {
             Get-AutoUpgradeToolProbeNextActions -TxnId $txnId -Profile $Profile -Plugin $Plugin -Spec $Spec `
                 -CandidatePath $candidateProfile -ProfileInUse $profileInUse
         })
+    if ([string]$txn.phase -eq 'verified') {
+        # A verified transaction is one command away from live. Naming it here keeps an agent
+        # from writing its own promote helper that kills whatever owns the port.
+        $nextActions = @($nextActions) + @(Get-AutoUpgradePromoteNextActions -TxnId $txnId -Profile $Profile -Port 3080)
+    }
     $safeHostIdentity = ConvertTo-AutoUpgradeSafeValue -Value (Get-AutoUpgradeHostIdentity -HostDescriptor $hostDescriptor) -DshHome $resolvedHome
     $report = [ordered]@{
         schemaVersion     = 3

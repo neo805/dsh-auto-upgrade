@@ -432,6 +432,35 @@ function Get-AutoUpgradeVerifyNextActions {
     return @($actions)
 }
 
+function Get-AutoUpgradePromoteNextActions {
+    <#
+    .SYNOPSIS  Name the one command that finishes a verified plugin promotion.
+    .DESCRIPTION  A verified transaction still has to stop the host, switch, commit and restart.
+                  A model that has to invent that chain writes its own promote helper and kills
+                  whatever owns the port. The command below is the supported path: it preflights
+                  the port owner, runs the whole chain in a hidden-console worker, and writes a
+                  result file.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$TxnId,
+        [string]$Profile = 'web',
+        [int]$Port = 3080,
+        [string]$ScriptRoot,
+        [string]$DshHome
+    )
+    $root = if ([string]::IsNullOrWhiteSpace($ScriptRoot)) { $PSScriptRoot } else { $ScriptRoot }
+    $script = Join-Path (Split-Path -Parent $root) 'Start-AutoUpgradeSelfPromote.ps1'
+    $home = if ([string]::IsNullOrWhiteSpace($DshHome)) { '$env:DSH_HOME' } else { $DshHome }
+    return @([ordered]@{
+            id         = 'promote-verified-transaction'
+            priority   = 1
+            command    = "pwsh -NoProfile -File '$script' -DshHome '$home' -TxnId $TxnId -Profile $Profile -Port $Port -Wait"
+            profile    = $Profile
+            port       = $Port
+            txnId      = $TxnId
+            consequence = 'stops this Web host, switches, commits and restarts it silently; the page and other sessions on this host drop for 1-3 minutes'
+        })
+}
 function Get-AutoUpgradeToolProbeNextActions {
     <#
     .SYNOPSIS  Turn "rehearsed but no tool A/B matrix" into a runnable chain.
@@ -498,4 +527,5 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeIsolationDecision'
     'Get-AutoUpgradeVerifyNextActions'
     'Get-AutoUpgradeToolProbeNextActions'
+    'Get-AutoUpgradePromoteNextActions'
 )

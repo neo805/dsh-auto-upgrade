@@ -1,3 +1,26 @@
+## [0.1.5-agent.12] - 2026-11-29
+
+### Added
+
+- `scripts/Start-AutoUpgradeSelfPromote.ps1`：面向 Agent 的自举提升入口。预检（记录必须
+  `verified`、profile 相符、端口监听者必须是本 profile 的 DSH Web 宿主，外来进程直接拒绝）→
+  以 `CREATE_NO_WINDOW` 脱离启动 worker → 停宿主 → `Switch -Confirm -Postcheck`（要求
+  `promoted` 且 attestation `passed`）→ `-Commit` → 用 `Start-AutoUpgradeWebHost.ps1` 静默重启。
+  写 `promote-<txn>.json` 与 `promote-<txn>.log`；退出码 0/2/3/4；`-Wait` 同步等结果。
+- `scripts/lib/AutoUpgrade.SelfPromote.psm1`：`Start-AutoUpgradeDetachedProcess`（隐藏控制台
+  启动的唯一实现，P/Invoke 从启动器搬到这里）、`Get-AutoUpgradePortOwner`（none/running/foreign
+  三态，借鉴 `RestartDSH.bat` 的宿主识别规则：`bin.js`、非 `dsh-desktop-host`、profile 相符）、
+  `Get-AutoUpgradeSelfPromoteRecord`、`Test-AutoUpgradeSelfPromotion`。
+- `Get-AutoUpgradePromoteNextActions`：`Verify` 在事务到达 `verified` 时把
+  `promote-verified-transaction` 列为 `nextActions` 第一条，命令即上面那个脚本。此前这条链只能由
+  模型现场编写。
+
+### Changed
+
+- `Start-AutoUpgradeWebHost.ps1` 改为调用共享的 `Start-AutoUpgradeDetachedProcess`，删除自己的
+  `Add-Type`/P/Invoke 副本；启动器与提升入口现在是同一份隐藏启动逻辑。
+- 两个 skill 与 `tool-ab-matrix.md` 明确：走到 `verified` 后只运行
+  `Start-AutoUpgradeSelfPromote.ps1`，不要自写停宿主脚本。
 ## [0.1.5-agent.11] - 2026-11-29
 
 ### Fixed
