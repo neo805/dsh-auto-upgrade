@@ -18,6 +18,7 @@
   `-TargetKind {'plugin','core'}`；core 分支要求 `target.kind='core'`、profile 相同、候选
   `package.json` 版本等于本次 `-Spec`，命中即把旧 rehearsed 事务标为
   `aborted`/`superseded` 并释放守卫，避免“上一轮 rehearsal 把下一轮挡在 `transaction-active`”。
+- **收敛后清掉陈旧的 state owner**。事务记录变成终态后 `state.json` 仍可能把它记成 `activeTransaction`，让后续 Scan/Verify 以为一个已死事务还活着。两个 supersede 分支现在都调用 `Clear-AutoUpgradeActiveTransaction`，收敛完成后状态回到 `IDLE`。
 - 入口文件不再误写“未启动宿主”：`AUTO-UPGRADE-START-HERE.md` 的摘要按 `-NoBoot`、
   缺矩阵（仅 plugin）、其他三类分别措辞。
 

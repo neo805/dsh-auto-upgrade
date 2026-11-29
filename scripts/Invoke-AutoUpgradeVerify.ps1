@@ -542,6 +542,9 @@ try {
         $supersede = Resolve-AutoUpgradeSupersededRehearsal -DataDir $dataDir -Profile $Profile -Plugin $Plugin -Spec $Spec `
             -CandidatePath $CandidatePath -StateOwner $knownOwner -TargetKind 'core'
         if ($supersede.superseded) {
+            # The closed record is terminal but state.json may still name it as the owner; leaving
+            # that pointer behind makes every later reader believe a dead transaction is active.
+            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId ([string]$supersede.txnId)
             Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target ([string]$supersede.txnId) -Op 'superseded' -Ok $true `
                 -Detail @{ by = 'core-reverify' }
             $lifecycle = $supersede.lifecycle
@@ -550,6 +553,7 @@ try {
         $supersede = Resolve-AutoUpgradeSupersededRehearsal -DataDir $dataDir -Profile $Profile -Plugin $Plugin -Spec $Spec `
             -CandidatePath $CandidatePath -StateOwner $knownOwner
         if ($supersede.superseded) {
+            $null = Clear-AutoUpgradeActiveTransaction -DshHome $resolvedHome -TxnId ([string]$supersede.txnId)
             Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target ([string]$supersede.txnId) -Op 'superseded' -Ok $true `
                 -Detail @{ by = 'tool-ab-reverify' }
             $lifecycle = $supersede.lifecycle

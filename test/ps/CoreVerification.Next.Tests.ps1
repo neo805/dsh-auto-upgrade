@@ -113,6 +113,10 @@ try {
         $closed = Get-Content -LiteralPath (Join-Path $fixture2.DataDir 'tx\core-supersede.json') -Raw | ConvertFrom-Json
         Assert-Equal 'aborted' ([string]$closed.phase) 'the core rehearsal becomes terminal'
         Assert-Equal 'superseded' ([string]$closed.terminalOutcome) 'the terminal outcome records why'
+    # A superseded record must not leave state.json naming it: that pointer makes every later
+    # reader believe a dead transaction is still active.
+    $verifyText = Get-Content -LiteralPath (Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1') -Raw
+    Assert-Equal 2 ([regex]::Matches($verifyText, 'Clear-AutoUpgradeActiveTransaction').Count) 'both supersede branches clear the stale state owner'
         Assert-Equal 0 (@($result.lifecycle.problems).Count) 'the guard is clear after superseding the core rehearsal'
     } finally {
         if (Test-Path -LiteralPath $fixture2.Home) { try { [System.IO.Directory]::Delete($fixture2.Home, $true) } catch { } }
