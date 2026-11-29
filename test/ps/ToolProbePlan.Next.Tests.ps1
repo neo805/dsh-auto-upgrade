@@ -97,7 +97,7 @@ try {
     Assert-Equal (Get-Item -LiteralPath $candidateProfile).FullName $plan.sceneB.profilePath 'plan: scene B profile is the candidate'
     Assert-Equal (Get-Item -LiteralPath $fixtureHome).FullName $plan.sceneA.dshHome 'plan: scene A home is the live home'
     Assert-Equal (Get-Item -LiteralPath (Split-Path -Parent (Split-Path -Parent $candidateProfile))).FullName $plan.sceneB.dshHome 'plan: scene B home is the shadow home'
-    Assert-Equal (Get-ProfileContentFingerprint -ProfilePath $liveProfile).hash $plan.sceneA.candidateHash 'plan: scene A hash is the live content'
+    Assert-Equal (Get-ProfileInstallGraphFingerprint -ProfilePath $liveProfile).hash $plan.sceneA.candidateHash 'plan: scene A hash is the live install graph'
     Assert-Equal $record.candidateContentFingerprint $plan.sceneB.candidateHash 'plan: scene B hash is the frozen candidate content'
     Assert-True ($plan.sceneA.hostIdentity -cne $plan.sceneB.hostIdentity) 'plan: scene identities are distinct'
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$plan.sceneA.hostIdentity)) 'plan: scene A identity is present'

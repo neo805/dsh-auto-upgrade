@@ -523,9 +523,24 @@ try {
     if ($null -eq $lock) {
         Write-Result ([ordered]@{ ok = $false; phase = 'VERIFY'; status = 'locked'; hint = 'another transaction holds locks/upgrade.lock' }) 3
     }
+    # A staged candidate is the only path that needs a pre-change matrix; define it before the
+    # lifecycle guard so a matrix re-verify can supersede its own rehearsed predecessor.
+    $requiresToolProbe = $SkipInstall -and -not [string]::IsNullOrWhiteSpace($CandidatePath)
     $knownState = Get-AutoUpgradeState -DshHome $resolvedHome
     $knownOwner = if ($knownState.Contains('activeTransaction')) { [string]$knownState['activeTransaction'] } else { $null }
     $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $dataDir -StateOwner $knownOwner
+    # Re-verifying the frozen candidate with the tool A/B matrix replaces the transaction that
+    # rehearsed it. Abort that record first (it never touched live), otherwise the lifecycle
+    # guard forces the operator to copy the candidate and run Restore by hand.
+    if ($requiresToolProbe -and [string]::IsNullOrWhiteSpace($CandidatePath) -eq $false) {
+        $supersede = Resolve-AutoUpgradeSupersededRehearsal -DataDir $dataDir -Profile $Profile -Plugin $Plugin -Spec $Spec `
+            -CandidatePath $CandidatePath -StateOwner $knownOwner
+        if ($supersede.superseded) {
+            Add-JournalEntry -Path $journalPath -Phase 'CANDIDATE' -Target ([string]$supersede.txnId) -Op 'superseded' -Ok $true `
+                -Detail @{ by = 'tool-ab-reverify' }
+            $lifecycle = $supersede.lifecycle
+        }
+    }
     if (@($lifecycle.problems).Count -gt 0) {
         Write-Result ([ordered]@{
                 ok = $false; phase = 'VERIFY'; status = 'transaction-active'
@@ -539,7 +554,6 @@ try {
     # A fresh install cannot know the candidate bytes before the install runs, so that path
     # accepts the matrix (when supplied) but defers content binding to Promote/Commit, where
     # the finished candidate fingerprint is recorded.
-    $requiresToolProbe = $SkipInstall -and -not [string]::IsNullOrWhiteSpace($CandidatePath)
     # The staged candidate's own bytes are the pre-change artifact the A/B matrix names.
     # Capture them before any gate boots the candidate (boots may write runtime files such
     # as settings.yaml into the profile); the frozen record fingerprint is taken after the
@@ -986,9 +1000,9 @@ try {
         $toolProbeReport = Get-JsonFile -Path $ToolProbePath
         if ($null -eq $toolProbeReport) { throw "pre-change tool A/B evidence '$ToolProbePath' is empty" }
         $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $toolProbeReport
-        $liveContent = Get-ProfileContentFingerprint -ProfilePath $liveProfile
+        $liveContent = Get-ProfileInstallGraphFingerprint -ProfilePath $liveProfile
         if ([string]$toolProbeEvidence.sceneA.candidateHash -cne [string]$liveContent.hash) {
-            throw 'pre-change tool A/B scene A candidateHash does not match the live profile'
+            throw "pre-change tool A/B scene A candidateHash does not match the live install graph (sceneA=$($toolProbeEvidence.sceneA.candidateHash) live=$($liveContent.hash)); the live profile changed since the plan was built"
         }
         if ($requiresToolProbe) {
             if ([string]::IsNullOrWhiteSpace($stagedCandidateContentHash) -or

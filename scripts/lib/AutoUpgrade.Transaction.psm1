@@ -991,9 +991,9 @@ function Set-AutoUpgradeStagedToolEvidence {
     $raw = Get-JsonFile -Path $ToolProbePath
     if ($null -eq $raw) { throw 'verification: tool A/B report is empty' }
     $evidence = ConvertTo-ToolProbeEvidence -Report $raw
-    $liveHash = [string](Get-ProfileContentFingerprint -ProfilePath ([string]$Record.livePath)).hash
+    $liveHash = [string](Get-ProfileInstallGraphFingerprint -ProfilePath ([string]$Record.livePath)).hash
     if ([string]$evidence.sceneA.candidateHash -cne $liveHash) {
-        throw 'verification: tool A/B scene A candidateHash does not match the live profile'
+        throw 'verification: tool A/B scene A candidateHash does not match the live install graph'
     }
     if ([string]$evidence.sceneB.candidateHash -cne [string]$Record.candidateContentFingerprint) {
         throw 'verification: tool A/B scene B candidateHash does not match the staged candidate'
@@ -1085,6 +1085,65 @@ function Get-AutoUpgradeActiveTransactions {
     return @($inventory.records | Where-Object { [string]$_.phase -notin $script:TerminalPhases })
 }
 
+function Close-AutoUpgradeSupersededTransaction {
+    <#
+    .SYNOPSIS  Close a rehearsed transaction that a re-verification of the same frozen candidate replaces.
+    .DESCRIPTION  The tool A/B chain rehearses a candidate, then re-verifies the *same bytes* with the
+                  matrix to reach verified. Without this, the rehearsed record stays non-terminal and
+                  the lifecycle guard rejects the second Verify, forcing operators to copy the candidate
+                  and run Restore by hand. Aborting is safe because a rehearsed transaction never
+                  touched live; the terminal outcome records why, so the history stays honest.
+    #>
+    param(
+        [Parameter(Mandatory = $true)]$Record,
+        [Parameter(Mandatory = $true)][string]$Reason
+    )
+    $Record.phase = 'aborted'
+    if ($Record -is [System.Collections.IDictionary]) {
+        $Record['terminalOutcome'] = 'superseded'
+    } else {
+        $Record | Add-Member -NotePropertyName terminalOutcome -NotePropertyValue 'superseded' -Force
+    }
+    $Record.error = $Reason
+    Add-Step -Record $Record -Name 'superseded' -Fields @{ live = [string]$Record.livePath }
+    Save-Record -Record $Record
+    return $Record
+}
+function Resolve-AutoUpgradeSupersededRehearsal {
+    <#
+    .SYNOPSIS  Close the rehearsed transaction a matrix re-verification of the same bytes replaces.
+    .DESCRIPTION  Only a single active transaction qualifies: same profile, same plugin and spec,
+                  phase 'rehearsed', and candidate bytes identical to the re-verify candidate. Any
+                  mismatch leaves the record untouched and the caller's lifecycle guard decides.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$DataDir,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [Parameter(Mandatory = $true)][string]$Plugin,
+        [Parameter(Mandatory = $true)][string]$Spec,
+        [Parameter(Mandatory = $true)][string]$CandidatePath,
+        [AllowNull()][string]$StateOwner
+    )
+    $lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $DataDir -StateOwner $StateOwner
+    $result = [pscustomobject]@{ superseded = $false; txnId = $null; lifecycle = $lifecycle }
+    $active = @($lifecycle.activeTransactions)
+    if ($active.Count -ne 1 -or @($lifecycle.corruptPaths).Count -gt 0) { return $result }
+    $prior = $active[0]
+    if ([string]$prior.phase -cne 'rehearsed' -or [string]$prior.profile -cne $Profile) { return $result }
+    if ([string]$prior.target.plugin -cne $Plugin -or [string]$prior.target.requestedSpec -cne $Spec) { return $result }
+    $priorPath = [string]$prior.candidatePath
+    if (-not (Test-Path -LiteralPath $priorPath -PathType Container)) { return $result }
+    if (-not (Test-Path -LiteralPath $CandidatePath -PathType Container)) { return $result }
+    $priorHash = [string](Get-ProfileContentFingerprint -ProfilePath $priorPath).hash
+    $candidateHash = [string](Get-ProfileContentFingerprint -ProfilePath $CandidatePath).hash
+    if ([string]::IsNullOrWhiteSpace($priorHash) -or $priorHash -cne $candidateHash) { return $result }
+    $reason = "superseded by re-verification of the same frozen candidate with tool A/B evidence (transaction '$([string]$prior.txnId)')"
+    $closed = Close-AutoUpgradeSupersededTransaction -Record $prior -Reason $reason
+    $result.superseded = $true
+    $result.txnId = [string]$closed.txnId
+    $result.lifecycle = Get-AutoUpgradeLifecycleProblems -DataDir $DataDir -StateOwner $StateOwner
+    return $result
+}
 function Get-AutoUpgradeLifecycleProblems {
     <#
     .SYNOPSIS  M1 single-active lifecycle guard shared by Verify and every live-touching command.
@@ -2262,6 +2321,8 @@ Export-ModuleMember -Function @(
     'New-AutoUpgradeRevertTransaction'
     'Set-AutoUpgradePhase'
     'Set-AutoUpgradeCandidateFingerprint'
+    'Close-AutoUpgradeSupersededTransaction'
+    'Resolve-AutoUpgradeSupersededRehearsal'
     'Complete-AutoUpgradeVerification'
     'Update-AutoUpgradeVerificationEvidence'
     'Test-AutoUpgradeDurableFinalization'

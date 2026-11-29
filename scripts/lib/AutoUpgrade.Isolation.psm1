@@ -479,7 +479,7 @@ function Get-AutoUpgradeToolProbeNextActions {
                 action      = 'stop-host-before-promote'
                 priority    = 4
                 command     = $null
-                consequence = "profile '$Profile' 正被一个运行中的宿主占用，提升需要先停掉它。承载本次会话的宿主内无法完成 promote：请在独立终端执行，并接受该宿主上的会话随之中断。"
+                consequence = "profile '$Profile' 正被一个运行中的宿主占用，提升需要先停掉它。承载本次会话的宿主内无法完成 promote：停宿主前先征得用户同意（会中断该宿主上的会话），用 taskkill /T /F 停掉后执行 Switch，完成后用 scripts/Start-AutoUpgradeWebHost.ps1 无窗口重启宿主。"
             })
     }
     return @($actions)

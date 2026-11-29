@@ -122,9 +122,9 @@ try {
         $toolProbeReport = Get-JsonFile -Path $ToolProbePath
         if ($null -eq $toolProbeReport) { throw "pre-change tool A/B evidence '$ToolProbePath' is empty" }
         $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $toolProbeReport
-        $liveContent = Get-ProfileContentFingerprint -ProfilePath ([string]$txn.livePath)
-        if ([string]$toolProbeEvidence.sceneA.candidateHash -cne [string]$liveContent.hash) {
-            throw 'pre-change tool A/B scene A candidateHash does not match the live profile'
+        $liveGraph = Get-ProfileInstallGraphFingerprint -ProfilePath ([string]$txn.livePath)
+        if ([string]$toolProbeEvidence.sceneA.candidateHash -cne [string]$liveGraph.hash) {
+            throw 'pre-change tool A/B scene A candidateHash does not match the live install graph'
         }
         if ([string]$toolProbeEvidence.sceneB.candidateHash -cne [string]$txn.candidateContentFingerprint) {
             throw 'pre-change tool A/B scene B candidateHash does not match the restored candidate'

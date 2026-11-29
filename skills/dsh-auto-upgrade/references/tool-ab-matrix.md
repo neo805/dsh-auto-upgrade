@@ -7,6 +7,11 @@ report that named no next step. This reference is the missing path.
 
 ## What the gate actually requires
 
+Scene A binds the live **install graph** (`install-graph-v1`: declared dependencies plus the
+installed version of each, plus `dsh.profile.bundles`), not the profile's byte content. Runtime
+state that the host rewrites on every request (`settings.yaml`, `.effort-router/state.json`,
+`cordis.yml`) therefore does not invalidate a plan between steps.
+
 `Invoke-AutoUpgradeVerify.ps1 -ToolProbePath <report>` binds the matrix to the transaction:
 
 | Field | Must equal |
@@ -92,7 +97,10 @@ pwsh -File "$env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeVerify.ps1" `
   -ToolProbePath tool-ab.json
 ```
 
-The result is `verificationLevel=verified`, `readyToPromote=true`.
+The result is `verificationLevel=verified`, `readyToPromote=true`. Step 4 aborts the rehearsed
+transaction from step 1 automatically, because it is the same frozen candidate; you do not need
+to copy the shadow tree or run `Restore` by hand. If anything differs (spec, plugin, bytes), the
+old record is left untouched and the lifecycle guard still refuses the second Verify.
 
 ## Promotion still needs the host stopped
 
@@ -101,6 +109,10 @@ open; the rename cannot be completed from inside that host. So:
 
 - the promote step must run from a terminal that is not the host serving your session, and it
   stops that host (your session ends);
+- ask the user before stopping the host, then restart it with
+  `scripts/Start-AutoUpgradeWebHost.ps1 -DshHome $env:DSH_HOME -Profile web`: it launches the host
+  with `DETACHED_PROCESS | CREATE_NO_WINDOW` and no inherited console, so closing a terminal cannot
+  kill the host (the old `cmd.exe /c` restart did exactly that);
 - `nextActions` includes `stop-host-before-promote` only when a host is detected on the profile;
 - the candidate transaction stays on disk either way, so promotion can happen later in a quiet
   window without redoing steps 1–4.

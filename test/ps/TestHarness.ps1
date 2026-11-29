@@ -52,7 +52,9 @@ function New-TestToolProbeMatrix {
         [switch]$V2
     )
     $hashA = 'fixture-live-content'
-    if (Get-Command Get-ProfileContentFingerprint -ErrorAction SilentlyContinue) {
+    if (Get-Command Get-ProfileInstallGraphFingerprint -ErrorAction SilentlyContinue) {
+        $hashA = [string](Get-ProfileInstallGraphFingerprint -ProfilePath $LivePath).hash
+    } elseif (Get-Command Get-ProfileContentFingerprint -ErrorAction SilentlyContinue) {
         $hashA = [string](Get-ProfileContentFingerprint -ProfilePath $LivePath).hash
     }
     $sceneA = [ordered]@{ hostIdentity = "$HostIdentity-a"; candidateHash = $hashA }

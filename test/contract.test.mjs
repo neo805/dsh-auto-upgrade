@@ -134,6 +134,6 @@ test("packed artifact contains the runtime surface and no test/debug files", asy
   // N10.10 adds scripts/New-AutoUpgradeToolProbePlan.ps1 (the reviewed tool A/B plan
   // generator) and skills/dsh-auto-upgrade/references/tool-ab-matrix.md (its operator guide).
   // Any further package change needs explicit review, so this number only moves with one.
-  assert.equal(pack.entryCount, 56, "package surface changed without review");
+  assert.equal(pack.entryCount, 57, "package surface changed without review"); // N10.11 adds scripts/Start-AutoUpgradeWebHost.ps1
 
 });

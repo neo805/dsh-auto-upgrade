@@ -1,5 +1,13 @@
 # N10 施工交接
 
+## 0. N10.11（2026-11-29）：自举链闭环
+
+| 结论 | 实机症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| 同事务续验 | 四步链第 4 步被 `transaction-active` 拒绝 | `Resolve-AutoUpgradeSupersededRehearsal` 以 `superseded` 终止同候选的 rehearsed 记录 | `TransactionSupersede.Next`(12) |
+| 矩阵跨回合过期 | `.effort-router/state.json` 每请求重写 | sceneA 改绑 `install-graph-v1` | `ToolProbeStability.Next`(13) |
+| probe 直启 `.ps1` | `%1 不是有效的 Win32 应用程序` | plan/probe 统一 shim 解析 | 同上 |
+| 重启带控制台 | 关闭窗口触发 CTRL_CLOSE 杀进程树 | `Start-AutoUpgradeWebHost.ps1`（DETACHED + 无句柄继承） | `WebHostStart.Next`(15) |
 ## 0. N10.10（2026-11-29）：tool A/B 矩阵的官方生成路径
 
 第二次 Web 实战把 `dsh-excel-chat 0.43.0 → 0.45.0` 推到 `rehearsed` 后停住，模型给出四条结论：

@@ -593,6 +593,67 @@ function Get-ProfileContentFingerprint {
     }
 }
 
+function Get-ProfileInstallGraphFingerprint {
+    <#
+    .SYNOPSIS  Stable install-graph digest for tool A/B scene A.
+    .DESCRIPTION  candidate-content-v2 hashes every byte under a profile, including runtime
+                  state the host rewrites on each turn (.effort-router/state.json, logs,
+                  settings). A live scene bound to that digest goes stale between the plan and
+                  the probe. Scene A must therefore bind to what the A/B comparison is actually
+                  about: the declared dependency ranges, the resolved package versions and the
+                  enabled bundle list. Runtime state is deliberately excluded.
+    #>
+    param([Parameter(Mandatory = $true)][string]$ProfilePath)
+
+    if (-not (Test-Path -LiteralPath $ProfilePath -PathType Container)) {
+        throw "install-graph: profile directory not found: $ProfilePath"
+    }
+    $root = [System.IO.Path]::GetFullPath($ProfilePath).TrimEnd('\', '/')
+    $manifestPath = Join-Path $root 'package.json'
+    $manifest = $null
+    if (Test-Path -LiteralPath $manifestPath -PathType Leaf) {
+        try { $manifest = Get-Content -LiteralPath $manifestPath -Raw | ConvertFrom-Json -AsHashtable } catch { $manifest = $null }
+    }
+    $declared = [System.Collections.Generic.SortedDictionary[string, string]]::new([System.StringComparer]::Ordinal)
+    foreach ($section in @('dependencies', 'devDependencies', 'optionalDependencies')) {
+        if ($null -eq $manifest -or -not $manifest.ContainsKey($section) -or $null -eq $manifest[$section]) { continue }
+        foreach ($name in @($manifest[$section].Keys)) {
+            $declared[[string]$name] = [string]$manifest[$section][$name]
+        }
+    }
+    $dependencies = [System.Collections.Generic.List[object]]::new()
+    foreach ($name in $declared.Keys) {
+        $installedPath = Join-Path (Join-Path $root 'node_modules') $name
+        $installed = 'missing'
+        $installedManifest = Join-Path $installedPath 'package.json'
+        if (Test-Path -LiteralPath $installedManifest -PathType Leaf) {
+            try {
+                $value = Get-Content -LiteralPath $installedManifest -Raw | ConvertFrom-Json -AsHashtable
+                $installed = [string]$value['version']
+            } catch { $installed = 'unreadable' }
+        }
+        $dependencies.Add([ordered]@{ name = $name; declared = $declared[$name]; installed = $installed })
+    }
+    $bundles = @()
+    if ($null -ne $manifest -and $manifest.ContainsKey('dsh') -and $null -ne $manifest['dsh']) {
+        $dshSection = $manifest['dsh']
+        if ($dshSection.ContainsKey('profile') -and $null -ne $dshSection['profile'] -and $dshSection['profile'].ContainsKey('bundles')) {
+            $bundles = @(@($dshSection['profile']['bundles']) | ForEach-Object { [string]$_ } | Sort-Object -CaseSensitive)
+        }
+    }
+    $document = [ordered]@{
+        algorithm    = 'install-graph-v1'
+        dependencies = @($dependencies)
+        bundles      = @($bundles)
+    }
+    return [pscustomobject]@{
+        algorithm    = 'install-graph-v1'
+        hash         = Get-ShortHash -Text (ConvertTo-CanonicalJson -Value $document) -Length 64
+        dependencies = @($dependencies).Count
+        bundles      = @($bundles).Count
+    }
+}
+
 function Get-AutoUpgradeTargetKind {
     <#
     .SYNOPSIS  Normalize the closed transaction target kinds.
@@ -2635,6 +2696,7 @@ Export-ModuleMember -Function @(
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'
     'Get-ProfileContentFingerprint'
+    'Get-ProfileInstallGraphFingerprint'
     'ConvertTo-AutoUpgradeSafeText'
     'ConvertTo-AutoUpgradeSafeValue'
     'Test-AutoUpgradeSensitiveKey'

@@ -4,6 +4,28 @@ All notable changes to this project are documented here.
 Format follows [Keep a Changelog](https://keepachangelog.com/); versioning follows
 `X.X.X-agent.X` for new entries, with the rules in [docs/COLLABORATION.md](docs/COLLABORATION.md); historical rc entries are unchanged.
 
+## [0.1.5-agent.9] - 2026-11-29
+
+### Fixed
+- The tool A/B chain no longer dead-ends: re-verifying the same frozen candidate with
+  `-SkipInstall -CandidatePath ... -ToolProbePath ...` now supersedes the rehearsed
+  transaction (`terminalOutcome=superseded`) instead of tripping the lifecycle guard, so the
+  documented four-step chain needs no manual copy plus `Restore`.
+- Scene A of the tool A/B plan binds the live **install graph** (`install-graph-v1`: declared
+  dependencies, their installed versions, `dsh.profile.bundles`) instead of the profile's byte
+  content. Runtime files the host rewrites on every request (`.effort-router/state.json`,
+  `settings.yaml`, `cordis.yml`) no longer invalidate a plan between steps.
+- `New-AutoUpgradeToolProbePlan.ps1` and the host probe resolve `dsh` through the
+  `.cmd`/`.exe` shim, so a default `dshCommand: "dsh"` no longer fails with
+  `%1 is not a valid Win32 application`.
+
+### Added
+- `scripts/Start-AutoUpgradeWebHost.ps1`: windowless, console-detached host restart
+  (`DETACHED_PROCESS | CREATE_NO_WINDOW`, no inherited handles, `.cmd` wrapper writes the log
+  through PowerShell redirection). Closing a terminal window can no longer kill the host, and
+  the launcher reports `{ok,pid,port,url,log,waitedMs}` after the port answers.
+- `nextActions` and the apply skill now state the restart command and ask the user before a
+  host stop that interrupts their session.
 ## [0.1.5-agent.8] - 2026-11-29
 
 N10.10: the second real exercise proved `tool-ab-v2` is a hard gate with no supported way to

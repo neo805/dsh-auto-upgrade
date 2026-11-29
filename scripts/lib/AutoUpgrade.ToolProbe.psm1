@@ -318,6 +318,26 @@ function Get-ToolPlanFingerprint {
     return [string](Get-ProfileContentFingerprint -ProfilePath $resolved).hash
 }
 
+function Resolve-ToolProbeCommand {
+    <#
+    .SYNOPSIS  Resolve a launchable dsh executable for a tool A/B plan.
+    .DESCRIPTION  Start-Process cannot launch a .ps1 shim, and npm exposes dsh as dsh.ps1 plus
+                  a dsh.cmd / dsh.exe sibling. Recording the bare name makes every probe fail
+                  with "%1 is not a valid Win32 application"; the plan must carry the shim.
+    #>
+    param([AllowEmptyString()][string]$DshCommand)
+    $candidate = ([string]$DshCommand).Trim()
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = 'dsh' }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-AutoUpgradeExecutableShim -Path (Resolve-Path -LiteralPath $candidate).Path)
+    }
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd -or [string]::IsNullOrWhiteSpace([string]$cmd.Source)) {
+        throw "dsh command not found: $DshCommand; pass the .cmd/.exe shim explicitly"
+    }
+    return (Resolve-AutoUpgradeExecutableShim -Path ([string]$cmd.Source))
+}
+
 function New-AutoUpgradeToolProbePlan {
     <#
     .SYNOPSIS  Build the host A/B plan for one transaction.
@@ -352,6 +372,7 @@ function New-AutoUpgradeToolProbePlan {
             throw "tool A/B plan requires the transaction $($pair[0])"
         }
     }
+    $DshCommand = Resolve-ToolProbeCommand -DshCommand $DshCommand
 
     $live = [System.IO.Path]::GetFullPath($livePath)
     $candidate = [System.IO.Path]::GetFullPath($candidatePath)
@@ -361,7 +382,7 @@ function New-AutoUpgradeToolProbePlan {
     if ($actualCandidate -cne $candidateHash) {
         throw "candidate bytes changed since verification (recorded $candidateHash, now $actualCandidate); re-verify before building a tool A/B plan"
     }
-    $liveHash = Get-ToolPlanFingerprint -ProfilePath $live
+    $liveHash = [string](Get-ProfileInstallGraphFingerprint -ProfilePath $live).hash
     $liveHome = Split-Path -Parent (Split-Path -Parent $live)
     $candidateHome = Split-Path -Parent (Split-Path -Parent $candidate)
 
@@ -453,7 +474,7 @@ function Test-AutoUpgradeToolProbePlan {
         $problems.Add('plan scenes share one host identity')
     }
     if (Test-Path -LiteralPath $livePath -PathType Container) {
-        $liveHash = Get-ToolPlanFingerprint -ProfilePath $livePath
+        $liveHash = [string](Get-ProfileInstallGraphFingerprint -ProfilePath $livePath).hash
         if ([string](Get-ToolOptional -Object $sceneA -Name 'candidateHash') -cne $liveHash) {
             $problems.Add('plan scene A hash does not match the live profile content')
         }

@@ -79,7 +79,8 @@ rename 无法在承载当前会话的宿主内完成。先在独立会话里停�
 ### Plugin 目标
 
 Plugin 的候选安装、boot 与 Postcheck 完成后，仍由人工显式 Commit；不得调用
-`-StagedActivation`。
+`-StagedActivation`。默认由模型自主跑完整条链（Verify → plan → probe → 再 Verify → 停宿主 →
+Switch → Commit → 无窗口重启），只在“停宿主/重启会打断其他会话”这一处先问用户。
 
 ```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -DryRun
@@ -87,6 +88,10 @@ pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnI
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeSwitch.ps1 -TxnId <id> -Commit
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Restore-AutoUpgrade.ps1 -TxnId <id> -DshCommand <dsh-shim>
 ```
+
+Commit 之后必须无窗口重启宿主：`Start-AutoUpgradeWebHost.ps1 -DshHome $env:DSH_HOME -Profile web`。
+它用 `DETACHED_PROCESS | CREATE_NO_WINDOW` 且不继承调用方控制台，因此关掉终端窗口不会连带杀掉宿主
+（旧的 `cmd.exe /c` 重启会收到 CTRL_CLOSE_EVENT 并杀进程树）。停宿主前先征得用户同意（会中断该宿主上的会话）。
 
 ### Revert
 

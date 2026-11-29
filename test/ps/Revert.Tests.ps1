@@ -86,7 +86,7 @@ try {
         -CandidatePath $upgrade.Record.quarantinePath -Name 'revert-t2-pre-change'
     $create = Invoke-ToolEvidenceScript -ToolEvidence $revertToolEvidence -Name 'revert-t2-verify' `
         -Arguments @($revertScript, '-DshHome', $main.home, '-TxnId', $upgrade.TxnId, '-Confirm')
-    Assert-Equal 0 $create.code 'revert: T2 creation succeeds'
+    Assert-Equal 0 $create.code ("revert: T2 creation succeeds ()")
     $created = $create.json | ConvertFrom-Json
     Assert-True (-not [string]::IsNullOrWhiteSpace([string]$created.txnId)) 'revert: T2 id is returned'
     Assert-Equal 'verified' $created.phase 'revert: T2 is verified for promotion'

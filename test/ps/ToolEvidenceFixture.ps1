@@ -1,6 +1,16 @@
 # Shared N1 fixture: a deterministic pre-change tool A/B report and CLI binding checks.
 # Dot-source after TestHarness.ps1 and AutoUpgrade.Core.psm1.
 
+function Get-TestSceneAHash {
+    # sceneA names the live *install graph*; content hashes went stale whenever the running
+    # host rewrote settings.yaml / .effort-router/state.json between plan and probe.
+    param([Parameter(Mandatory = $true)][string]$LivePath)
+    if (Get-Command Get-ProfileInstallGraphFingerprint -ErrorAction SilentlyContinue) {
+        return [string](Get-ProfileInstallGraphFingerprint -ProfilePath $LivePath).hash
+    }
+    return [string](Get-ProfileContentFingerprint -ProfilePath $LivePath).hash
+}
+
 function New-TestToolAbEvidence {
     <#
     .SYNOPSIS  Write a deterministic pre-change tool A/B report for a transaction.
@@ -18,7 +28,7 @@ function New-TestToolAbEvidence {
     )
     $safeName = [regex]::Replace($Name, '[^A-Za-z0-9_.-]', '-')
     $path = Join-Path $DshHome "auto-upgrade\fixtures\$safeName-tool-ab.json"
-    $hashA = (Get-ProfileContentFingerprint -ProfilePath $LivePath).hash
+    $hashA = Get-TestSceneAHash -LivePath $LivePath
     $hashB = (Get-ProfileContentFingerprint -ProfilePath $CandidatePath).hash
     $hostA = Get-ShortHash -Text "A|$HostIdentity" -Length 64
     $hostB = Get-ShortHash -Text "B|$HostIdentity" -Length 64

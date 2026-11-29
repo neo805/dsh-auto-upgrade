@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 
 $script:ProbeId = 'auto-upgrade-host-probe'
 $script:ProbeSpecifier = 'dsh-auto-upgrade/host-probe'
-Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.ToolProbe.psm1') -Force
+Import-Module (Join-Path $PSScriptRoot 'AutoUpgrade.ToolProbe.psm1')
 
 function Get-HostProbeOptional {
     param([object]$Object, [string]$Name)
@@ -181,6 +181,27 @@ function Assert-HostProbeReportBinding {
     }
 }
 
+function Resolve-AutoUpgradeHostProbeExecutable {
+    <#
+    .SYNOPSIS  Resolve the dsh command a probe scene can actually start.
+    .DESCRIPTION  A bare 'dsh' or a .ps1 shim cannot be launched by Start-Process: the npm
+                  install ships dsh.cmd / dsh.exe next to dsh.ps1. Scenes must resolve the
+                  same executable identity the host adapter uses, otherwise a valid command
+                  fails with "%1 is not a valid Win32 application".
+    #>
+    param([Parameter(Mandatory = $true)][AllowEmptyString()][string]$DshCommand)
+    $candidate = ([string]$DshCommand).Trim()
+    if ([string]::IsNullOrWhiteSpace($candidate)) { $candidate = 'dsh' }
+    if (Test-Path -LiteralPath $candidate -PathType Leaf) {
+        return (Resolve-AutoUpgradeExecutableShim -Path (Resolve-Path -LiteralPath $candidate).Path)
+    }
+    $cmd = Get-Command $candidate -ErrorAction SilentlyContinue | Select-Object -First 1
+    if ($null -eq $cmd -or [string]::IsNullOrWhiteSpace([string]$cmd.Source)) {
+        throw "host probe dsh command not found: $DshCommand; pass the .cmd/.exe shim explicitly"
+    }
+    return (Resolve-AutoUpgradeExecutableShim -Path ([string]$cmd.Source))
+}
+
 function Invoke-AutoUpgradeHostProbeScene {
     [CmdletBinding()]
     param(
@@ -221,7 +242,8 @@ function Invoke-AutoUpgradeHostProbeScene {
         $env:DSH_PROFILE = $profileName
         $env:DSH_AU_HOST_PROBE_REQUEST = $requestPath
         $arguments = @('--profile', $profileName, '--patch', $overlayPath, '--port', '0', '--no-open')
-        $process = Start-Process -FilePath $DshCommand -ArgumentList $arguments -PassThru -NoNewWindow `
+        $executable = Resolve-AutoUpgradeHostProbeExecutable -DshCommand $DshCommand
+        $process = Start-Process -FilePath $executable -ArgumentList $arguments -PassThru -NoNewWindow `
             -RedirectStandardOutput $stdout -RedirectStandardError $stderr
         $deadline = [DateTime]::UtcNow.AddSeconds($TimeoutSeconds)
         while ([DateTime]::UtcNow -lt $deadline) {

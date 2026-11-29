@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.8`（N10 收尾 + rc.5 实战两轮修复，已施工待全量回归）。
+> 当前基线：`0.1.5-agent.9`（N10 收尾 + rc.5 实战两轮修复，已施工待全量回归）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的两次 Web 优先实战已执行并中止：第一次是 `dsh-effort-router` 运行时契约拒载未被归因（N10.9 修复），第二次是插件排练后没有受支持的 tool A/B 矩阵生成路径（N10.10 修复）**。剩余步骤是 N10.10 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
@@ -84,6 +84,24 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
   HostCompatibility 230 不回归；全量 `Run-All` 与 Node 不减少分母。仍未做：把“停宿主→提升→
   起宿主”移进分离 Supervisor（N11）、插件自举生产接线（N11）。
 
+### N10.11 自举链闭环：同事务续验、稳定安装图、无窗口重启（2026-11-29）
+
+第三轮实机（dsh-excel-chat 0.43.0→0.45.0）跑通，但暴露三处插件缺陷与一处重启方式错误：
+
+1. **同事务续验**：`Resolve-AutoUpgradeSupersededRehearsal`（`AutoUpgrade.Transaction.psm1`）
+   在 `-SkipInstall -CandidatePath` 且同一 profile/plugin/spec、候选字节与 rehearsed 记录一致时，
+   把旧记录以 `superseded` 终止；字节或规格不符则不动，生命周期守卫照旧拒绝。
+2. **稳定安装图**：`Get-ProfileInstallGraphFingerprint`（`install-graph-v1`）取代 sceneA 的
+   profile 全字节哈希；ToolProbe plan/test 与 Verify 的 sceneA 绑定同一算法。
+3. **shim 解析**：plan 生成器与 host probe 统一走 `Resolve-AutoUpgradeExecutableShim`，
+   默认 `dsh` 不再直启 `.ps1`。
+4. **无窗口重启**：`Start-AutoUpgradeWebHost.ps1` 用 `CreateProcessW` +
+   `DETACHED_PROCESS|CREATE_NO_WINDOW`、不继承句柄，`.cmd` 包装器内层 pwsh 自行重定向日志；
+   关闭终端窗口不会再连带杀死宿主。
+
+验收：`TransactionSupersede.Next`(12)、`WebHostStart.Next`(15)、`ToolProbeStability.Next`(13)
+全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
+N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 ### N10.10 tool A/B 矩阵的官方生成路径（2026-11-29）
 
 第二次实战把 `dsh-excel-chat 0.43.0 → 0.45.0` 推到 `rehearsed` 后停住：`tool-ab-v2` 是硬闸门，
