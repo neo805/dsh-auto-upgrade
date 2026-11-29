@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.12`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.13`（N10 收尾 + rc.5 实战四轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的 Web 优先实战已执行四轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）。剩余步骤是 N10.12 全量回归 → 重打包 → 更新 Web profile 安装 → 归档历史台账 → 用户在干净会话重跑实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
@@ -103,6 +103,23 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.15 Gate 报告单源化（2026-11-30，rc.5 Web 本体实战）
+
+**实测阻断**：Web 本体 rc.5 实战在影响面 gate 处崩掉——`Invoke-AutoUpgradeVerify.ps1:722` 给
+“无 dsh-web-app 的 profile”手写了 boot 对象，缺 `failingEntries`；`ConvertTo-GateEvidence` 在
+严格模式下读该属性即抛错。触发 profile：`headless`、`headlessaccept`。
+
+**技术路线**
+1. `AutoUpgrade.Gates.psm1` 新增 `New-AutoUpgradeGateReport -Gate -Status -Ok -Reason`（在
+   `New-GateReport` 之上），所有“没真正跑过”的 gate 都从这里来。
+2. `ConvertTo-GateEvidence` 入口调用 `Complete-AutoUpgradeGateReport`：以工厂形状为底、以调用方
+   现有值为准补全，严格模式下不再因缺字段抛错；`note` 回退链加 `reason`。
+3. `Invoke-AutoUpgradeVerify.ps1` 两处手写 boot 字面量（影响面 gate、报告 `gates.boot`）全部改为
+   工厂 + `ConvertTo-GateEvidence`。
+
+**验收**：`GateReportShape.Next`(20) 改动前红/改动后绿；`Gates`(87)、`HostCompatibility`(235)、
+`BootAttribution.Next`(32)、`ToolProbePlan.Next`(47)、`DeploymentRuntime.Next`(50) 不回归；
+全量套件数不减少。
 ### N10.14 Agent 面向的自举提升入口（2026-11-29）
 
 - 现象：第五轮实战（genui 0.17.0）成功，但链末的“停宿主 → Switch → Commit → 重启”是模型自己写

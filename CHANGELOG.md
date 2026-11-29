@@ -1,3 +1,21 @@
+## [0.1.5-agent.13] - 2026-11-30
+
+### Fixed
+- **Gate 报告只允许一个构造来源（rc.5 实战阻断）**。`Invoke-AutoUpgradeVerify.ps1` 为“没有
+  `@deepseek-ai/dsh-web-app` 的 profile”（headless、headlessaccept）手写了一个 boot 对象，
+  `ConvertTo-GateEvidence` 在 `Set-StrictMode -Version Latest` 下读 `failingEntries` 时抛
+  “找不到属性 failingEntries”，整轮 verify 直接崩掉。现在 skip / config-only 的 gate 报告由
+  `New-AutoUpgradeGateReport` 统一构造，`ConvertTo-GateEvidence` 会先补全缺失的可选字段
+  （`Complete-AutoUpgradeGateReport`），因此旧持久化证据或第三方传入的瘦对象不再能中断一轮验证。
+- Gate 证据的 `note` 现在回退到 `reason`，headless 的 “configuration-only evidence” 与
+  `NoBoot` 的跳过原因不再在证据里丢失。
+- `Invoke-AutoUpgradeVerify.ps1` 第二处手写 boot 字面量（报告 `gates.boot`）改为同一工厂 +
+  `ConvertTo-GateEvidence`，证据形状与主路径一致。
+
+### Tests
+- 新增 `test/ps/GateReportShape.Next.Tests.ps1`(20)：严格模式下 config-only / skipped / 瘦对象
+  三种 gate 都能转换，`Get-AutoUpgradeCoreImpactRuntime` 的 web-boot 与 config-only 分类与工厂一致，
+  且 `Verify` 不再出现手写 gate 字面量。
 ## [0.1.5-agent.12] - 2026-11-29
 
 ### Added

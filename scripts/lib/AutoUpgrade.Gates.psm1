@@ -39,6 +39,7 @@ function New-GateReport {
         marker     = $false
         durationMs = 0
         error      = $null
+        reason     = $null
         stdoutTail = $null
         stderrTail = $null
         hostExecutable = $null
@@ -58,6 +59,47 @@ function New-GateReport {
     }
 }
 
+function New-AutoUpgradeGateReport {
+    <#
+    .SYNOPSIS  Build a complete gate report for a gate that never ran.
+    .DESCRIPTION  A real rc.5 run aborted on a headless profile: the verify script hand-built a
+                  skip object, evidence conversion read `failingEntries` under strict mode and
+                  threw. Gate reports must always come from one factory so a new evidence field
+                  cannot be forgotten at a call site.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][string]$Gate,
+        [AllowNull()][string]$Status,
+        [AllowNull()][Nullable[bool]]$Ok,
+        [AllowNull()][string]$Reason
+    )
+    $report = New-GateReport -Gate $Gate
+    if (-not [string]::IsNullOrEmpty($Status)) { $report.status = $Status }
+    if ($null -ne $Ok) { $report.ok = [bool]$Ok }
+    if (-not [string]::IsNullOrEmpty($Reason)) { $report.reason = $Reason }
+    return $report
+}
+
+function Complete-AutoUpgradeGateReport {
+    <#
+    .SYNOPSIS  Fill any missing optional field on a gate report before it is read.
+    .DESCRIPTION  Persisted evidence and third-party callers may hand over an older, thinner
+                  object. Reading it under Set-StrictMode -Version Latest throws on the first
+                  absent property, which loses a whole verification run over a defaultable
+                  value. Present values always win; only gaps are filled.
+    #>
+    param([AllowNull()]$Gate)
+    if ($null -eq $Gate) { return $null }
+    $complete = New-GateReport -Gate ([string]$Gate.gate)
+    foreach ($property in $Gate.PSObject.Properties) {
+        if ($null -eq $complete.PSObject.Properties[$property.Name]) {
+            $complete | Add-Member -NotePropertyName $property.Name -NotePropertyValue $property.Value -Force
+        } else {
+            $complete.($property.Name) = $property.Value
+        }
+    }
+    return $complete
+}
 function ConvertTo-AutoUpgradeActivationText {
     <#
     .SYNOPSIS  Strip terminal escapes and control bytes from one host output line.
@@ -230,13 +272,14 @@ function ConvertTo-GateEvidence {
     #>
     param([AllowNull()]$Gate)
     if ($null -eq $Gate) { return $null }
+    $Gate = Complete-AutoUpgradeGateReport -Gate $Gate
     return [ordered]@{
         gate       = $Gate.gate
         ok         = [bool]$Gate.ok
         exitCode   = $Gate.exitCode
         timedOut   = [bool]$Gate.timedOut
         warnings   = [int]$Gate.warnings
-        note       = if ($Gate.note) { $Gate.note } elseif ($Gate.error) { $Gate.error } else { $null }
+        note       = if ($Gate.note) { $Gate.note } elseif ($Gate.error) { $Gate.error } elseif ($Gate.reason) { $Gate.reason } else { $null }
         url        = $Gate.url
         status     = $Gate.status
         marker     = [bool]$Gate.marker
@@ -1631,4 +1674,4 @@ function Invoke-BootGate {
     }
 }
 
-Export-ModuleMember -Function @('ConvertTo-GateEvidence', 'ConvertFrom-AutoUpgradeActivationLog', 'Resolve-AutoUpgradeRefusalClass', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate', 'Get-AutoUpgradeConfigText')
+Export-ModuleMember -Function @('New-AutoUpgradeGateReport', 'ConvertTo-GateEvidence', 'ConvertFrom-AutoUpgradeActivationLog', 'Resolve-AutoUpgradeRefusalClass', 'Resolve-DshCommand', 'Invoke-ProcessWithTimeout', 'Invoke-DumpGate', 'Invoke-BootGate', 'Get-AutoUpgradeConfigText')

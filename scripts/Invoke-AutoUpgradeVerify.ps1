@@ -719,13 +719,10 @@ try {
                     } else {
                         # Headless profiles have no HTTP server. The merged config gate is
                         # the strongest evidence available without inventing a web URL.
-                        $impactBoot = [pscustomobject]@{
-                            gate       = 'runtime'; ok = $true; exitCode = 0; timedOut = $false; warnings = 0
-                            note       = $null; url = $null; status = 'config-only'; marker = $false; durationMs = 0
-                            error      = $null; reason = 'profile has no @deepseek-ai/dsh-web-app; configuration-only evidence'
-                            hostExecutable = $null; degraded = $false; reasonCode = $null
-                            targetBundle = $null; targetStatus = $null; skippedBundles = @(); startupLogs = @()
-                        }
+                        # Headless profiles have no HTTP server. The merged config gate is
+                        # the strongest evidence available without inventing a web URL.
+                        $impactBoot = New-AutoUpgradeGateReport -Gate 'runtime' -Status 'config-only' -Ok $true `
+                            -Reason 'profile has no @deepseek-ai/dsh-web-app; configuration-only evidence'
                     }
                 }
                 $impactGates.Add([ordered]@{
@@ -737,11 +734,8 @@ try {
                         dump         = ConvertTo-GateEvidence -Gate $impactDump
                         config       = $impactConfig
                         boot         = if ($impactBoot) { ConvertTo-GateEvidence -Gate $impactBoot } else {
-                            [ordered]@{
-                                gate = 'start'; ok = $false; exitCode = $null; timedOut = $false; warnings = 0
-                                note = $null; url = $null; status = 'skipped'; marker = $false; durationMs = 0
-                                error = $null; reason = if ($NoBoot) { 'NoBoot rehearsal' } elseif (-not $impactDump.ok) { 'dump gate failed' } else { 'config gate failed' }
-                            }
+                            $skipReason = if ($NoBoot) { 'NoBoot rehearsal' } elseif (-not $impactDump.ok) { 'dump gate failed' } else { 'config gate failed' }
+                            ConvertTo-GateEvidence -Gate (New-AutoUpgradeGateReport -Gate 'start' -Status 'skipped' -Ok $false -Reason $skipReason)
                         }
                     })
             }
@@ -1111,11 +1105,8 @@ try {
         gates             = [ordered]@{
             dump = ConvertTo-GateEvidence -Gate $dumpGate
             boot = if ($bootGate) { ConvertTo-GateEvidence -Gate $bootGate } else {
-                [ordered]@{
-                    gate = 'start'; ok = $false; exitCode = $null; timedOut = $false; warnings = 0
-                    note = $null; url = $null; status = 'skipped'; marker = $false; durationMs = 0
-                    error = $null; reason = if ($NoBoot) { 'NoBoot rehearsal' } else { 'dump gate failed' }
-                }
+                $reportSkipReason = if ($NoBoot) { 'NoBoot rehearsal' } else { 'dump gate failed' }
+                ConvertTo-GateEvidence -Gate (New-AutoUpgradeGateReport -Gate 'start' -Status 'skipped' -Ok $false -Reason $reportSkipReason)
             }
         }
         coreIsolation     = if ($isCore -and $null -ne $isolation) {
