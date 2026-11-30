@@ -1,3 +1,34 @@
+## [0.1.5-agent.18] - 2026-11-30
+
+### Fixed
+- **core 的 postcheck 不再索要工具矩阵**（rc.5 实战第八轮）。真实 Web profile 上 promote
+  重命名已经成功，`Switch -Confirm -Postcheck` 却因为 core 报告里没有 `toolProbe` 而报
+  “postcheck requires pre-change tool A/B evidence: the verification report has no tool
+  matrix”，把一台已经起来的新 core 判成失败。新增 `Test-AutoUpgradePostcheckMatrixRequired`
+  区分目标：core 用 boot suite 作证据，plugin/profile 仍要求矩阵；attestation 对 core 允许
+  v1 工具证据。
+- **core 的 Commit 不再索要 `tool-ab-v2` 套件**。`Get-AutoUpgradeCommitPreflight` 原先对所有
+  目标算 `$requiredSuite`，于是 Supervisor 的 live-commit 在 live activation 证据通过后仍报
+  “commit requires tool-ab-v2 pre-change A/B evidence; latest live-candidate attestation is
+  'boot-web-v1'”。现在只在非 core 目标上计算套件要求；core 由 boot suite 与
+  live-activation-v1 证据负责。
+- **core 不再新铸 v1 工具证据**。core 的 `$requiresV2` 放行只表示“不要求 v2”，不等于允许新写 v1：
+  core 目标写 `tool-ab-v1` 仍被拒（v1 是只读遗留格式），避免 Commit 读到一对永远不该再产生的旧格式证据。
+- **终态释放 profile 所有者**。Supervisor 在 live commit 或 rolled-back 之后调用
+  `Clear-AutoUpgradeActiveTransaction`，避免 `state.json` 留着 ACTIVE 的幽灵 owner
+  让下一次升级被 `transaction-active` 拒绝；worker 同时导入 `AutoUpgrade.Artifacts`。
+- **自启宿主登记为 owned host**。`Start-AutoUpgradeWebHost.ps1` 启动的宿主没进 owned-hosts
+  registry，Supervisor 的并发检测把它判成外来宿主并 `ATTENTION /
+  CONCURRENT_HOST_DETECTED`。新增 `Register-WebHostAdapterStartedHost` 解析真实 node 子进程
+  并登记，启动器在返回前调用它。
+
+### Tests
+- `CoreVerification.Next` 19→35 断言（矩阵守卫、commit 套件、state 释放先红后绿）、`WebHostStart.Next` 15→20 断言。
+
+### Notes
+- 被隔离或显式禁用的 bundle 会进入 `failedBundles`，终态显示 `committed-degraded`；这是
+  “隔离的不启用”，不是提交失败。本轮 `dsh-effort-router` 因运行时契约白名单不含 rc.5 被
+  禁用，升级后仍保持禁用，需要等插件自身更新后再决定是否重新启用。
 ## [0.1.5-agent.17] - 2026-11-30
 
 ### Fixed

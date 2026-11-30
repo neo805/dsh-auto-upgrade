@@ -125,6 +125,7 @@ function Invoke-SupervisorWorker {
     $workerTxnId = $TxnId
     $workerQueueRoot = $QueueRoot
     $transactionModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Transaction.psm1'
+    $artifactsModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.Artifacts.psm1'
     $handler = {
         param($Context)
         if ($workerKind -eq 'live') {
@@ -134,6 +135,7 @@ function Invoke-SupervisorWorker {
             Import-Module $coreModule -Force -Global
             Import-Module $transactionModule -Force -Global
             Import-Module $evidenceModule -Force -Global
+            Import-Module $artifactsModule -Force -Global
             # Production entry (for example the real-Web acceptance launcher) names only
             # the durable queue and transaction id; the journal record is resolved from
             # that queue. Explicit paths remain supported for controlled harnesses.
@@ -312,6 +314,10 @@ function Invoke-SupervisorWorker {
                         if ([string]$committed.phase -ne 'committed') {
                             throw "transaction did not commit after live activation: $($committed.phase)"
                         }
+                        # The transaction is terminal now: release the profile so the next
+                        # upgrade does not see a phantom owner. A failure here must not
+                        # turn a successful commit into an intervention.
+                        try { $null = Clear-AutoUpgradeActiveTransaction -DshHome $home -TxnId ([string]$record.txnId) } catch { }
                     } catch {
                         return @{
                             outcome = 'attention'; lastStep = 'live-commit'; nextAction = 'INTERVENTION'
@@ -328,6 +334,7 @@ function Invoke-SupervisorWorker {
                     }
                 }
                 if ($state -eq 'rolled-back') {
+                    try { $null = Clear-AutoUpgradeActiveTransaction -DshHome $home -TxnId ([string]$record.txnId) } catch { }
                     return @{
                         outcome = 'success'; terminalState = 'rolled-back'; lastStep = 'live-activation'; nextAction = 'NONE'
                         committedEnabledBundles = @(); failedBundles = @($result.failedBundles)

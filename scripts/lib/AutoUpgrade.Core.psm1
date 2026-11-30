@@ -670,6 +670,34 @@ function Get-AutoUpgradeTargetKind {
     return $normalized
 }
 
+function Test-AutoUpgradePostcheckMatrixRequired {
+    <#
+    .SYNOPSIS  Decide whether a standalone/live postcheck needs a pre-change tool matrix.
+    .DESCRIPTION  A plugin swap compares a pre-change and a post-change host tool probe, so
+    the postcheck cannot be produced without that matrix. A core boot gate is the evidence
+    itself and a core target has no tool matrix by design. Demanding one rejected every
+    promoted core after the rename and told the operator to Restore a core that had booted.
+    #>
+    param([Parameter(Mandatory = $true)]$Record)
+    if ($null -eq $Record) { return $true }
+    $field = {
+        param($Object, $Name)
+        if ($null -eq $Object) { return $null }
+        if ($Object -is [System.Collections.IDictionary]) {
+            if ($Object.Contains($Name)) { return $Object[$Name] }
+            return $null
+        }
+        $property = $Object.PSObject.Properties[$Name]
+        if ($null -ne $property) { return $property.Value }
+        return $null
+    }
+    $kind = [string](& $field $Record 'targetKind')
+    $target = & $field $Record 'target'
+    $targetKind = [string](& $field $target 'kind')
+    # Either signal saying core is enough: a record copied from the profile schema can still
+    # describe a core target, and demanding a matrix there costs the operator a rollback.
+    return (-not (($kind -ceq 'core') -or ($targetKind -ceq 'core')))
+}
 function Test-AutoUpgradeToolAbV2Required {
     <#
     .SYNOPSIS  Decide whether a transaction must mint tool-ab-v2 evidence.
@@ -2762,7 +2790,7 @@ Export-ModuleMember -Function @(
     'Write-AutoUpgradeCliJson'
     'Get-ProfileIdentitySnapshot'
     'Get-AutoUpgradeTargetKind'
-    'Test-AutoUpgradeToolAbV2Required'
+    'Test-AutoUpgradeToolAbV2Required', 'Test-AutoUpgradePostcheckMatrixRequired'
     'Get-AutoUpgradeArtifactIdentitySnapshot'
     'Get-ProfileManifestFingerprint'
     'Get-ProfileOwnershipFingerprint'

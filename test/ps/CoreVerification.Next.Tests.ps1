@@ -148,6 +148,47 @@ try {
     } finally {
         if (Test-Path -LiteralPath $fixture4.Home) { try { [System.IO.Directory]::Delete($fixture4.Home, $true) } catch { } }
     }
+    # 7. A promoted core must be postchecked and committed without a plugin matrix.
+    # A live rc.5 run promoted the tree, then Switch -Postcheck threw "the verification
+    # report has no tool matrix" and told the operator to Restore a core that had booted.
+    $fixture5 = New-CoreRecordFixture -Name 'core-postcheck' -Spec '0.2.2-rc.5'
+    try {
+        $coreModule = Get-Module AutoUpgrade.Core
+        $coreNeedsMatrix = & $coreModule { param($rec) Test-AutoUpgradePostcheckMatrixRequired -Record $rec } $fixture5.Record
+        Assert-Equal $false $coreNeedsMatrix 'postcheck on a promoted core does not need a tool matrix'
+        $pluginRecord2 = $fixture5.Record.PSObject.Copy()
+        $pluginRecord2.target = [ordered]@{ plugin = 'dsh-excel-chat'; requestedSpec = '0.45.0' }
+        $pluginNeedsMatrix = & $coreModule { param($rec) Test-AutoUpgradePostcheckMatrixRequired -Record $rec } $pluginRecord2
+        Assert-Equal $true $pluginNeedsMatrix 'postcheck on a plugin target still needs a tool matrix'
+        $switchText = Get-Content -LiteralPath (Join-Path $root 'scripts\Invoke-AutoUpgradeSwitch.ps1') -Raw
+        Assert-Match $switchText 'Test-AutoUpgradePostcheckMatrixRequired -Record \$Record' 'Switch guards the matrix demand per target'
+        $evidenceText = Get-Content -LiteralPath (Join-Path $root 'scripts\lib\AutoUpgrade.Evidence.psm1') -Raw
+        Assert-Match $evidenceText "requiresV2 = if \(\`$recordTargetKind -eq 'core'\)" 'postcheck attestation allows a v1 matrix for core'
+    } finally {
+        if (Test-Path -LiteralPath $fixture5.Home) { try { [System.IO.Directory]::Delete($fixture5.Home, $true) } catch { } }
+    }
+    # 8. Commit preflight must not ask a core transaction for a plugin tool suite; its
+    # evidence is the boot suite plus the live activation record.
+    $txnText = Get-Content -LiteralPath (Join-Path $root 'scripts\lib\AutoUpgrade.Transaction.psm1') -Raw
+    Assert-Match $txnText '\$requiredSuite = \$null' 'commit preflight does not default to a tool suite'
+    Assert-Match $txnText 'if \(\$targetKind -ne ''core''\)' 'commit preflight computes the required suite for plugin targets only'
+    Assert-Match $txnText '\$null -ne \$requiredSuite -and \$latestSuite -cne \$requiredSuite' 'commit preflight skips the suite comparison when none is required'
+    # 9. A terminal live outcome must release the profile owner, otherwise the next
+    # upgrade sees a phantom "transaction-active" and refuses to start.
+    $supervisorText = Get-Content -LiteralPath (Join-Path $root 'scripts\Invoke-AutoUpgradeSupervisor.ps1') -Raw
+    Assert-Match $supervisorText 'Clear-AutoUpgradeActiveTransaction -DshHome \$home' 'a live commit releases the active transaction owner'
+    Assert-Match $supervisorText "artifactsModule = Join-Path \`$PSScriptRoot 'lib\\AutoUpgrade\.Artifacts\.psm1'" 'the supervisor imports the state helpers it calls'
+    $stateHome = Join-Path $temp 'state-home'
+    New-Item -ItemType Directory -Path (Join-Path $stateHome 'auto-upgrade') -Force | Out-Null
+    Import-Module (Join-Path $root 'scripts\lib\AutoUpgrade.Artifacts.psm1') -Force
+    $null = Set-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'txn-state-a'
+    $null = Clear-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'txn-state-b'
+    $mismatchState = Get-Content -LiteralPath (Join-Path $stateHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'txn-state-a' ([string]$mismatchState.activeTransaction) 'clearing another transaction keeps the owner'
+    $null = Clear-AutoUpgradeActiveTransaction -DshHome $stateHome -TxnId 'txn-state-a'
+    $matchedState = Get-Content -LiteralPath (Join-Path $stateHome 'auto-upgrade\state.json') -Raw | ConvertFrom-Json
+    Assert-Equal 'IDLE' ([string]$matchedState.phase) 'clearing the owning transaction returns the state to IDLE'
+    Assert-Equal '' ([string]$matchedState.activeTransaction) 'clearing the owning transaction drops the owner'
 } catch {
     $script:Failures.Add("unexpected: $($_.Exception.Message)") | Out-Null
 } finally {

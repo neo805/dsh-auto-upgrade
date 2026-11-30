@@ -147,7 +147,18 @@ $result = [ordered]@{
     wrapper  = $wrapperPath
     waitedMs = [int]([DateTime]::UtcNow - $started).TotalMilliseconds
 }
-$json = ConvertTo-Json -Compress -Depth 4 -InputObject $result
+# A host this launcher started is rollout-owned. Without the registry entry the next live
+# activation sees a matching command line it does not own and refuses with
+# CONCURRENT_HOST_DETECTED, which strands a verified core at phase=promoted.
+if ($result.ok -and [int]$pidValue -gt 0) {
+    try {
+        $adapterModule = Join-Path $PSScriptRoot 'lib\AutoUpgrade.WebHostAdapter.psm1'
+        if (Test-Path -LiteralPath $adapterModule -PathType Leaf) {
+            Import-Module $adapterModule -Force -WarningAction SilentlyContinue
+            $null = Register-WebHostAdapterStartedHost -WrapperProcessId ([int]$pidValue) -DshHome $DshHome -Profile $Profile -WaitSeconds 10
+        }
+    } catch { }
+}$json = ConvertTo-Json -Compress -Depth 4 -InputObject $result
 if (-not [string]::IsNullOrWhiteSpace($OutputPath)) {
     Set-Content -LiteralPath $OutputPath -Value $json -Encoding utf8
 }

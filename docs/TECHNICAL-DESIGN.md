@@ -1,6 +1,6 @@
 # dsh-auto-upgrade 现行技术设计
 
-> 本文以当前代码 `0.1.5-agent.17` 为实现基线；施工版本采用 `X.X.X-agent.X`。
+> 本文以当前代码 `0.1.5-agent.18` 为实现基线；施工版本采用 `X.X.X-agent.X`。
 > 已交付机制与当前缺口分开记录，不把历史红灯继续当作现行缺陷；施工任务见
 > [DEVELOPMENT-PLAN.md](DEVELOPMENT-PLAN.md) §2，已接受残留见 [ROADMAP.md](../ROADMAP.md)。
 > 需求优先级高于本文，实现变化后应同步回写。
@@ -209,6 +209,7 @@ Postcheck 与 Commit；T1 历史保持不变。恢复不依赖网络、snapshot 
 | ledger archive | `scripts/Move-AutoUpgradeLedger.ps1` | 把 reports/tx/shadow/journal 等证据移入 `<home>/auto-upgrade-archive/<stamp>/`；保留 policy/state/locks/scripts；可续事务时拒绝 |
 | registration state | `Get-AutoUpgradeRegistrationState`（installed/bundled/version）与 `Repair-AutoUpgradeRegistration.ps1`（备份后只追加 bundle 项）；Scan 以 `registration-not-registered` 暴露“安装了但宿主不加载” |
 | tool A/B plan | `New-AutoUpgradeToolProbePlan.ps1` 从事务记录推导双场景：sceneA=live（安装图指纹）、sceneB=冻结候选（内容指纹），identity 互异且各带 `profile`；候选字节漂移即拒绝；`-Check` 区分 current/stale；core 记录直接拒绝（core 证据是真实 boot，见 `CORE_EVIDENCE_IS_BOOT`） |
+| core evidence gates | core 的 postcheck 与 Commit 都不要求工具矩阵：`Test-AutoUpgradePostcheckMatrixRequired` 判目标，`Get-AutoUpgradeCommitPreflight` 只对非 core 计算 `$requiredSuite`；core 用 boot suite + `live-activation-v1` 作提交证据 |
 
 boot 门失败不再只存匹配短语。`ConvertFrom-AutoUpgradeActivationLog` 只接受宿主自己的
 `<entry> (<package>): Error|Warning: <msg>` 形状（防插件自述伪造），按
@@ -414,7 +415,7 @@ pwsh -File test/ps/Run-All.ps1
 - M5 InstallNew 只接受用户明确给出的精确包名，歧义即停，并复用 Verify `-AddBundle`；不新增安装引擎。
 - `WebLive.Acceptance.ps1` 等真实宿主测试保持独立 opt-in，必须同时提供显式开关和隔离
   `AllowedRoot`，不进入默认 Run-All，不触 Desktop 或 ambient Web。当前代码版本是
-  `0.1.5-agent.17`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
+  `0.1.5-agent.18`；施工版本按 `COLLABORATION.md` 递增 agent 序号，同版本不得换内容重复 pack。
 
 - 真实演练：本地构建的 `0.2.2-rc.3` 候选 `core-20261113215829-30c8f2`（ambient 宿主仍为
   `0.2.2-rc.2`）的 16 个可隔离 bundle 在 baseline、3 个批次和 final 中全部通过，

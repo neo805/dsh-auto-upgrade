@@ -276,6 +276,40 @@ function Resolve-AutoUpgradeWebHostCommand {
     }
     throw "dsh resolved to a PowerShell script with no executable shim: $candidate"
 }
+function Register-WebHostAdapterStartedHost {
+    <#
+    .SYNOPSIS  Mark the host a launcher just started as rollout-owned.
+    .DESCRIPTION  A host started by Start-AutoUpgradeWebHost.ps1 is ours: it exists because
+    this plugin restarted it. Without the registry entry the next live activation sees a
+    matching command line it does not own and refuses with CONCURRENT_HOST_DETECTED, which
+    strands every verified core upgrade at phase=promoted. The launcher only knows the
+    wrapper pid, so resolve the descendant node host and register that identity instead.
+    #>
+    param(
+        [Parameter(Mandatory = $true)][int]$WrapperProcessId,
+        [Parameter(Mandatory = $true)][string]$DshHome,
+        [Parameter(Mandatory = $true)][string]$Profile,
+        [int]$WaitSeconds = 15
+    )
+    if ($WrapperProcessId -le 0) { return $null }
+    $deadline = (Get-Date).AddSeconds([Math]::Max(1, $WaitSeconds))
+    while ((Get-Date) -lt $deadline) {
+        $candidates = @(Get-CimInstance Win32_Process -ErrorAction SilentlyContinue | Where-Object {
+            $_.CommandLine -and
+            $_.CommandLine -match 'bin\.js' -and
+            $_.CommandLine -match ('--profile\s+"?' + [regex]::Escape($Profile) + '\b')
+        })
+        if ($candidates.Count -gt 0) {
+            $host = $candidates[0]
+            $startTime = try { ([Management.ManagementDateTimeConverter]::ToDateTime($host.CreationDate)).ToUniversalTime().ToString('o') } catch { $null }
+            if ([string]::IsNullOrWhiteSpace($startTime)) { $startTime = (Get-Process -Id $host.ProcessId -ErrorAction SilentlyContinue).StartTime.ToUniversalTime().ToString('o') }
+            Add-WebHostAdapterOwnedHost -ProcessId ([int]$host.ProcessId) -CommandLine ([string]$host.CommandLine) -StartTime $startTime -Profile $Profile -DshHome $DshHome
+            return [pscustomobject]@{ pid = [int]$host.ProcessId; commandLine = [string]$host.CommandLine; startTime = $startTime }
+        }
+        Start-Sleep -Milliseconds 250
+    }
+    return $null
+}
 function New-AutoUpgradeWebHostAdapter {
     <#
     .SYNOPSIS  Build the six callbacks consumed by Invoke-AutoUpgradeLiveStagedActivation.
@@ -539,4 +573,4 @@ function New-AutoUpgradeWebHostAdapter {
     }
 }
 
-Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Resolve-AutoUpgradeWebHostCommand, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Stop-WebHostAdapterStaleOwnedHosts, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree
+Export-ModuleMember -Function New-AutoUpgradeWebHostAdapter, Register-WebHostAdapterStartedHost, Resolve-AutoUpgradeWebHostCommand, Get-WebHostAdapterOptional, Stop-WebHostAdapterProcess, Stop-WebHostAdapterStaleOwnedHosts, Get-WebHostAdapterProcesses, Copy-WebHostAdapterProfile, Redact-WebHostAdapterText, Get-WebHostAdapterRegistryPath, Get-WebHostAdapterProcessStamp, Read-WebHostAdapterOwnedHosts, Write-WebHostAdapterOwnedHosts, Add-WebHostAdapterOwnedHost, Remove-WebHostAdapterOwnedHost, Test-WebHostAdapterOwnedHostProcess, Get-WebHostAdapterOwnedProcessTree

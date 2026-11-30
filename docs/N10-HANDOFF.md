@@ -1,4 +1,13 @@
-## 0. N10.18（2026-11-30）：core 证据最终化
+## 0. N10.19（2026-11-30）：core 提升的最后一公里
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| postcheck 索要矩阵 | promote 已成功，`Switch -Postcheck` 报 `postcheck requires pre-change tool A/B evidence`，事务停 promoted | `Test-AutoUpgradePostcheckMatrixRequired` 按目标取证据；core 不解析矩阵 | `CoreVerification.Next`(30) |
+| commit 索要 v2 | live activation 通过后 live-commit 报 `commit requires tool-ab-v2 … boot-web-v1` | `Get-AutoUpgradeCommitPreflight` 仅对非 core 计算 `$requiredSuite` | `CoreVerification.Next`(30) |
+| 自启宿主被判外来 | `Start-AutoUpgradeWebHost.ps1` 起的宿主没登记，Supervisor 报 `CONCURRENT_HOST_DETECTED` | 新增 `Register-WebHostAdapterStartedHost`，启动器返回前登记 | `WebHostStart.Next`(20) |
+
+未做：bundle 被隔离后 `committed-degraded` 的措辞仍是“degraded”，后续可在报告里区分
+`disabled-by-isolation`；`dsh-effort-router` 需等其运行时契约更新后再启用。## 0. N10.18（2026-11-30）：core 证据最终化
 
 | 缺陷 | 实测症状 | 修复 | 覆盖测试 |
 |---|---|---|---|

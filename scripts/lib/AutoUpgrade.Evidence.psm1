@@ -477,10 +477,19 @@ function Write-AutoUpgradePostcheckAttestation {
     if ($RequireToolProbe -and $null -eq $ToolProbe) { throw 'postcheck tool probe report is required' }
     $toolProbeEvidence = $null
     $recordTargetKind = [string](Get-EvidenceField -Value $Record -Name 'targetKind')
-    $requiresV2 = Test-AutoUpgradeToolAbV2Required -TargetKind $recordTargetKind `
-        -Target (Get-EvidenceField -Value $Record -Name 'target')
+    # A core target is allowed a legacy v1 matrix (it normally has none), while a plugin
+    # upgrade must mint v2. The matrix-presence rule lives in Test-AutoUpgradePostcheckMatrixRequired.
+    $requiresV2 = if ($recordTargetKind -eq 'core') { $false } else {
+        Test-AutoUpgradeToolAbV2Required -TargetKind $recordTargetKind `
+            -Target (Get-EvidenceField -Value $Record -Name 'target')
+    }
     if ($null -ne $ToolProbe) {
         $toolProbeEvidence = ConvertTo-ToolProbeEvidence -Report $ToolProbe -RequireV2:$requiresV2
+        # A legacy v1 matrix stays readable but is never minted afresh for core: core's own
+        # evidence is the boot suite, so a fresh v1 pair would only mislead Commit.
+        if ($recordTargetKind -eq 'core' -and [int]$toolProbeEvidence.schemaVersion -eq 1) {
+            throw "postcheck tool-ab-v1 evidence is legacy read-only; a core attestation must not mint a fresh v1 pair"
+        }
     }
     $toolSuiteId = if ($null -ne $toolProbeEvidence -and [int]$toolProbeEvidence.schemaVersion -eq 2) {
         $script:ToolProbeSuiteId

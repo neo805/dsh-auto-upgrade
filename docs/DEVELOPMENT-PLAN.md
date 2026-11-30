@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.17`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.18`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的 Web 优先实战已执行七轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）、core 最终化仍要矩阵（N10.18）。剩余步骤是 N10.18 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
@@ -103,6 +103,28 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.19 core 提升的最后一公里：postcheck、commit 与宿主归属（2026-11-30，rc.5 Web 本体实战第八轮）
+
+**实测链路**：`core-20261130212810-4307b3` 在真实 Web profile 上完成 Verify（dump+boot+隔离），
+随后 promote 重命名成功，但三处门依次误报：Switch 的 postcheck 要工具矩阵、Supervisor 的
+live 激活被自己刚启动的宿主判成并发外来宿主、Commit preflight 又问 core 要 `tool-ab-v2`。
+结果生产已经跑在 rc.5 上，事务却停在 promoted，直到三处都修掉才提交。
+
+**技术路线**：
+1. postcheck 按目标取证据：新增 `Test-AutoUpgradePostcheckMatrixRequired -Record`（core 返回
+   `$false`），Switch 只在需要时才解析矩阵，否则 `$toolProbe = $null`；Evidence 的
+   `$requiresV2` 对 core 放开 v1。
+2. 提交按目标取套件：`Get-AutoUpgradeCommitPreflight` 只在非 core 时计算
+   `$requiredSuite`；core 的证据是 boot suite + live activation，不再要求插件矩阵。
+3. 自启宿主登记：新增 `Register-WebHostAdapterStartedHost`，`Start-AutoUpgradeWebHost.ps1`
+   启动成功后把真实 node 宿主登记进 owned-hosts registry，Supervisor 的并发检测不再把
+   自己启动的宿主判成外来。
+4. 语义补注：bundle 被隔离或显式禁用时，`CommitEnabledSet` 会把它记进 `failedBundles`，
+   终态显示 `committed-degraded` 属于预期（隔离的就是不启用），不是提交失败。
+
+**验收**：`CoreVerification.Next` 30 断言（先红后绿，覆盖三处守卫）、`WebHostStart.Next`
+20、`WebHostAdapter` 6、`WebHostLifecycle` 42、`N10WebHostRecovery` 22 全绿；真实 Web profile
+事务 `phase=committed`、`dsh --version` = `0.2.2-rc.5`、宿主在 3080 上以 rc.5 运行。
 ### N10.18 core 证据最终化：同一道门收口到一处（2026-11-30，rc.5 Web 本体实战第八轮）
 
 **实测阻断**：agent.15 的 core Verify 已能通过 dump、真实 boot、5 个 impact profile 与

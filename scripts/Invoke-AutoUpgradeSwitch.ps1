@@ -159,11 +159,17 @@ function Invoke-PostcheckEvidence {
             throw "postcheck requires pre-change tool A/B evidence: verification report '$reportPath' was not found"
         }
         $verifiedReport = Get-JsonFile -Path $reportPath
-        $frozen = if ($verifiedReport.Contains('toolProbe')) { $verifiedReport['toolProbe'] } elseif ($verifiedReport.Contains('toolAB')) { $verifiedReport['toolAB'] } else { $null }
-        if ($null -eq $frozen -or $frozen -is [string]) {
-            throw 'postcheck requires pre-change tool A/B evidence: the verification report has no tool matrix'
+        if (Test-AutoUpgradePostcheckMatrixRequired -Record $Record) {
+            $frozen = if ($verifiedReport.Contains('toolProbe')) { $verifiedReport['toolProbe'] } elseif ($verifiedReport.Contains('toolAB')) { $verifiedReport['toolAB'] } else { $null }
+            if ($null -eq $frozen -or $frozen -is [string]) {
+                throw 'postcheck requires pre-change tool A/B evidence: the verification report has no tool matrix'
+            }
+            $toolProbe = ConvertTo-ToolProbeEvidence -Report $frozen
+        } else {
+            # A core target has no tool matrix by design: the boot gate is the evidence, so
+            # the postcheck records the boot suite instead of demanding a matrix it can never have.
+            $toolProbe = $null
         }
-        $toolProbe = ConvertTo-ToolProbeEvidence -Report $frozen
     }
     if ($null -ne $toolProbe) {
         # The matrix names the staged candidate bytes captured before Verify boots it. A boot

@@ -2231,13 +2231,19 @@ function Get-AutoUpgradeCommitPreflight {
                 foreach ($problem in @($health.problems)) { $evidenceProblems.Add([string]$problem); $problems.Add([string]$problem) }
             } else {
                 $latestSuite = [string](Get-RecordField -Record $health.reference -Name 'suiteId')
-                $requiredSuite = if (Test-AutoUpgradeToolAbV2Required -TargetKind $targetKind `
-                        -Target (Get-RecordField -Record $Record -Name 'target')) {
-                    'tool-ab-v2'
-                } else {
-                    'tool-ab-v1'
+                # A core target has no tool A/B matrix: its postcheck is the boot suite and its
+                # live gate is the separate live-activation evidence checked below. Demanding a
+                # tool suite here blocked every core commit after a successful promotion.
+                $requiredSuite = $null
+                if ($targetKind -ne 'core') {
+                    $requiredSuite = if (Test-AutoUpgradeToolAbV2Required -TargetKind $targetKind `
+                            -Target (Get-RecordField -Record $Record -Name 'target')) {
+                        'tool-ab-v2'
+                    } else {
+                        'tool-ab-v1'
+                    }
                 }
-                if ($latestSuite -cne $requiredSuite) {
+                if ($null -ne $requiredSuite -and $latestSuite -cne $requiredSuite) {
                     $evidenceOk = $false
                     $problem = "commit requires $requiredSuite pre-change A/B evidence; latest live-candidate attestation is '$latestSuite'"
                     $evidenceProblems.Add($problem); $problems.Add($problem)

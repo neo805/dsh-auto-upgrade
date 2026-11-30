@@ -38,6 +38,8 @@ try {
     Assert-Match ((Get-Content -LiteralPath ([string]$payload.log) -Raw)) 'dsh web: http://127\.0\.0\.1' 'launcher: the host log carries the announced url'
     $hostPid = [int]$payload.pid
     Assert-True ($null -ne (Get-Process -Id $hostPid -ErrorAction SilentlyContinue)) 'launcher: the host outlives the launcher process'
+    $launcherText = Get-Content -LiteralPath (Join-Path $root 'scripts\Start-AutoUpgradeWebHost.ps1') -Raw
+    Assert-Match $launcherText 'Register-WebHostAdapterStartedHost' 'launcher: registers the host it started as rollout-owned'
     $wrapper = Get-Process -Id ([int]$payload.pid) -ErrorAction SilentlyContinue
     Assert-True ($null -ne $wrapper) 'launcher: the wrapper process runs'
     if ($null -ne $wrapper) { Assert-Equal 0 ([int]$wrapper.MainWindowHandle) 'launcher: the wrapper console window is hidden' }
