@@ -1207,7 +1207,7 @@ try {
         Write-TextAtomic -Path $jsonPath -Text ((ConvertTo-CanonicalJson -Value $safeFinalReport) + "`n")
         $finalHash = Get-FileHashHex -Path $jsonPath
         $txn = Update-AutoUpgradeVerificationEvidence -Record $txn -JournalPath $journalPath `
-            -ReportPath $jsonPath -ReportHash $finalHash
+            -ReportPath $jsonPath -ReportHash $finalHash -DeferToolMatrix:$isCore
         $verificationFinalized = $true
 
         $nextLine = if ($readyToPromote) {

@@ -1,3 +1,38 @@
+## [0.1.5-agent.17] - 2026-11-30
+
+### Fixed
+- **“缺矩阵”与“坏矩阵”分开处理**。agent.16 让 core 无条件跳过工具 A/B 判定，回归里
+  `CoreIdentityClosure` 立刻暴露：错绑候选的矩阵也不再被拒。现在 core 只在**报告没有矩阵**
+  时豁免（证据是真实 boot），矩阵一旦存在仍按原规则校验，且 core 允许 v1；错绑候选的
+  Promote 仍被拦在 rename 之前。
+- **旧的 core 契约断言改写**。`CoreIdentityClosure` 里“core 缺矩阵必须拒绝 Promote/Commit”
+  是 agent.16 修复前的行为，现改为：缺矩阵的 core 正常提升并保留 quarantine、错绑候选仍
+  拒绝且 base core 不动、boot-only v4 仍不能 Commit。
+
+### Notes
+- 同版本 `dsh plugin add` 不会重新解包（pnpm 认为版本未变），因此本次以 agent.17 交付；
+  安装仍用 `add`，不要 `remove`+`add`。
+## [0.1.5-agent.16] - 2026-11-30
+
+### Fixed
+- **core 证据最终化不再要求插件矩阵（rc.5 实战第八轮阻断）**。`Verify` 在 core 上已经
+  放行了“无矩阵不降级”，但最后一步 `Update-AutoUpgradeVerificationEvidence` 仍按
+  plugin 规则校验报告，`Get-AutoUpgradeToolAbCommitProblems` 见到 `report.toolProbe=null`
+  就记一条问题并抛错，事务从 `verified` 直接 abort。于是 core 在任何机器上都到不了
+  `verified`，上一轮只是把同一个门从第 2 步挪到了第 4 步。
+- **收口在唯一的判定函数**。`Get-AutoUpgradeToolAbCommitProblems` 对
+  `targetKind='core'`（或 `target.kind='core'`）**只在报告没有矩阵时**返回空问题：core 的
+  证据是真实 boot（`CORE_EVIDENCE_IS_BOOT`），矩阵只约束 plugin/profile。矩阵一旦存在就
+  照常校验（v1 可用、错绑候选仍拒绝），所以“缺矩阵”放行不等于“坏矩阵”放行。Verify
+  finalize 同时显式传 `-DeferToolMatrix:$isCore`，Switch、SelfPromote 经由同一函数自动获得
+  同一语义。
+
+### Tests
+- `test/ps/CoreVerification.Next.Tests.ps1` 增加 3 条：core 报告无矩阵时提交问题为 0；
+  plugin 仍要求矩阵；Verify 的 finalize 调用带 `-DeferToolMatrix:$isCore`。该文件 23 断言。
+- `test/ps/CoreIdentityClosure.Tests.ps1` 的两条旧契约（“core 缺矩阵必须拒绝 Promote /
+  Commit”）改为新契约：缺矩阵的 core 正常提升并保留 quarantine，而错绑候选的矩阵仍在
+  Promote 前被拒、base core 不被替换；boot-only v4 仍不能 Commit。该文件 27 断言。
 ## [0.1.5-agent.15] - 2026-11-30
 
 ### Fixed

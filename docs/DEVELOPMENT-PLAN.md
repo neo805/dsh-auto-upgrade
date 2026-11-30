@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.15`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.17`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
-> 当前阶段：**N10.8 的 Web 优先实战已执行七轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）。剩余步骤是 N10.17 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前阶段：**N10.8 的 Web 优先实战已执行七轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）、core 最终化仍要矩阵（N10.18）。剩余步骤是 N10.18 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -103,6 +103,26 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.18 core 证据最终化：同一道门收口到一处（2026-11-30，rc.5 Web 本体实战第八轮）
+
+**实测阻断**：agent.15 的 core Verify 已能通过 dump、真实 boot、5 个 impact profile 与
+F14 自动隔离，`phase=verified`、`readyToPromote=true`，随后在 `Update-AutoUpgradeVerificationEvidence`
+处 abort：`verification report has no pre-change tool A/B matrix (tool-ab-v1)`。core 的
+`report.toolProbe` 必然为 null，而该函数只在 Verify 的“降级为 rehearsed”分支被豁免过一次。
+
+**技术路线**：
+1. 判定收口：`Get-AutoUpgradeToolAbCommitProblems` 识别 `targetKind='core'`/`target.kind='core'`
+   且报告**没有矩阵**时返回空问题，覆盖 finalize、Switch preflight 与 self-promotion，不再
+   逐处开豁免；矩阵一旦存在仍按原规则校验（core 允许 v1，错绑候选仍拒绝），避免把“缺矩阵”
+   的豁免误扩成“坏矩阵也放行”。
+2. 显式传参：Verify 的 finalize 调用补 `-DeferToolMatrix:$isCore`，让调用点自身也表达意图。
+3. 回归保护：`CoreVerification.Next` 增加“core 无矩阵可提交 / plugin 仍必须矩阵 / finalize
+   传参存在”三条；`CoreIdentityClosure` 的两条旧契约改为“缺矩阵的 core 可提升且保留
+   quarantine / 错绑候选的矩阵仍在 Promote 前被拒 / boot-only v4 仍不能 Commit”。
+
+**验收**：`CoreVerification.Next` 23 断言先红后绿、`CoreIdentityClosure` 27 断言；`Transaction`、
+`CommitReadiness`、`ToolEvidence`、`M1EvidenceClosure`、`HostIdentity`、`SelfPromote.Next`
+不回归；全量套件数 107→107。
 ### N10.17 注册状态：安装不等于加载（2026-11-30，rc.5 Web 本体实战第七轮）
 
 **实测阻断**：升级会话在中途发现 `dsh-auto-upgrade` 仍是 web profile 的依赖，但

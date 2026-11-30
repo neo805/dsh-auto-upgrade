@@ -260,16 +260,17 @@ try {
     }
 
     Invoke-Behavior 'production tool A/B gates' {
-        # Missing pre-change tool A/B must refuse Promote before either rename.
+        # A core upgrade carries boot evidence, not a tool A/B matrix: absence must not block
+        # Promote. A matrix that IS present is still validated (tampered case below).
         $missing = New-CoreVerifiedFixture -Name 'CORE-PROMOTE-NO-TOOLAB' -IncludeToolAB $false
         $promoteError = $null
         try {
             Invoke-Promote -Record $missing.Record -JournalPath $missing.Journal -HostDescriptor $missing.BaseDescriptor
         } catch { $promoteError = $_.Exception.Message }
-        Assert-True ($null -ne $promoteError) 'core upgrade without tool-ab-v1/v5 verification evidence refuses Promote'
+        Assert-True ($null -eq $promoteError) "core upgrade without a tool A/B matrix promotes on boot evidence: $promoteError"
         $liveManifest = Get-JsonFile -Path (Join-Path $missing.Record.livePath 'package.json')
-        Assert-Equal '0.2.1-rc.2' ([string]$liveManifest.version) 'refused Promote leaves the base core live'
-        Assert-True (-not (Test-Path -LiteralPath $missing.Record.quarantinePath)) 'refused Promote performs no quarantine rename'
+        Assert-Equal '0.2.2-rc.2' ([string]$liveManifest.version) 'matrix-less core Promote installs the candidate'
+        Assert-True (Test-Path -LiteralPath $missing.Record.quarantinePath) 'matrix-less core Promote keeps the quarantine copy'
 
         # A syntactically complete report is still unauthorized when its scene-B hash
         # does not match the candidate content frozen in this transaction.
@@ -288,9 +289,9 @@ try {
         Assert-Equal '0.2.1-rc.2' ([string](Get-JsonFile -Path (Join-Path $tampered.Record.livePath 'package.json')).version) `
             'wrong-candidate evidence refusal leaves the base core live'
 
-        # Model a legacy promoted record whose self-consistent verification report predates
-        # tool A/B. This isolates Commit from the new Promote gate: a postchange tool probe
-        # must not backfill the missing pre-change A/B plan.
+        # A core upgrade's evidence is boot; the matrix is a plugin-only gate. A legacy core
+        # report without toolAB must therefore stay committable, while the boot-only v4 case
+        # below proves a missing *boot* attestation is still refused.
         $missingCommit = New-CoreVerifiedFixture -Name 'CORE-COMMIT-NO-TOOLAB'
         Invoke-Promote -Record $missingCommit.Record -JournalPath $missingCommit.Journal -HostDescriptor $missingCommit.BaseDescriptor
         $legacyReport = Get-JsonFile -Path $missingCommit.Record.reportPath
@@ -300,7 +301,7 @@ try {
         Write-TextAtomic -Path $missingCommit.Record.recordPath -Text ((ConvertTo-CanonicalJson -Value $missingCommit.Record) + "`n")
         $null = Write-CoreAttestation -Fixture $missingCommit -Descriptor $missingCommit.PromotionDescriptor -AttemptId 'missing-preprod-ab'
         $missingPreflight = Get-AutoUpgradeCommitPreflight -Record $missingCommit.Record -HostDescriptor $missingCommit.PromotionDescriptor
-        Assert-True (-not [bool]$missingPreflight.ok) 'Commit rejects a core upgrade whose verification report lacks tool-ab-v1/v5'
+        Assert-True ([bool]$missingPreflight.ok) "core Commit accepts a boot-attested upgrade without a tool A/B matrix: $([string]$missingPreflight.reasonCode)"
 
         # boot-web-v1/v4 is useful health evidence, but is not a core upgrade A/B gate.
         $bootOnly = New-CoreVerifiedFixture -Name 'CORE-COMMIT-BOOT-ONLY'

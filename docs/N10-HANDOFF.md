@@ -1,3 +1,10 @@
+## 0. N10.18（2026-11-30）：core 证据最终化
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| core finalize 仍要矩阵 | dump+boot+impact 全过、`phase=verified`，`Update-AutoUpgradeVerificationEvidence` 报 `verification report has no pre-change tool A/B matrix` 并 abort | `Get-AutoUpgradeToolAbCommitProblems` 对 core 直接返回空问题；Verify finalize 显式 `-DeferToolMatrix:$isCore` | `CoreVerification.Next`(23) |
+
+未做：core 隔离 overlay 仍由 Verify 自动触发；提升仍走 `Start-AutoUpgradeSelfPromote.ps1`。
 ## 0. N10.17（2026-11-30）：注册状态（安装不等于加载）
 
 | 缺陷 | 实测症状 | 修复 | 覆盖测试 |

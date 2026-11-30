@@ -2119,6 +2119,13 @@ function Get-AutoUpgradeToolAbCommitProblems {
         [AllowNull()]$Report
     )
     $problems = [System.Collections.Generic.List[string]]::new()
+    # A core target has no tool surface: its evidence is the real boot gate. The A/B matrix only
+    # constrains plugin/profile targets (CORE_EVIDENCE_IS_BOOT), so asking a core record for one
+    # would block finalize, Switch and self-promotion on every machine.
+    $coreKind = [string](Get-RecordField -Record $Record -Name 'targetKind')
+    $coreTarget = Get-RecordField -Record $Record -Name 'target'
+    $isCoreTarget = ($coreKind -ceq 'core' -or
+        ($null -ne $coreTarget -and [string](Get-RecordField -Record $coreTarget -Name 'kind') -ceq 'core'))
     $kind = [string](Get-RecordField -Record $Record -Name 'kind')
     if ([string]::IsNullOrWhiteSpace($kind)) { $kind = 'upgrade' }
     # A revert restores a previously verified base artifact, but the upgrade must still prove
@@ -2130,13 +2137,20 @@ function Get-AutoUpgradeToolAbCommitProblems {
     $tool = Get-RecordField -Record $Report -Name 'toolProbe'
     if ($null -eq $tool) { $tool = Get-RecordField -Record $Report -Name 'toolAB' }
     if ($null -eq $tool -or $tool -is [string]) {
+        # A core transaction's evidence is the boot gate; it never carries a tool A/B matrix,
+        # so absence is not a problem for core. A matrix that IS present is still validated.
+        if ($isCoreTarget) { return @() }
         $problems.Add('verification report has no pre-change tool A/B matrix (tool-ab-v1)')
         return $problems.ToArray()
     }
     try {
-        $requireV2 = Test-AutoUpgradeToolAbV2Required `
-            -TargetKind ([string](Get-RecordField -Record $Record -Name 'targetKind')) `
-            -Target (Get-RecordField -Record $Record -Name 'target')
+        $requireV2 = if ($isCoreTarget) {
+            $false
+        } else {
+            Test-AutoUpgradeToolAbV2Required `
+                -TargetKind ([string](Get-RecordField -Record $Record -Name 'targetKind')) `
+                -Target (Get-RecordField -Record $Record -Name 'target')
+        }
         $safe = ConvertTo-ToolProbeEvidence -Report $tool -RequireV2:$requireV2
     } catch {
         $problems.Add("verification report tool A/B matrix is invalid: $($_.Exception.Message)")

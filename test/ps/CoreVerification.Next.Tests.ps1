@@ -132,6 +132,22 @@ try {
     } finally {
         if (Test-Path -LiteralPath $fixture3.Home) { try { [System.IO.Directory]::Delete($fixture3.Home, $true) } catch { } }
     }
+    # 6. Finalizing a core verification must not demand the plugin-only tool A/B matrix.
+    $fixture4 = New-CoreRecordFixture -Name 'core-finalize' -Spec '0.2.2-rc.5'
+    try {
+        $reportWithoutMatrix = [ordered]@{ schemaVersion = 6; targetKind = 'core'; toolProbe = $null }
+        $txnModule = Get-Module AutoUpgrade.Transaction
+        $coreProblems = @(& $txnModule { param($rec, $rep) Get-AutoUpgradeToolAbCommitProblems -Record $rec -Report $rep } $fixture4.Record $reportWithoutMatrix)
+        Assert-Equal 0 $coreProblems.Count 'core finalize does not demand a tool A/B matrix'
+        $pluginRecord = $fixture4.Record.PSObject.Copy()
+        $pluginRecord.target = [ordered]@{ plugin = 'dsh-excel-chat'; requestedSpec = '0.45.0' }
+        $pluginProblems = @(& $txnModule { param($rec, $rep) Get-AutoUpgradeToolAbCommitProblems -Record $rec -Report $rep } $pluginRecord $reportWithoutMatrix)
+        Assert-True ($pluginProblems.Count -ge 1) 'plugin targets still demand the matrix'
+        $verifyText = Get-Content -LiteralPath (Join-Path $root 'scripts\Invoke-AutoUpgradeVerify.ps1') -Raw
+        Assert-Match $verifyText '-DeferToolMatrix:\$isCore' 'Verify defers the matrix for core at finalize'
+    } finally {
+        if (Test-Path -LiteralPath $fixture4.Home) { try { [System.IO.Directory]::Delete($fixture4.Home, $true) } catch { } }
+    }
 } catch {
     $script:Failures.Add("unexpected: $($_.Exception.Message)") | Out-Null
 } finally {
