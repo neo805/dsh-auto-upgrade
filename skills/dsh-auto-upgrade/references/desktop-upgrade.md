@@ -7,13 +7,25 @@ profile，而是**先把 Desktop 插件清单在隔离环境里预演一遍，�
 
 顺序不可反转：Web 单端 → 预演 → 准备 Desktop → 用户点更新 → 重启 → 续测。
 
+## 0. 两个版本号别搞混
+
+- **当前 Desktop 核心**：来自运行中的宿主，用 `plugin_manager.list_bundles` 读
+  `@deepseek-ai/dsh-base` 的 `version`（或应用「关于」页）。扫描报告的
+  `DSH 版本` 行指的是 **PATH 上的 CLI**，在 Desktop 机器上常常是另一个安装（例如
+  npm 全局的 rc.5），不能当成 Desktop 应用的核心。
+- **目标核心**：必须显式传给预演，例如 `-TargetCoreVersion 0.2.2-rc.5`。
+  预演才会用这个版本跑 `--dump-config`，不要依赖默认值。
+
+刚往 Desktop profile 里装过新版本插件时，**先重启一次应用**再开测试会话：运行中的宿主
+用的是启动时载入的旧插件代码，文件更新不会替换进程里已加载的模块。
+
 ## 1. 预演（隔离，只读源 profile）
 
 ```powershell
 pwsh -File scripts/Invoke-AutoUpgradeDesktopRehearse.ps1 `
   -DshHome $env:USERPROFILE\.dsh `
   -SourceProfile desktop `
-  -TargetCoreVersion 0.2.2-rc.3
+  -TargetCoreVersion 0.2.2-rc.5
 ```
 
 - 把源 profile 的 `package.json` / `cordis.patch.yml` 复制到隔离 `$DSH_HOME` 下的
@@ -46,8 +58,11 @@ pwsh -File scripts/Invoke-AutoUpgradeDesktopPrepare.ps1 -DshHome $env:USERPROFIL
 - `backup-<stamp>/package.json`、`cordis.patch.yml`、`backup.json`（sha256）。
 - 根级提醒文件 `$DSH_HOME/DESKTOP-UPGRADE-READY.md`（同样内容会作为会话消息发给用户）。
 
-`dsh-auto-upgrade` 自身保持启用，否则重启后没有东西可以续测；平台 bundle
-（`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`）不动。
+`dsh-auto-upgrade` 自身**也进 `disable[]`**（FR-5.1 / AC-6：新核心首次启动不允许任何
+第三方 bundle 一起上），`orchestratorStaysEnabled` 恒为 `false`。续测不依赖它保持启用：
+重启后重新启用它，或直接用平台自带的 `plugin_manager` 逐批启用。
+
+平台 bundle（`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`）不动。
 
 ## 3. 用户操作
 
