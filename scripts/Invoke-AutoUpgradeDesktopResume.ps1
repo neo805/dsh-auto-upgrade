@@ -17,16 +17,38 @@ use the fake adapter.
 #>
 [CmdletBinding()]
 param(
-    [Parameter(Mandatory = $true)][string]$DshHome,
+    # The paths are validated below instead of being Mandatory so that -ListAdapterContract can
+    # answer "what must an adapter implement" without a prepared roster on disk.
+    [string]$DshHome,
     [string]$Profile = 'desktop',
-    [Parameter(Mandatory = $true)][string]$PendingPath,
-    [Parameter(Mandatory = $true)][string]$AdapterPath,
+    [string]$PendingPath,
+    [string]$AdapterPath,
     [string]$RecordPath,
     [switch]$Resume,
-    [Nullable[long]]$ExpectedRevision
+    [Nullable[long]]$ExpectedRevision,
+    [switch]$ListAdapterContract
 )
 
+if ($ListAdapterContract) {
+    # There is no shipped Electron adapter: Desktop resume is performed through the platform's
+    # own plugin_manager tool. This listing exists so a programmatic driver knows the exact
+    # scriptblock surface it must provide.
+    [Console]::Out.WriteLine(([ordered]@{
+                ok              = $true
+                kind            = 'desktop-resume-adapter-contract'
+                schemaVersion   = 1
+                exportedFactory = 'New-DesktopResumeAdapter'
+                scriptBlocks    = @('GetLiveIdentity', 'GetEnabledSet', 'CommitEnabledSet', 'StopHost', 'StartHost', 'ProbeHost', 'RollbackCore', 'DetectConcurrentHost')
+                shippedAdapter  = $null
+                manualPath      = 'plugin_manager.set_plugin target=include:<entryId> per batch, then plugin_manager.list_plugins to verify fiberPhase=active'
+            } | ConvertTo-Json -Depth 6 -Compress))
+    exit 0
+}
+
 $ErrorActionPreference = 'Stop'
+foreach ($required in @(@{ name = 'DshHome'; value = $DshHome }, @{ name = 'PendingPath'; value = $PendingPath }, @{ name = 'AdapterPath'; value = $AdapterPath })) {
+    if ([string]::IsNullOrWhiteSpace([string]$required.value)) { throw "desktop-resume: -$($required.name) is required unless -ListAdapterContract is used" }
+}
 Set-StrictMode -Version Latest
 
 function Get-ResumeSha256Text {

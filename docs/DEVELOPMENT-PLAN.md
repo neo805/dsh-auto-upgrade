@@ -1,8 +1,8 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.19`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.20`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
-> 当前阶段：**N10.8 的 Web 优先实战已执行七轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）、core 最终化仍要矩阵（N10.18）。剩余步骤是 N10.18 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
+> 当前阶段：**N10.8 的 Web 优先实战已执行八轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）、core 最终化仍要矩阵（N10.18）、停用清单砍掉被预设依赖的服务提供方（N10.20）。剩余步骤是 N10.20 全量回归 → 重打包 → 更新 Web/Desktop 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
 
 ## 当前阶段：N10 安全收口与 rc.5 实战
@@ -103,6 +103,32 @@ Refusing to load，而本插件把 `did not activate` 只存成短语，报告�
 全绿；ToolProbe 86 / ToolProbePlan.Next / HostToolProbe 17 / BootIsolation.Next 37 /
 N10ArchitectureContract 18 不回归；全量套件数 97→99，Node 38/38。
 
+### N10.20 停用清单要看见平台预设的服务依赖（2026-12-01，rc.5 Desktop 实战第九轮）
+
+实测：准备清单把 `bili-compaction-gate` 停用后，重启时 `plugin_manager` 对四个内置预设都报
+`pending (waiting for service: biliBasicCompactionPolicy)`，新会话一个都建不出来——而续测恰恰需要新会话；
+模型手工回退并把 `bili-native`/`bili-compaction-gate` 写进 `preparation.keptEnabled`（此前代码里没有这个字段）。
+
+技术路线：
+
+1. **静态发现依赖**：新增 `AutoUpgrade.ServiceDependency`。demands 来自 profile 与各 bundle 的
+   `dsh.bundle.patch.yml`/`cordis.patch.yml` 的 `- id:` + `inject:` 行（只统计 `^preset-` 行，记来源）；
+   providers 在 bundle 自身文件里找 `provide(...)`，支持字面量与 `var NAME="..."` 别名绑定两种写法；
+   只 inject 不 provide 的消费者不算提供方。
+2. **停用集计算**：`Resolve-AutoUpgradeStagedDisableSet` 把“提供服务且被预设注入”的 bundle 移出停用集合，
+   产出 `keptEnabled[{name,reason,services,rows}]`；该提供方未被预演证明可用时抛
+   `PRESET_SERVICE_DEPENDENCY_CONFLICT`（停用锁死预设、保留炸首启，拒绝出清单而不是猜）。
+3. **接线**：preparation 用该函数生成 `disable[]` 与 `keptEnabled[]`，并在 `DESKTOP-UPGRADE-READY.md` 里
+   用自然语言说明为什么某些插件不在停用清单；rehearsal 在出 `desktop-roster-plan` 时就把这类 bundle 的
+   decision 改成 `keep` 并记录 `stagedDisableBundles`，冲突则提前 attention。
+4. **覆盖不到的条目显式上报**：`uncoveredEntries` 列出 profile patch `insert` 进来、bundle 边界管不到的
+   第三方条目（`ocr`、`mcp-*`），把“首启零第三方”从假设变成测量。
+5. **adapter 缺口改口径**：不提供 Electron adapter；`DesktopResume.ps1 -ListAdapterContract` 打印所需 8 个
+   scriptblock 契约与 `plugin_manager` 手工路径，文档把它写成受支持路径而不是“缺件”。
+
+验收：`test/ps/DesktopPresetDependency.Next.Tests.ps1`（25 断言，改动前红 14 条；含别名 provide、
+消费者不误判、冲突拒绝、三个脚本接线）→ 全绿；`DesktopPrepare`、`DesktopPreparationContract.Next`(17)、
+`DesktopRehearse`、`DesktopResume.Next`(111)、`ReleaseDiscipline`(93) 不回归。
 ### N10.19 core 提升的最后一公里：postcheck、commit 与宿主归属（2026-11-30，rc.5 Web 本体实战第八轮）
 
 **实测链路**：`core-20261130212810-4307b3` 在真实 Web profile 上完成 Verify（dump+boot+隔离），

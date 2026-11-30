@@ -67,6 +67,7 @@ Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.HostProbe.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Isolation.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.LoaderResolution.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Sandbox.psm1') -Force
+Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.ServiceDependency.psm1') -Force
 
 function Get-RehearseTextHash {
     param([AllowEmptyString()][string]$Text)
@@ -474,6 +475,34 @@ foreach ($name in @($testBundles)) {
     $planBundles.Add([pscustomobject][ordered]@{ name = [string]$name; version = $version; decision = $decision; reason = $reasonText })
 }
 
+# A third-party bundle may provide a service a built-in preset injects (billion-context provides
+# biliBasicCompactionPolicy for preset-standard/ptc/minimal/cordis). Staging it off parks every
+# preset in `pending (waiting for service: ...)`, and the resume session then cannot be created.
+# Raise that here, while the roster is still being planned, instead of at preparation time.
+$serviceDemands = @(Get-AutoUpgradeServiceDemands -ProfilePath $sourceProfilePath -Bundles @($testBundles))
+$serviceNames = @($serviceDemands | ForEach-Object { [string]$_.services } | Sort-Object -Unique)
+$stagedCandidates = @($planBundles | Where-Object { $_.decision -eq 'disable' } | ForEach-Object { [string]$_.name } |
+        Where-Object { @((Get-AutoUpgradeIsolatableBundles -Bundles @($_)).bundles).Count -gt 0 })
+$serviceProviders = @(Resolve-AutoUpgradeServiceProviders -ProfilePath $sourceProfilePath -Bundles $stagedCandidates -Services $serviceNames)
+$stagedPlan = Resolve-AutoUpgradeStagedDisableSet -Candidates $stagedCandidates -Demands $serviceDemands -Providers $serviceProviders
+$keptEnabled = @($stagedPlan.keptEnabled)
+if ($keptEnabled.Count -gt 0) {
+    foreach ($kept in $keptEnabled) {
+        $decision = $planBundles | Where-Object { [string]$_.name -eq [string]$kept.name } | Select-Object -First 1
+        if ($null -ne $decision) {
+            $decision.decision = 'keep'
+            $decision.reason = "kept enabled: provides $(@($kept.services) -join ', ') injected by $(@($kept.rows) -join ', '); disabling it would leave those presets pending"
+        }
+        if ($committed -notcontains [string]$kept.name) {
+            $terminal = 'attention'
+            $reason = 'PRESET_SERVICE_DEPENDENCY_CONFLICT'
+            $errorText = "bundle '$(kept.name)' provides $(@($kept.services) -join ', ') required by $(@($kept.rows) -join ', ') but was not verified active; staging it off locks every preset, keeping it breaks first boot"
+        }
+    }
+}
+# Staging set after the service rule: what preparation will actually disable.
+$stagedBundleNames = @($planBundles | Where-Object { $_.decision -eq 'disable' } | ForEach-Object { [string]$_.name })
+
 $plan = [pscustomobject][ordered]@{
     schemaVersion        = 1
     kind                 = 'desktop-roster-rehearsal'
@@ -491,6 +520,8 @@ $plan = [pscustomobject][ordered]@{
     requestedBundles     = @($testBundles)
     rehearsableBundles   = @($rehearsable)
     incompatibleBundles  = @($skipped | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.bundle; reason = [string]$_.reason } })
+    keptEnabled          = @($keptEnabled | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.name; reason = [string]$_.reason; services = @($_.services); rows = @($_.rows) } })
+    stagedDisableBundles = @($stagedBundleNames)
     skippedByComposition = @($skippedNames)
     loaderRisks          = @($loader.references | Where-Object { -not $_.ok } | ForEach-Object {
             [pscustomobject][ordered]@{

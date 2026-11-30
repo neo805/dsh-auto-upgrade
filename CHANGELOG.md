@@ -1,3 +1,24 @@
+## [0.1.5-agent.20] - 2026-12-01
+
+### Fixed
+- **停用清单不再砍掉被内置预设依赖的服务提供方**。Desktop 预演/准备只按 bundle 边界排停用集，
+  而 `billion-context` 提供 `biliBasicCompactionPolicy`、被 `preset-standard` / `preset-ptc` /
+  `preset-minimal` / `preset-cordis` 注入；停用它后每个预设都停在
+  `pending (waiting for service: ...)`，续测需要的新会话根本建不出来（第八轮实战人工发现）。
+  新增 `AutoUpgrade.ServiceDependency`：从 profile/bundle 的 patch 行读 `inject:`、从 bundle 自身
+  代码读 `provide(...)`（字面量与别名绑定两种写法），把“提供被预设注入的服务”的 bundle 移出
+  停用集合，并在清单里以 `keptEnabled` 说明原因；提供方本身没被预演证明可用时拒绝出清单
+  （`PRESET_SERVICE_DEPENDENCY_CONFLICT`：停用锁死预设、保留炸首启，不猜）。
+- **清单之外的第三方条目被显式上报**。`uncoveredEntries` 列出 profile patch `insert` 进来、
+  停用清单覆盖不到的条目（`ocr`、`mcp-*` 等），不再把“首启零第三方”当成假设。
+- **Desktop 续测的 adapter 缺口改为受支持的显式路径**。仓库不提供 Electron adapter；
+  `Invoke-AutoUpgradeDesktopResume.ps1 -ListAdapterContract` 打印所需 scriptblock 契约
+  （`GetLiveIdentity/GetEnabledSet/CommitEnabledSet/StopHost/StartHost/ProbeHost/RollbackCore/DetectConcurrentHost`）、
+  `shippedAdapter=null` 与 `plugin_manager` 手工路径，文档同步写明“续测走平台工具”是受支持路径。
+
+### Tests
+- `test/ps/DesktopPresetDependency.Next.Tests.ps1`（25 断言）：demands/providers 归因、别名 provide、
+  消费者不误判、停用集保留提供方、`keptEnabled` 原因、冲突拒绝、三个脚本的接线断言。
 ## [0.1.5-agent.19] - 2026-12-01
 
 ### Documentation

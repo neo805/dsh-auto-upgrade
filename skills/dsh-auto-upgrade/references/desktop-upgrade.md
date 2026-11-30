@@ -53,14 +53,28 @@ pwsh -File scripts/Invoke-AutoUpgradeDesktopPrepare.ps1 -DshHome $env:USERPROFIL
 产物（机器证据，位于 `$DSH_HOME/auto-upgrade/desktop-prepare/`）：
 
 - `desktop-upgrade-pending.json`：目标核心版本、预演计划及其 sha256、备份位置、
-  `disable[]`（升级前应停用的插件及原因）、`incompatible[]`（应长期停用）、
-  `enableBatches[]`（重启后续测的分批启用清单，orchestrator 最后）、`entryIds`。
+  `disable[]`（升级前应停用的插件及原因）、`keptEnabled[]`（**故意保留启用**的服务提供方
+  及原因）、`uncoveredEntries[]`（bundle 边界之外、停用清单覆盖不到的第三方条目）、
+  `incompatible[]`（应长期停用）、`enableBatches[]`（重启后续测的分批启用清单，
+  orchestrator 最后）、`entryIds`。
 - `backup-<stamp>/package.json`、`cordis.patch.yml`、`backup.json`（sha256）。
 - 根级提醒文件 `$DSH_HOME/DESKTOP-UPGRADE-READY.md`（同样内容会作为会话消息发给用户）。
 
 `dsh-auto-upgrade` 自身**也进 `disable[]`**（FR-5.1 / AC-6：新核心首次启动不允许任何
 第三方 bundle 一起上），`orchestratorStaysEnabled` 恒为 `false`。续测不依赖它保持启用：
 重启后重新启用它，或直接用平台自带的 `plugin_manager` 逐批启用。
+
+**`keptEnabled[]` 不是豁免，是平台依赖**：有些第三方 bundle 提供内置预设注入的服务
+（`billion-context` 提供 `biliBasicCompactionPolicy`，被 `preset-standard` / `preset-ptc` /
+`preset-minimal` / `preset-cordis` 注入）。停用它，四个预设全部停在
+`pending (waiting for service: ...)`，重启后**一个新会话都建不出来**，续测直接死在这一步。
+所以准备脚本会把这类提供方移出停用集合，并在清单和提醒文件里写明原因。若该提供方本身
+没被预演证明可用，脚本会拒绝出清单并抛 `PRESET_SERVICE_DEPENDENCY_CONFLICT`——停用会
+锁死预设、保留会炸首启，这种情况要人来决定，不要绕过。
+
+`uncoveredEntries[]` 是诚实的边界：profile patch 里 `insert` 的条目（`ocr`、`mcp-*` 等）
+不属于任何 bundle，停用清单够不着。想要“首启零第三方”，要么手工在 patch 里注释掉，要么
+接受这些条目一起启用，并在完成报告里写明。
 
 平台 bundle（`@deepseek-ai/dsh-base`、`@deepseek-ai/dsh-web-app`）不动。
 
@@ -74,6 +88,18 @@ pwsh -File scripts/Invoke-AutoUpgradeDesktopPrepare.ps1 -DshHome $env:USERPROFIL
 模型读取 `desktop-upgrade-pending.json`，对每一批执行 `plugin_manager.set_plugin`
 （`include:<entryId>`）启用，然后用 `plugin_manager.list_plugins` 验证该批全部
 `fiberPhase = active`；某批失败就停在该批、给出 ATTENTION 报告，不盲目继续。
+
+**仓库不提供 Electron adapter，这不是缺件**：Desktop 由 Electron 独占，插件无法在应用内
+替换核心或驱动其重启。`Invoke-AutoUpgradeDesktopResume.ps1` 需要外部注入 adapter；没有
+adapter 时，续测走平台自带的 `plugin_manager` 工具，这才是受支持路径。想知道 adapter 契约
+长什么样（8 个 scriptblock：`GetLiveIdentity`、`GetEnabledSet`、`CommitEnabledSet`、
+`StopHost`、`StartHost`、`ProbeHost`、`RollbackCore`、`DetectConcurrentHost`），跑：
+
+```powershell
+pwsh -File scripts/Invoke-AutoUpgradeDesktopResume.ps1 -ListAdapterContract
+```
+
+输出里 `shippedAdapter` 恒为 `null`，`manualPath` 描述逐批 `set_plugin` + `list_plugins` 的验证方式。
 全部批次通过后输出完成报告：已启用清单、保持停用清单、失败清单、与预演结论的差异。
 
 版本锁定：只使用清单 `pluginVersions` 记录的版本。发现已装版本与清单不一致时不要现场
@@ -95,7 +121,7 @@ active，但每个新会话都因 `agent-preset/invalid` 起不来，只能切 W
 能静态拦住这种引用（`LOADER_ENTRY_UNRESOLVED`），但仍建议直接删掉冻结覆盖层、改用
 核心内置 preset，而不是逐行修补。
 
-## 6. 守护进程插件的隔离（0.1.5-rc.3 起；当前构建 0.1.5-agent.19）
+## 6. 守护进程插件的隔离（0.1.5-rc.3 起；当前构建 0.1.5-agent.20）
 
 真实事故：`billion-context` 0.1.215 候选宿主与生产 0.1.214 共享
 `~/.local/state/billion-context`，候选注册实例后，生产实例收到 `rotation-requested` 并

@@ -1,3 +1,14 @@
+## 0. N10.20（2026-12-01）：停用清单要看见平台预设的服务依赖
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| 停用清单只看 bundle 边界 | 停用 `bili-compaction-gate` 后四个内置预设全 `pending (waiting for service: biliBasicCompactionPolicy)`，续测建不出新会话 | `AutoUpgrade.ServiceDependency`：读 `inject:` 与 `provide(...)`（含别名绑定），把被预设注入的服务提供方移出停用集合并记 `keptEnabled` | `DesktopPresetDependency.Next`(25) |
+| 提供方不可用时不拒绝 | 保留会炸首启、停用会锁死预设 | `PRESET_SERVICE_DEPENDENCY_CONFLICT` 拒绝出清单 | 同上 |
+| 边界外条目静默 | profile patch `insert` 的 `ocr`/`mcp-*` 不在清单里，AC-6 未真正达成 | `uncoveredEntries` 显式上报 | 同上 |
+| Desktop 续测缺 adapter | 只能手工调 `plugin_manager`，代码里没有 Electron 实现 | `DesktopResume.ps1 -ListAdapterContract` 打印 8 个 scriptblock 契约 + 手工路径，文档写成受支持路径 | `DesktopResume.Next`(111) |
+
+未做：没有实现 Electron adapter（Desktop 由 Electron 独占，插件走平台工具是设计选择）；
+`keptEnabled` 里的插件在续测结束后是否恢复原状态，仍由操作者按清单决定。
 ## 0. N10.19（2026-11-30）：core 提升的最后一公里
 
 | 缺陷 | 实测症状 | 修复 | 覆盖测试 |

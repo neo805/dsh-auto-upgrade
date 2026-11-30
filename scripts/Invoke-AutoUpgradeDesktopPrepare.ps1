@@ -42,6 +42,7 @@ Set-StrictMode -Version Latest
 $scriptRoot = $PSScriptRoot
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Core.psm1') -Force
 Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.Isolation.psm1') -Force
+Import-Module (Join-Path $scriptRoot 'lib\AutoUpgrade.ServiceDependency.psm1') -Force
 
 function Get-PrepareOptional {
     param([object]$Object, [string]$Name)
@@ -178,12 +179,36 @@ if ($enable.Count -eq 0) { throw 'desktop-prepare: rehearsal plan enables no bun
 # the patch-on-patch exemption that made "all plugins disabled" untrue, and the resume session
 # runs from the platform's own plugin_manager tool, so it does not need us enabled.
 # The resume session re-enables the rehearsed set in batches, self last.
+# Bundle boundaries are not the whole story. A third-party bundle may provide a service that a
+# built-in agent preset injects (billion-context provides biliBasicCompactionPolicy for
+# preset-standard/ptc/minimal/cordis). Disabling that provider parks every preset in
+# `pending (waiting for service: ...)` and the resume session then cannot create the new session
+# it needs. Such providers stay disabled only when the rehearsal already proved them unfixable;
+# otherwise they stay enabled and are reported as keptEnabled.
 $isolatable = @((Get-AutoUpgradeIsolatableBundles -Bundles @($plan.bundles | ForEach-Object { [string]$_.name })).bundles)
+$serviceDemands = @(Get-AutoUpgradeServiceDemands -ProfilePath $profilePath -Bundles @($plan.bundles | ForEach-Object { [string]$_.name }))
+$serviceNames = @($serviceDemands | ForEach-Object { [string]$_.services } | Sort-Object -Unique)
+$serviceProviders = @(Resolve-AutoUpgradeServiceProviders -ProfilePath $profilePath -Bundles $isolatable -Services $serviceNames)
+$staged = Resolve-AutoUpgradeStagedDisableSet -Candidates $isolatable -Demands $serviceDemands -Providers $serviceProviders -EnabledProven @($enable)
+$keptEnabled = @($staged.keptEnabled)
 $disable = [System.Collections.Generic.List[object]]::new()
-foreach ($name in $isolatable) {
+foreach ($stagedEntry in @($staged.disable)) {
+    $name = [string]$stagedEntry.name
     $known = $incompatible | Where-Object { $_.name -eq $name } | Select-Object -First 1
     $reason = if ($null -ne $known) { [string]$known.reason } else { 'staged: disabled before the core upgrade; the resume batches re-enable it only after verification' }
     $disable.Add([pscustomobject][ordered]@{ name = [string]$name; reason = $reason; incompatible = ($null -ne $known) })
+}
+
+# Loader entries that no bundle owns (profile patch inserts) are unreachable through the disable
+# list above; report them so "first boot starts with zero third-party entries" stays measured.
+$bundleNames = @($plan.bundles | ForEach-Object { [string]$_.name })
+$uncovered = [System.Collections.Generic.List[object]]::new()
+foreach ($entry in $entries) {
+    $name = [string]$entry.name
+    if ([string]::IsNullOrWhiteSpace($name)) { continue }
+    if ($name -like '@deepseek-ai/*') { continue }
+    if ($bundleNames -contains $name) { continue }
+    $uncovered.Add([pscustomobject][ordered]@{ name = $name; entryId = [string]$entry.id })
 }
 
 # Batches: the resume session enables one batch at a time, then probes via list_plugins.
@@ -247,6 +272,11 @@ $pending = [pscustomobject][ordered]@{
         '4. 全部成功：写完成报告，列出启用集合、停用集合与不兼容原因。'
     )
     disable            = @($disable.ToArray())
+    # Kept enabled on purpose: they provide a service a built-in preset injects, so disabling
+    # them would leave every preset pending and block the resume session from being created.
+    keptEnabled        = @($keptEnabled | ForEach-Object { [pscustomobject][ordered]@{ name = [string]$_.name; reason = [string]$_.reason; services = @($_.services); rows = @($_.rows) } })
+    # Entries no bundle owns (profile patch inserts). They are outside the disable list.
+    uncoveredEntries   = @($uncovered.ToArray())
     incompatible       = @($incompatible.ToArray())
     enableBatches      = @($batches.ToArray())
     entryIds           = $entryIds
@@ -276,6 +306,13 @@ $lines.Add("- 升级重启后，续测会按 $($batches.Count) 批重新启用 $
 $lines.Add("- 预演同时做了两件以前没做的事：把 profile patch、``preset-*`` 覆盖层、每个 bundle 的 agent preset 里的 loader ``name:`` 逐个按目标核心的 exports 解析（解析失败会直接阻断，不进入准备）；并在预演宿主上真的创建了一个模型会话，防止出现「插件全部 active、但预设组合失败导致新会话起不来」的情况。")
 $lines.Add("- 启用清单（分批）：$(($batches | ForEach-Object { '批' + $_.index + '：' + (($_.bundles) -join '、') }) -join '；')")
 $lines.Add("- 保持停用（不兼容）：$((@($incompatible | ForEach-Object { $_.name })) -join '、')")
+if ($keptEnabled.Count -gt 0) {
+    $lines.Add("- 保留启用（被内置预设依赖的服务提供方）：$((@($keptEnabled | ForEach-Object { $_.name + '（提供 ' + (@($_.services) -join '、') + '，被 ' + (@($_.rows) -join '、') + ' 注入）' })) -join '、')")
+    $lines.Add('  这些插件停用后内置预设会停在 pending（waiting for service），续测将无法创建新会话，因此不进停用清单。')
+}
+if ($uncovered.Count -gt 0) {
+    $lines.Add("- 清单之外的第三方条目（profile patch 插入，停用清单覆盖不到）：$((@($uncovered | ForEach-Object { $_.entryId + ' → ' + $_.name })) -join '、')")
+}
 $lines.Add('')
 $lines.Add('## 请你操作')
 $lines.Add('')
@@ -301,6 +338,8 @@ $lines -join [Environment]::NewLine | Set-Content -LiteralPath $reminderPath -En
     targetCore    = $targetCore
     enableCount   = $enable.Count
     disableCount  = $disable.Count
+    keptEnabled   = @($keptEnabled | ForEach-Object { [string]$_.name })
+    uncoveredEntries = @($uncovered.ToArray())
     batchCount    = $batches.Count
     enableBatches = @($batches.ToArray())
     disable       = @($disable.ToArray())
