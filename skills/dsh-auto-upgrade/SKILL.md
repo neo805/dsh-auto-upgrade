@@ -59,6 +59,18 @@ pwsh -File $env:DSH_HOME/profiles/<profile>/node_modules/dsh-auto-upgrade/script
 不要绕过它去直接跑 `node_modules` 里的脚本或手抄旧副本——那正是历史上运行旧闸门的地方。
 `-Check` 只做只读体检（同步 exit 0、漂移 exit 3）。
 
+另有一类状态只靠“已安装”看不出来：插件还在 profile 的 `dependencies`，但
+`dsh.profile.bundles` 里已经没有它。此时宿主根本不加载这个 bundle，技能消失、事务执行到
+一半才报“未注册”。扫描会报成 `registration-not-registered` 待办；修复只做追加：
+
+```powershell
+pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Repair-AutoUpgradeRegistration.ps1 -Profile web
+```
+
+修复后确认宿主真的加载了它（`dsh --profile web --dump-config` 里出现 `dsh-auto-upgrade`）
+再继续升级。**更新本插件用 `dsh plugin add <新 tarball>`，不要 `remove`+`add`**：真实
+事故里正是连续 remove/add 之后 bundles 项消失。
+
 ```powershell
 pwsh -File $env:DSH_HOME/auto-upgrade/scripts/Invoke-AutoUpgradeScan.ps1 -Profiles web -Online
 ```

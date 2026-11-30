@@ -558,6 +558,26 @@ try {
                 )
             })
     }
+    # A profile can hold the plugin in `dependencies` while its `dsh.profile.bundles` entry is
+    # gone. The host then never loads the bundle: every reported command still exists on disk,
+    # but the skills are absent and the transaction cannot be executed from the host. This is
+    # a different failure from a stale script copy, and it needs its own repair step.
+    $registration = Get-AutoUpgradeRegistrationState -DshHome $resolvedHome
+    $scannedProfiles = @($profileList | ForEach-Object { [string]$_ })
+    foreach ($unregistered in @($registration.unregistered)) {
+        if ($scannedProfiles.Count -gt 0 -and $scannedProfiles -notcontains [string]$unregistered) { continue }
+        $pending.Add([ordered]@{
+                item            = "auto-upgrade/registration:$unregistered"
+                why             = "dsh-auto-upgrade is installed in profile '$unregistered' but is not listed in dsh.profile.bundles, so the host never loads it: its skills and tools are unavailable"
+                reasonKind      = 'registration-not-registered'
+                selectionPolicy = 'plugin-registration'
+                options         = @(
+                    "重新注册到 bundle 列表（Repair-AutoUpgradeRegistration.ps1 -Profile $unregistered）"
+                    "重装插件（dsh plugin --profile $unregistered add <tarball>）"
+                    '保持现状（该 profile 故意不加载本插件）'
+                )
+            })
+    }
     $inventory = Get-AutoUpgradeTransactionInventory -DataDir $dataDir
     $corruptPaths = @($inventory.corruptPaths)
     foreach ($corruptPath in $corruptPaths) {

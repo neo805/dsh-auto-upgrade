@@ -31,6 +31,11 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
    `pluginInventory/list` 返回 inventory；`live-base` 仍是 v3。只有 CLI 的一段成功文本
    不算证据。401 只允许作为无 token 的降级存活证据。
 
+6. 插件本身是“已注册”的：`dependencies` 里有不算，`dsh.profile.bundles` 里也必须有。Scan 报
+   `registration-not-registered` 时先跑 `Repair-AutoUpgradeRegistration.ps1 -Profile <p>`，并用
+   `dsh --profile <p> --dump-config` 确认出现 `dsh-auto-upgrade`；否则技能不会注册、事务无法执行。
+   更新本插件用 `dsh plugin add <新 tarball>`，不要 `remove`+`add`。
+
 任何一条不满足就**停**，把缺的那条写进报告，不猜、不绕过。
 
 ## 默认执行契约（先读这条）
@@ -42,7 +47,6 @@ description: User-invoked only. Promote, post-check, commit, roll back or indepe
 先说明这一点、得到确认后继续；这个确认只针对重启窗口，不是对整个升级的授权。
 
 ## 执行
-
 先判定事务目标。Core 与 Plugin 的完成链不同；不要把 Core 的 `Switch -Postcheck`
 当成已经完成，也不要在 Core 已提升后直接 `Switch -Commit`。
 

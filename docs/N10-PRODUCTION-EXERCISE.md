@@ -71,3 +71,6 @@ Web 全链通过后，才向用户提交 Desktop 演练申请。Desktop Core 由
 | dsh-auto-upgrade 自更新 | N11 后 | not-run | not-run | blocked-by-N11 | not-run | not-run | N10 不冒充 M4 已接线 |
 
 > 备注（N10.16）：core 目标没有工具 A/B 矩阵。core 的证据是 dump 闸门 + 候选 core 的真实 boot（bundle 拒载新 core 时叠加隔离 overlay）；plugin 才需要 plan/probe/-ToolProbePath。
+> 备注（N10.17）：动手前先确认本插件是“已注册”的——`dependencies` 里有不算，`dsh.profile.bundles` 里也必须有。
+> Scan 报 `registration-not-registered` 时先跑 `Repair-AutoUpgradeRegistration.ps1 -Profile <p>`，并用
+> `dsh --profile <p> --dump-config` 看到 `dsh-auto-upgrade` 再继续；更新本插件用 `add` 新 tarball，不要 `remove`+`add`。

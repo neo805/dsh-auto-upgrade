@@ -1,3 +1,13 @@
+## 0. N10.17（2026-11-30）：注册状态（安装不等于加载）
+
+| 缺陷 | 实测症状 | 修复 | 覆盖测试 |
+|---|---|---|---|
+| 安装了但没注册 | `dsh-auto-upgrade` 仍在 web 的 `dependencies`，`dsh.profile.bundles` 里已无该项；宿主不加载 bundle，技能消失，事务执行到一半才报“未注册” | `Get-AutoUpgradeRegistrationState` 逐 profile 报告 `installed/bundled/version` 与 `unregistered`；部署状态附带 `unregisteredProfiles` | `RegistrationRepair.Next`(26) |
+| 扫描沉默 | 该状态只被当作“未部署依赖”，没有待办项 | Scan 生成 `registration-not-registered`，首选项即修复命令 | `RegistrationRepair.Next`(26) |
+| 没有修复入口 | 只能整包 `remove`+`add`，而这正是事故前后发生的操作 | `Repair-AutoUpgradeRegistration.ps1`：备份后只追加 bundle 项、幂等、未安装拒绝、`-DryRun` 安全 | `RegistrationRepair.Next`(26) |
+| runbook 误导 | 文档建议 `remove`+`add` 更新 | 改为 `add` 新版本；注册缺失先修复并 `--dump-config` 确认 | 文档评审 |
+
+未做：没有自动在 Scan 阶段改 profile —— 修复必须显式执行，避免扫描产生副作用。
 ## 0. N10.16（2026-11-30）：core 证据路线（boot 即证据，矩阵只约束插件）
 
 | 缺陷 | 实测症状 | 修复 | 覆盖测试 |

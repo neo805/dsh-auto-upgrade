@@ -2108,6 +2108,71 @@ function Resolve-AutoUpgradeCliHome {
     }
 }
 
+function Get-AutoUpgradeManifestField {
+    <#
+    .SYNOPSIS  Read one field from a JSON manifest without caring about its object flavour.
+    #>
+    param($Manifest, [string]$Name)
+    if ($null -eq $Manifest) { return $null }
+    if ($Manifest -is [System.Collections.IDictionary]) { return $Manifest[$Name] }
+    $property = $Manifest.PSObject.Properties[$Name]
+    if ($property) { return $property.Value }
+    return $null
+}
+
+function Get-AutoUpgradeRegistrationState {
+    <#
+    .SYNOPSIS  Report whether the installed plugin is actually loaded by each profile.
+
+    .DESCRIPTION  A profile can keep `dsh-auto-upgrade` in `dependencies` while its entry is
+                  gone from `dsh.profile.bundles`. The installer still succeeds and the
+                  files are on disk, but the host never loads the bundle: the skills vanish,
+                  the tools are unavailable, and a transaction started from memory cannot
+                  run. Nothing else in the pipeline notices that gap, so it is reported here
+                  and repaired by Repair-AutoUpgradeRegistration.ps1.
+    #>
+    param([string]$DshHome)
+
+    $profiles = [System.Collections.Generic.List[object]]::new()
+    if (-not [string]::IsNullOrWhiteSpace($DshHome)) {
+        $profilesRoot = Join-Path $DshHome 'profiles'
+        if (Test-Path -LiteralPath $profilesRoot -PathType Container) {
+            foreach ($directory in @(Get-ChildItem -LiteralPath $profilesRoot -Directory -ErrorAction SilentlyContinue | Sort-Object Name)) {
+                $manifestPath = Join-Path $directory.FullName 'package.json'
+                if (-not (Test-Path -LiteralPath $manifestPath -PathType Leaf)) { continue }
+                $manifest = Get-JsonFile -Path $manifestPath
+                $dependencies = Get-AutoUpgradeManifestField -Manifest $manifest -Name 'dependencies'
+                $declared = $null -ne (Get-AutoUpgradeManifestField -Manifest $dependencies -Name 'dsh-auto-upgrade')
+                $packageManifest = Join-Path $directory.FullName 'node_modules\dsh-auto-upgrade\package.json'
+                $present = Test-Path -LiteralPath $packageManifest -PathType Leaf
+                $version = $null
+                if ($present) {
+                    $version = [string](Get-AutoUpgradeManifestField -Manifest (Get-JsonFile -Path $packageManifest) -Name 'version')
+                }
+                $dsh = Get-AutoUpgradeManifestField -Manifest $manifest -Name 'dsh'
+                $profileNode = Get-AutoUpgradeManifestField -Manifest $dsh -Name 'profile'
+                $bundlesNode = Get-AutoUpgradeManifestField -Manifest $profileNode -Name 'bundles'
+                $bundles = @($bundlesNode | Where-Object { $null -ne $_ } | ForEach-Object { [string]$_ })
+                $profiles.Add([pscustomobject]@{
+                        profile      = $directory.Name
+                        path         = $directory.FullName
+                        manifestPath = $manifestPath
+                        declared     = $declared
+                        installed    = ($declared -or $present)
+                        bundled      = ($bundles -contains 'dsh-auto-upgrade')
+                        version      = $version
+                    })
+            }
+        }
+    }
+    $unregistered = @($profiles | Where-Object { $_.installed -and -not $_.bundled } | ForEach-Object { $_.profile })
+    return [pscustomobject]@{
+        home         = $DshHome
+        profiles     = @($profiles)
+        unregistered = $unregistered
+    }
+}
+
 function Get-AutoUpgradeDeploymentState {
     <#
     .SYNOPSIS  Compare the deployed script copy with the plugin that is actually installed.
@@ -2190,9 +2255,15 @@ function Get-AutoUpgradeDeploymentState {
         $reason = 'plugin-not-installed'
     }
 
+    # Registration is a separate fact from script drift: a profile can hold a perfectly
+    # current copy while never loading it. Keep it out of driftReason so `-Check` keeps one
+    # meaning, but report it here so the scan and the operator can see it.
+    $registration = Get-AutoUpgradeRegistrationState -DshHome $DshHome
+
     return [pscustomobject]@{
         scriptRoot           = $ScriptRoot
         scriptsSourceRoot    = $sourceRoot
+        unregisteredProfiles = @($registration.unregistered)
         deployedScriptsRoot  = $deployedScripts
         markerPath           = $markerPath
         markerVersion        = $markerVersion
@@ -2724,6 +2795,7 @@ Export-ModuleMember -Function @(
     'Get-AutoUpgradeUtcSortTicks'
     'Resolve-DshHome'
     'Resolve-AutoUpgradeCliHome'
+    'Get-AutoUpgradeRegistrationState'
     'Get-AutoUpgradeDeploymentState'
     'Assert-AutoUpgradeDeploymentCurrent'
     'Resolve-AutoUpgradeExecutableShim'

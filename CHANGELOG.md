@@ -1,3 +1,27 @@
+## [0.1.5-agent.15] - 2026-11-30
+
+### Fixed
+- **“已安装但没注册”不再是静默状态（rc.5 实战第七轮阻断）**。真实升级把
+  `dsh-auto-upgrade` 留在 web profile 的 `dependencies`，却从 `dsh.profile.bundles` 里丢了；
+  宿主因此根本不加载这个 bundle，技能消失、事务无法执行，而 Scan 只把它当作“未部署的
+  依赖”沉默处理。新增 `Get-AutoUpgradeRegistrationState`，逐 profile 报告
+  `installed`/`bundled`/`version`，并列出 `unregistered`；`Get-AutoUpgradeDeploymentState`
+  同时返回 `unregisteredProfiles`（不改变 `driftReason`/`-Check` 的既有含义）。
+- **Scan 不再漏报注册缺失**。出现 `installed 且未 bundled` 的 profile 时，报告新增
+  `registration-not-registered` 待办项（`auto-upgrade/registration:<profile>`），第一个选项就是
+  修复命令，第二个是重装插件，第三个是“该 profile 故意不加载”。
+- **新增注册修复 CLI**。`Repair-AutoUpgradeRegistration.ps1` 只追加 bundles 项：先备份
+  `package.json.bak-au-registration-<stamp>`，保留依赖、锁文件和其他字段；对未安装的 profile
+  拒绝写入（否则下次宿主启动会失败）；`-DryRun` 不落盘；重复执行返回
+  `already-registered`，不产生第二份备份。
+- **更新指引改为 `add` 新版本**。不再建议“先 `remove` 再 `add`”：真实事故里正是这类
+  连续操作之后 bundles 项消失。skill 与 runbook 同时写明：若 Scan 报
+  `registration-not-registered`，先跑修复 CLI，确认 `dsh --profile <p> --dump-config`
+  出现本插件后再继续升级。
+
+### Tests
+- 新增 `test/ps/RegistrationRepair.Next.Tests.ps1`(26)：注册状态、Scan 待办项、dry-run 不写、
+  追加且保留顺序、备份唯一、幂等、未安装拒绝、`-AllProfiles`、部署状态前后一致。
 ## [0.1.5-agent.14] - 2026-11-30
 
 ### Fixed
