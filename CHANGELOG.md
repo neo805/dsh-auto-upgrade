@@ -1,3 +1,14 @@
+## [0.1.5-agent.19] - 2026-12-01
+
+### Documentation
+- **Desktop 参考写清两个版本号**。`references/desktop-upgrade.md` 原来把
+  `-TargetCoreVersion` 写成 `0.2.2-rc.3`，且没有说明扫描报告的 `DSH 版本` 是 PATH 上的
+  CLI、不是 Desktop 应用自带的核心。新增「0. 两个版本号别搞混」：当前核心读
+  `plugin_manager.list_bundles` 的 `@deepseek-ai/dsh-base`，目标核心必须显式传参，
+  刚装过新版本插件时要先重启应用再开测试会话。
+- **纠正 Desktop 自身的启用状态**。旧文写「`dsh-auto-upgrade` 自身保持启用」，与
+  FR-5.1 / AC-6 相反：预演清单把编排者也放进 `disable[]`，续测改用平台自带
+  `plugin_manager` 逐批启用。
 ## [0.1.5-agent.18] - 2026-11-30
 
 ### Fixed

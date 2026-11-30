@@ -1,6 +1,6 @@
 # DSH Auto Upgrade — 开发计划
 
-> 当前基线：`0.1.5-agent.18`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
+> 当前基线：`0.1.5-agent.19`（N10 收尾 + rc.5 实战六轮修复；本轮改动待全量回归与 Web 重装）。
 > N9 已完成代码、测试、打包与 Web 影子验收；N10.7 全量为 Node 38/38、`PASS: 92 test file(s)`。真实 Desktop、真实 scheduler 仍待执行。
 > 当前阶段：**N10.8 的 Web 优先实战已执行七轮**：运行时契约拒载未归因（N10.9）、tool A/B 无生成路径（N10.10）、自举链断裂与重启方式错误（N10.11）、host probe 模块缺 Core 导入 + 模型把升级授权抛回用户（N10.12）、重启窗口可见（N10.13）、自举提升入口缺失（N10.14）、headless gate 崩溃（N10.15）、core 被工具矩阵误挡（N10.16）、插件从 bundles 消失（N10.17）、core 最终化仍要矩阵（N10.18）。剩余步骤是 N10.18 全量回归 → 重打包 → 更新 Web profile 安装 → 用户在干净会话重跑 rc.5 实战。需求以 `docs/REQUIREMENTS.html` 为准；竞品逐项裁决见 `docs/COMPETITOR-REVIEW-2026-11.md`，施工入口与结果见 `docs/N10-HANDOFF.md`。
 > 本文 N10 部分是当前施工清单；后半部分 N9 内容仅作历史设计依据。任何 push/tag 和真实生产变更仍需项目需求者逐次批准。
